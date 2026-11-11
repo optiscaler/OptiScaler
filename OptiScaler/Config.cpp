@@ -786,6 +786,7 @@ bool Config::Reload(std::filesystem::path iniPath)
         // fakenvapi
         {
             UseFakenvapi.set_from_config(readBool("fakenvapi", "UseFakenvapi"));
+            XeLLVsyncPacing.set_from_config(readBool("fakenvapi", "XeLLVsyncPacing"));
 
             if (auto v = readEnum<LFX1Mode>("fakenvapi", "LatencyFlex1Mode"))
                 FN_LatencyFlex1Mode.set_from_config(*v);
@@ -2105,6 +2106,8 @@ bool Config::SaveIni()
         ini.SetValue("fakenvapi", "UseFakenvapi", GetBoolValue(Instance()->UseFakenvapi.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "LatencyFlex1Mode",
                      GetIntValue(Instance()->FN_LatencyFlex1Mode.value_for_config()).c_str());
+        ini.SetValue("fakenvapi", "XeLLVsyncPacing",
+                     GetBoolValue(Instance()->XeLLVsyncPacing.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "ForceReflex", GetIntValue(Instance()->FN_ForceReflex.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "LowLatencyInput",
                      GetIntValue(Instance()->LowLatencyInput.value_for_config()).c_str());

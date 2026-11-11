@@ -894,6 +894,7 @@ class Config
     // fakenvapi
     CustomOptional<bool, SoftDefault> UseFakenvapi { true };
     CustomOptional<LFX1Mode> FN_LatencyFlex1Mode { LFX1Mode::Conservative };
+    CustomOptional<bool> XeLLVsyncPacing { false }; // XeLL's own fixed refresh V-Sync pacing on non-Intel GPUs
     CustomOptional<ForceReflex> FN_ForceReflex { ForceReflex::InGame };
     CustomOptional<LowLatencyInput> LowLatencyInput { LowLatencyInput::Auto };
     CustomOptional<LowLatencyMode> LowLatencyOutput { LowLatencyMode::Auto };
