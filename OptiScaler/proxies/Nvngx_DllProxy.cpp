@@ -25,6 +25,8 @@ void Nvngx_DllProxy::QueryReportedParameters()
     {
         params.Get("FrameInterpolation.GhostbusterVersionMinor", &antighostingVersion.minor);
     }
+
+    params.Get("FrameInterpolation.SupportsInterpolationTime", &reportedInterpolationTime);
 }
 
 void Nvngx_DllProxy::SetDispatchFlags(NVSDK_NGX_Parameter* InParameters)

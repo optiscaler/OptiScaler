@@ -1151,6 +1151,12 @@
     <ClInclude Include="framegen\flipmeter\FlipMeterSwapChain.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="framegen\flipmeter\ConstantRatePlan.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\flipmeter\FlipMeterFollow.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="framegen\reprojection\Reprojection_Dx12.h">
       <Filter>Header Files</Filter>
     </ClInclude>

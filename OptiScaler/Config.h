@@ -767,6 +767,7 @@ class Config
 
     // Flip Meter
     CustomOptional<int> FGFlipMeterInterpolationCount { 1 };
+    CustomOptional<float> FGFlipMeterTargetFps { 0.0f }; // Constant frame rate output, 0 = off
     // Reprojection
     CustomOptional<ReprojectionFill> ReprojectionFillMode { ReprojectionFill::Dithering };
     CustomOptional<float> ReprojectionDepthCutoff { 0.1f };

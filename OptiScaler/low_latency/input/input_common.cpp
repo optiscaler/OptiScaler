@@ -15,6 +15,7 @@
 #include <misc/FrameLimit.h>
 #include <inputs/FG/XeFG_Inputs_Dx12.h>
 #include <framegen/IFGFeature_Dx12.h>
+#include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 #include <nvapi/fakenvapi.h>
 
 #include <deque>
@@ -1489,7 +1490,9 @@ void InputCommon::update()
         }
         else if (fgActive)
         {
-            interval *= fg->GetInterpolatedFrameCount() + 1;
+            // At the Flip Meter's constant frame rate the presented frames are fixed, the limit is the game's frames'
+            if (state.activeFgOutput != FGOutput::FlipMeter || FlipMeterFG_Dx12::TargetFps() <= 0.0f)
+                interval *= fg->GetInterpolatedFrameCount() + 1;
         }
         else if (state.DlssgDetectedInterpolationCount() > 0)
         {

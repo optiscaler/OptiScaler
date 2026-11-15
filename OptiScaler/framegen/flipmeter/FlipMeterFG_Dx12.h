@@ -50,7 +50,7 @@ class FlipMeterFG_Dx12 : public virtual IFGFeature_Dx12
     static constexpr UINT IdleAfterFrames = 4;
     UINT _framesWithoutInputs = 0;
 
-    // Generated frames per game frame the output currently aims for
+    // Generated frames per game frame the output currently aims for, 0 at a constant frame rate
     UINT TargetCount() const;
 
     void SetFrameParameters(int fIndex, ID3D12Resource* backbuffer, Dx12Resource* depth, Dx12Resource* velocity,
@@ -73,6 +73,10 @@ class FlipMeterFG_Dx12 : public virtual IFGFeature_Dx12
 
     // Most generated frames per game frame, limited by the replacement and the driver
     int MaxInterpolationCount() const;
+
+    // The constant frame rate, 0 when off or when the replacement can't place frames with
+    // FrameInterpolation.InterpolationTime
+    static float TargetFps();
 
     // Null until its swapchain is made
     const FlipMeterSwapChain* SwapChain() const { return _proxy; }

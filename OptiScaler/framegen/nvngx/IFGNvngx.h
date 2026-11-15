@@ -28,6 +28,10 @@ class IFGNvngx
     // and debug views
     virtual bool supportsDispatchFlags() { return false; }
 
+    // Whether the provider reports FrameInterpolation.SupportsInterpolationTime: FrameInterpolation.InterpolationTime
+    // in (0, 1) then places a generated frame instead of MultiFrameIndex / (MultiFrameCount + 1)
+    virtual bool supportsInterpolationTime() { return false; }
+
     // D3D12
     virtual NVSDK_NGX_Result D3D12_Init(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,
                                         ID3D12Device* InDevice, const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo,

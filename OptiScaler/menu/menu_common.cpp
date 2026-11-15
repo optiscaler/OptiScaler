@@ -6071,8 +6071,28 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         auto flipMeter = dynamic_cast<FlipMeterFG_Dx12*>(state.CurrentFG());
         auto swapChain = flipMeter != nullptr ? flipMeter->SwapChain() : nullptr;
 
+        float targetFps = config->FGFlipMeterTargetFps.value_or_default();
+        const bool constantSupported = Nvngx_FG::supportsInterpolationTime();
+
+        ImGui::BeginDisabled(targetFps > 0.0f && constantSupported);
         RenderFGModeSlider(ctx, "Frame Gen##flipmeter", flipMeter != nullptr ? flipMeter->MaxInterpolationCount() : 1,
                            &config->FGFlipMeterInterpolationCount);
+        ImGui::EndDisabled();
+
+        ImGui::BeginDisabled(!constantSupported);
+
+        if (ImGui::SliderFloat("Constant FPS##flipmeter", &targetFps, 0.0f, 480.0f, targetFps > 0.0f ? "%.0f" : "Off"))
+        {
+            config->FGFlipMeterTargetFps = std::max(targetFps, 0.0f);
+        }
+
+        ImGui::EndDisabled();
+
+        ShowTooltip("Fixed output frame rate: frame generation adds as many frames\n"
+                    "as needed, also while the game's frame rate changes.\n"
+                    "Works best with DLSS Enabler as the FG replacement.\n"
+                    "Needs VRR, set it a bit below the display's refresh rate.\n"
+                    "Replaces the Frame Gen multiplier while on.");
 
         if (swapChain != nullptr)
         {
@@ -6109,6 +6129,15 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
                     ImGui::TextWrapped("The driver hasn't reported on the flips yet.");
                     break;
                 }
+            }
+            else if (targetFps > 0.0f && constantSupported)
+            {
+                ImGui::TextColored(StatusOk(), "Constant %.0f FPS, paced by %s", targetFps,
+                                   status.metering ? "the driver" : "OptiScaler");
+
+                ImGui::Text("Latency: %.1f ms", status.latencyMs);
+                ShowTooltip("Time from when the game started a frame until it's shown.\n"
+                            "Rises after a hitch and comes back down within seconds.");
             }
             else if (status.metering)
             {

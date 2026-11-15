@@ -14,11 +14,12 @@ class Nvngx_DllProxy : public IFGNvngx
     int reportedMaxFakeFrames = 0;
     int reportedAvailable = 1;
     feature_version antighostingVersion {};
+    int reportedInterpolationTime = 0;
 
     virtual void LoadLibraries() = 0;
 
-    // Fills reportedMaxFakeFrames, reportedAvailable and antighostingVersion from PopulateParameters, D3D12's or else
-    // Vulkan's
+    // Fills reportedMaxFakeFrames, reportedAvailable, antighostingVersion and reportedInterpolationTime from
+    // PopulateParameters, D3D12's or else Vulkan's
     void QueryReportedParameters();
 
     // DLSSG.ShowDebug and DLSSG.DispatchFlags from the config
@@ -42,6 +43,7 @@ class Nvngx_DllProxy : public IFGNvngx
     // parameters through, so it takes DLSS Enabler's DLSSG.DispatchFlags
     feature_version extraVersion() override { return antighostingVersion; }
     bool supportsDispatchFlags() override { return antighostingVersion.major != 0 || antighostingVersion.minor != 0; }
+    bool supportsInterpolationTime() override { return reportedInterpolationTime != 0; }
 
     // D3D12
     NVSDK_NGX_Result D3D12_Init(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,

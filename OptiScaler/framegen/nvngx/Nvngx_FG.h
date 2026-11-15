@@ -47,6 +47,7 @@ class Nvngx_FG
     static feature_version version();
     static feature_version extraVersion();
     static bool supportsDispatchFlags();
+    static bool supportsInterpolationTime();
 
     // TODO: nukem-specific, unify
     static void setDebugView(bool enabled);

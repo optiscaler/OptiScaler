@@ -244,6 +244,10 @@ bool Config::Reload(std::filesystem::path iniPath)
             if (FGFlipMeterInterpolationCount.has_value() &&
                 (FGFlipMeterInterpolationCount.value() < 1 || FGFlipMeterInterpolationCount.value() > 5))
                 FGFlipMeterInterpolationCount.reset();
+
+            FGFlipMeterTargetFps.set_from_config(readFloat("FlipMeter", "TargetFps"));
+            if (FGFlipMeterTargetFps.has_value() && FGFlipMeterTargetFps.value() < 0.0f)
+                FGFlipMeterTargetFps.reset();
         }
 
         {
@@ -1508,6 +1512,8 @@ bool Config::SaveIni()
     {
         ini.SetValue("FlipMeter", "InterpolationCount",
                      GetIntValue(Instance()->FGFlipMeterInterpolationCount.value_for_config()).c_str());
+        ini.SetValue("FlipMeter", "TargetFps",
+                     GetFloatValue(Instance()->FGFlipMeterTargetFps.value_for_config()).c_str());
     }
 
     {

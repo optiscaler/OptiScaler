@@ -239,6 +239,12 @@ bool Nvngx_FG::supportsDispatchFlags()
     return provider->supportsDispatchFlags();
 }
 
+bool Nvngx_FG::supportsInterpolationTime()
+{
+    auto* provider = getProvider();
+    return provider != nullptr && provider->supportsInterpolationTime();
+}
+
 void Nvngx_FG::setDebugView(bool enabled)
 {
     auto* provider = getProvider();

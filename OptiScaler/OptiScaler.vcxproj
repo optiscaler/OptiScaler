@@ -277,6 +277,8 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="framegen\reprojection\Reprojection_Dx12.h" />
     <ClInclude Include="framegen\flipmeter\FlipMeterFG_Dx12.h" />
     <ClInclude Include="framegen\flipmeter\FlipMeterSwapChain.h" />
+    <ClInclude Include="framegen\flipmeter\ConstantRatePlan.h" />
+    <ClInclude Include="framegen\flipmeter\FlipMeterFollow.h" />
     <ClInclude Include="shaders\reproject\mouseInputs\RawInputHook.h" />
     <ClInclude Include="shaders\hud_copy\precompile\HudCopy_Shader_Vk.h" />
     <ClInclude Include="shaders\magnifier\Magnifier_Dx11.h" />

@@ -226,12 +226,22 @@ int FlipMeterFG_Dx12::MaxInterpolationCount() const
     return std::clamp(driverMax, 1, ProviderMaxInterpolationCount());
 }
 
+float FlipMeterFG_Dx12::TargetFps()
+{
+    return Nvngx_FG::supportsInterpolationTime() ? Config::Instance()->FGFlipMeterTargetFps.value_or_default() : 0.0f;
+}
+
 UINT FlipMeterFG_Dx12::TargetCount() const
 {
     if (_proxy == nullptr)
         return 0;
 
     const auto config = Config::Instance();
+
+    // At a constant frame rate the frames per game frame change, the swapchain counts the driver's frames itself
+    if (TargetFps() > 0.0f)
+        return 0;
+
     const int count = config->FGInterpolationCount(config->FGFlipMeterInterpolationCount.value_or_default());
 
     return (UINT) std::clamp(count, 1, MaxInterpolationCount());
@@ -265,6 +275,7 @@ void FlipMeterFG_Dx12::Deactivate()
     {
         _proxy->SetGeneratedFrames(0);
         _proxy->SetGeneratedPerFrame(0);
+        _proxy->SetTargetFps(0.0f);
     }
 }
 
@@ -653,6 +664,7 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
             LOG_INFO("No Depth or Velocity for {} frames, metering off until they come back", IdleAfterFrames);
             _framesToInterpolate = 0;
             _proxy->SetGeneratedPerFrame(0);
+            _proxy->SetTargetFps(0.0f);
         }
         else if (_framesWithoutInputs < IdleAfterFrames)
         {
@@ -664,18 +676,21 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
 
     _framesWithoutInputs = 0;
 
+    _proxy->SetTargetFps(TargetFps());
+    const bool constant = _proxy->IsConstantRate();
     const UINT count = TargetCount();
 
-    if (count != (UINT) _framesToInterpolate)
+    if (count != (UINT) _framesToInterpolate && !constant)
     {
         LOG_INFO("Interpolation count changed {} -> {}", _framesToInterpolate, count);
         _framesToInterpolate = (int) count;
-        _proxy->SetGeneratedPerFrame(count);
     }
 
-    // The swapchain only shows generated frames while the driver paces them, it applies a new count with its next
-    // present
-    if (count == 0 || !_proxy->IsMetering())
+    _proxy->SetGeneratedPerFrame(count);
+
+    // The swapchain only shows generated frames while the driver paces them or at a constant rate, it applies a new
+    // count with its next present
+    if (!constant && (count == 0 || !_proxy->IsMetering()))
         return false;
 
     auto depth = GetResource(FG_ResourceType::Depth, fIndex);
@@ -688,6 +703,27 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
 
     const bool useHudless = hudless && IsResourceReady(FG_ResourceType::HudlessColor, fIndex) &&
                             !Config::Instance()->FGDisableHudless.value_or_default();
+
+    // At a constant rate the planned positions before the game's frame, as many as the replacement generates
+    float times[FlipMeterSwapChain::MaxConstantFrames] {};
+    UINT frames = count;
+    bool showReal = true;
+
+    if (constant)
+    {
+        float positions[FlipMeterSwapChain::MaxConstantFrames] {};
+        const UINT planned = _proxy->PlanConstantFrames(positions);
+        const UINT maxFrames = (UINT) ProviderMaxInterpolationCount();
+
+        frames = 0;
+
+        for (UINT i = 0; i < planned && frames < maxFrames && positions[i] < 1.0f; i++)
+            times[frames++] = positions[i];
+
+        // Without frames the game's frame alone, or nothing when the game is faster than the target
+        showReal = frames < planned;
+        _framesToInterpolate = std::max((int) frames - (showReal ? 0 : 1), 0);
+    }
 
     auto cmdList = GetSCCommandList(fIndex);
 
@@ -709,15 +745,45 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
 
     UINT generated = 0;
 
-    for (UINT i = 0; i < count; i++)
+    // DLSS Enabler advances to the game's frame and runs its optical flow with MultiFrameIndex 1, and only moves the
+    // game's frame into its history with MultiFrameIndex == MultiFrameCount. At a constant rate each frame gets its
+    // FrameInterpolation.InterpolationTime, and a game frame without any still gets one call, into a buffer that isn't
+    // shown.
+    const UINT calls = constant ? std::max(frames, 1u) : frames;
+
+    for (UINT i = 0; i < calls; i++)
     {
         auto output = _proxy->GeneratedBuffer(i);
 
-        if (output == nullptr || !EvaluateFrame(cmdList, count, i + 1, output))
+        if (constant)
+            _parameters.Set("FrameInterpolation.InterpolationTime", frames > 0 ? times[i] : 0.5f);
+
+        if (output == nullptr || !EvaluateFrame(cmdList, calls, i + 1, output))
             break;
 
-        generated++;
+        if (i < frames)
+            generated++;
+
+        // The GPU only switches to the presenter's queue between submissions, and the driver releases its held flips
+        // through it, so each frame goes in a submission of its own. The allocator stays in use until the last one.
+        if (i + 1 < calls)
+        {
+            const bool closed = cmdList->Close() == S_OK;
+
+            if (closed)
+                _gameCommandQueue->ExecuteCommandLists(1, (ID3D12CommandList**) &cmdList);
+
+            if (!closed || cmdList->Reset(_scCommandAllocator[fIndex], nullptr) != S_OK)
+            {
+                LOG_ERROR("Splitting the FG command list failed");
+                _scCommandListResetted[fIndex] = false;
+                return false;
+            }
+        }
     }
+
+    if (constant)
+        _parameters.Set("FrameInterpolation.InterpolationTime", 0.0f);
 
     for (auto input : inputs)
     {
@@ -727,9 +793,11 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
 
     ResourceBarrier(cmdList, backbuffer, BackbufferState, D3D12_RESOURCE_STATE_PRESENT);
 
-    _proxy->SetGeneratedFrames(generated);
+    // A frame that couldn't be generated leaves a gap the game's frame fills
+    _proxy->SetGeneratedFrames(generated, showReal || generated < frames);
 
-    LOG_DEBUG("_frameCount: {}, fIndex: {}, generated: {} of {}", _frameCount, fIndex, generated, count);
+    LOG_DEBUG("_frameCount: {}, fIndex: {}, generated: {} of {}, real: {}", _frameCount, fIndex, generated, frames,
+              showReal);
 
     return generated > 0;
 }
