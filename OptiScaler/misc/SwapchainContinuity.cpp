@@ -247,17 +247,16 @@ HRESULT TryReuseOnAccessDenied(IUnknown* pDevice, HWND hwnd, const DXGI_SWAP_CHA
         return DXGI_STATUS_OCCLUDED;
     }
 
-    // Refuse reuse if exclusive fullscreen is requested while the retained swapchain is windowed.
-    if (pFullscreenDesc != nullptr && !pFullscreenDesc->Windowed)
+    // Require matching fullscreen state in both directions (windowed <-> exclusive fullscreen).
+    const bool wantsFullscreen = (pFullscreenDesc != nullptr && !pFullscreenDesc->Windowed);
+    BOOL wasFullscreen = FALSE;
+    if (FAILED(entry->chain->GetFullscreenState(&wasFullscreen, nullptr)) ||
+        (wasFullscreen != FALSE) != wantsFullscreen)
     {
-        BOOL wasFullscreen = FALSE;
-        if (FAILED(entry->chain->GetFullscreenState(&wasFullscreen, nullptr)) || !wasFullscreen)
-        {
-            LOG_WARN("Retained swapchain on hwnd {:X} skipped: exclusive fullscreen requested on windowed chain",
-                     (size_t) hwnd);
-            Put(std::move(entry));
-            return DXGI_ERROR_INVALID_CALL;
-        }
+        LOG_WARN("Retained swapchain on hwnd {:X} skipped: fullscreen state mismatch (was={}, requested={})",
+                 (size_t) hwnd, wasFullscreen != FALSE, wantsFullscreen);
+        Put(std::move(entry));
+        return DXGI_ERROR_INVALID_CALL;
     }
 
     auto newQueue = UnwrapCommandQueue(pDevice);
