@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "FG_Hooks.h"
+#include <misc/SwapchainContinuity.h>
 #include <Config.h>
 
 #include <framegen/ffx/FSRFG_Dx12.h>
@@ -1587,8 +1588,12 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
     }
     else
     {
-        if (result == DXGI_ERROR_DEVICE_REMOVED && state.currentD3D12Device != nullptr)
-            Util::GetDeviceRemovedReason(state.currentD3D12Device);
+        if (result == DXGI_ERROR_DEVICE_REMOVED)
+        {
+            SwapchainContinuity::Clear();
+            if (state.currentD3D12Device != nullptr)
+                Util::GetDeviceRemovedReason(state.currentD3D12Device);
+        }
     }
 
     if (tokenResult == sl::Result::eOk && localToken != nullptr && fgFeatureActive &&

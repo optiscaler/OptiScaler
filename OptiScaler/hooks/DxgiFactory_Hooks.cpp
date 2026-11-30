@@ -466,6 +466,8 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
                                           IDXGISwapChain** ppSwapChain)
 {
     *ppSwapChain = nullptr;
+    if (pDesc != nullptr)
+        SwapchainContinuity::DropIfSoleOwner(pDesc->OutputWindow);
 
     if (State::Instance().vulkanCreatingSC)
     {
@@ -859,10 +861,11 @@ static void TryRecoverSwapChainForHwndAccessDenied(CreateFn origCreate, IDXGIFac
                                                    IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain,
                                                    HRESULT& result)
 {
-    if (result != E_ACCESSDENIED || ppSwapChain == nullptr || pDesc == nullptr)
+    if (result != E_ACCESSDENIED || origCreate == nullptr || ppSwapChain == nullptr || pDesc == nullptr)
         return;
 
-    const HRESULT reuseHr = SwapchainContinuity::TryReuseOnAccessDenied(pDevice, hWnd, pDesc, ppSwapChain);
+    const HRESULT reuseHr =
+        SwapchainContinuity::TryReuseOnAccessDenied(pDevice, hWnd, pDesc, pFullscreenDesc, ppSwapChain);
     if (reuseHr == S_OK)
     {
         LOG_WARN("Recovered from E_ACCESSDENIED by reusing retained swapchain via ResizeBuffers1 on hwnd {:X}",
@@ -881,6 +884,7 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
                                                  IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain)
 {
     *ppSwapChain = nullptr;
+    SwapchainContinuity::DropIfSoleOwner(hWnd);
 
     static bool firstCall = static_cast<bool>(State::Instance().gameQuirks & GameQuirk::NoFSRFGFirstSwapchain);
     if (firstCall)
@@ -1259,22 +1263,6 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
                         pFullscreenDesc != nullptr && !localFullscreenDesc.Windowed;
                 }
             }
-
-            if (result == E_ACCESSDENIED)
-            {
-                TryRecoverSwapChainForHwndAccessDenied(o_DLSSGCreateSwapChainForHwnd, realFactory, pDevice, hWnd,
-                                                       &localDesc,
-                                                       pFullscreenDesc != nullptr ? &localFullscreenDesc : nullptr,
-                                                       pRestrictToOutput, ppSwapChain, result);
-
-                if (SUCCEEDED(result) && !FGHooks::IsOtherWindowThanFG(hWnd))
-                {
-                    State::Instance().SCAllowTearing = (localDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) > 0;
-                    State::Instance().SCLastFlags = localDesc.Flags;
-                    State::Instance().realExclusiveFullscreen =
-                        pFullscreenDesc != nullptr && !localFullscreenDesc.Windowed;
-                }
-            }
         }
 
         if (!_skipFGSwapChainCreation)
@@ -1364,6 +1352,8 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForCoreWindow(IDXGIFactory2* realFactor
                                                        const DXGI_SWAP_CHAIN_DESC1* pDesc,
                                                        IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain)
 {
+    SwapchainContinuity::DropIfSoleOwner(nullptr);
+
     if (State::Instance().vulkanCreatingSC)
     {
         LOG_WARN("Vulkan is creating swapchain!");
@@ -1535,6 +1525,8 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChain(IDXGIFactory* realFactory, IUnkno
                                                DXGI_SWAP_CHAIN_DESC* pDesc, IDXGISwapChain** ppSwapChain)
 {
     *ppSwapChain = nullptr;
+    if (pDesc != nullptr)
+        SwapchainContinuity::DropIfSoleOwner(pDesc->OutputWindow);
 
     if (State::Instance().vulkanCreatingSC)
     {
@@ -1826,6 +1818,7 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChainForHwnd(IDXGIFactory2* realFactory
                                                       IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain)
 {
     *ppSwapChain = nullptr;
+    SwapchainContinuity::DropIfSoleOwner(hWnd);
 
     static bool firstCall = static_cast<bool>(State::Instance().gameQuirks & GameQuirk::NoFSRFGFirstSwapchain);
     if (firstCall)
@@ -2082,6 +2075,22 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChainForHwnd(IDXGIFactory2* realFactory
                         pFullscreenDesc != nullptr && !localFullscreenDesc.Windowed;
                 }
             }
+
+            if (result == E_ACCESSDENIED)
+            {
+                TryRecoverSwapChainForHwndAccessDenied(o_DLSSGCreateSwapChainForHwnd, realFactory, pDevice, hWnd,
+                                                       &localDesc,
+                                                       pFullscreenDesc != nullptr ? &localFullscreenDesc : nullptr,
+                                                       pRestrictToOutput, ppSwapChain, result);
+
+                if (SUCCEEDED(result) && !FGHooks::IsOtherWindowThanFG(hWnd))
+                {
+                    State::Instance().SCAllowTearing = (localDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) > 0;
+                    State::Instance().SCLastFlags = localDesc.Flags;
+                    State::Instance().realExclusiveFullscreen =
+                        pFullscreenDesc != nullptr && !localFullscreenDesc.Windowed;
+                }
+            }
         }
 
         if (!_skipFGSwapChainCreation)
@@ -2166,6 +2175,8 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChainForCoreWindow(IDXGIFactory2* realF
                                                             IDXGIOutput* pRestrictToOutput,
                                                             IDXGISwapChain1** ppSwapChain)
 {
+    SwapchainContinuity::DropIfSoleOwner(nullptr);
+
     if (State::Instance().vulkanCreatingSC)
     {
         LOG_WARN("Vulkan is creating swapchain!");

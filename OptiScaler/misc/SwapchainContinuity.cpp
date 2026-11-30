@@ -163,8 +163,59 @@ void Retain(HWND hwnd, IDXGISwapChain* realChain, IUnknown* queueOrDevice)
     LOG_INFO("Retained real swapchain on hwnd {:X} for ResizeBuffers1 continuity", (size_t) hwnd);
 }
 
+void DropIfSoleOwner(HWND hwnd)
+{
+    if (State::Instance().isShuttingDown)
+        return;
+
+    std::vector<std::shared_ptr<Entry>> candidates;
+    std::vector<std::shared_ptr<Entry>> dead;
+    {
+        auto& reg = Cache();
+        std::lock_guard lk(reg.lock);
+        for (auto it = reg.entries.begin(); it != reg.entries.end();)
+        {
+            const bool alive = IsWindow(it->first) != FALSE && GetPropW(it->first, kPropName) == it->second.get();
+            if (!alive)
+            {
+                RemoveCookie(it->second);
+                dead.push_back(std::move(it->second));
+                it = reg.entries.erase(it);
+                continue;
+            }
+            if (hwnd == nullptr || it->first == hwnd)
+            {
+                RemoveCookie(it->second);
+                candidates.push_back(std::move(it->second));
+                it = reg.entries.erase(it);
+                continue;
+            }
+            ++it;
+        }
+    }
+
+    // Release dead-window entries and probe remaining refcount outside the mutex.
+    dead.clear();
+    for (auto& entry : candidates)
+    {
+        if (!entry || !entry->chain)
+            continue;
+        entry->chain->AddRef();
+        const ULONG remaining = entry->chain->Release();
+        if (remaining == 1)
+        {
+            LOG_INFO("Dropped sole-owner retained swapchain on hwnd {:X} before CreateSwapChain", (size_t) entry->hwnd);
+            entry.reset();
+        }
+        else
+        {
+            Put(std::move(entry));
+        }
+    }
+}
+
 HRESULT TryReuseOnAccessDenied(IUnknown* pDevice, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* pDesc,
-                               IDXGISwapChain1** ppOut)
+                               const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc, IDXGISwapChain1** ppOut)
 {
     if (State::Instance().isShuttingDown || pDevice == nullptr || hwnd == nullptr || pDesc == nullptr ||
         ppOut == nullptr)
@@ -194,6 +245,19 @@ HRESULT TryReuseOnAccessDenied(IUnknown* pDevice, HWND hwnd, const DXGI_SWAP_CHA
         LOG_INFO("Retained swapchain on hwnd {:X} no longer has external refs; retrying fresh create", (size_t) hwnd);
         entry.reset();
         return DXGI_STATUS_OCCLUDED;
+    }
+
+    // Refuse reuse if exclusive fullscreen is requested while the retained swapchain is windowed.
+    if (pFullscreenDesc != nullptr && !pFullscreenDesc->Windowed)
+    {
+        BOOL wasFullscreen = FALSE;
+        if (FAILED(entry->chain->GetFullscreenState(&wasFullscreen, nullptr)) || !wasFullscreen)
+        {
+            LOG_WARN("Retained swapchain on hwnd {:X} skipped: exclusive fullscreen requested on windowed chain",
+                     (size_t) hwnd);
+            Put(std::move(entry));
+            return DXGI_ERROR_INVALID_CALL;
+        }
     }
 
     auto newQueue = UnwrapCommandQueue(pDevice);
