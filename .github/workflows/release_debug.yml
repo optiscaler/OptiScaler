@@ -13,6 +13,9 @@ on:
 #    branches: [ "master" ]
     
 env:
+  # Forks have no SignPath token: build and package unsigned instead of failing at the signing step
+  HAS_SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+
   # Path to the solution file relative to the root of the project.
   SOLUTION_FILE_PATH: .
 
@@ -110,6 +113,7 @@ jobs:
         if-no-files-found: error
 
     - id: optional_step_id
+      if: env.HAS_SIGNPATH_TOKEN == 'true'
       uses: signpath/github-action-submit-signing-request@v2
       with:
         api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
@@ -121,6 +125,7 @@ jobs:
         output-artifact-directory: 'signed'
 
     - name: Copy Back Signed Library
+      if: env.HAS_SIGNPATH_TOKEN == 'true'
       id: copy_back
       working-directory: ${{ github.workspace }}
       shell: powershell
