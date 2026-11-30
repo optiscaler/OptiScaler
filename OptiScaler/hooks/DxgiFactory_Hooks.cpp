@@ -598,9 +598,17 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
         if (!Util::CheckForRealObject(__FUNCTION__, cq, &real))
             real = cq;
 
+        const auto prevFGSwapchain = State::Instance().currentFGSwapchain;
+        const bool preservingExistingFG = !_skipFGSwapChainCreation && prevFGSwapchain != nullptr &&
+                                          Config::Instance()->FGPreserveSwapChain.value_or_default() &&
+                                          !FGHooks::IsOtherWindowThanFG(localDesc.OutputWindow) &&
+                                          prevCommandQueue != nullptr;
+
         if (!FGHooks::IsOtherWindowThanFG(localDesc.OutputWindow))
         {
-            State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+            // Keep the existing FG swapchain's present queue intact while PreserveSwapChain may reuse it
+            if (!preservingExistingFG)
+                State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
             D3D12Hooks::CaptureDevice((ID3D12CommandQueue*) real);
         }
 
@@ -618,8 +626,30 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
 
             if (SUCCEEDED(FGSCResult))
             {
+                if (preservingExistingFG && *ppSwapChain != prevFGSwapchain &&
+                    State::Instance().currentCommandQueue == prevCommandQueue)
+                {
+                    State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+                    if (State::Instance().currentD3D12Device != nullptr)
+                    {
+                        WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device,
+                                                  State::Instance().currentCommandQueue,
+                                                  D3D12_COMMAND_LIST_TYPE_DIRECT);
+                    }
+                }
+
                 State::Instance().currentSwapchainDesc = localDesc;
                 return FGSCResult;
+            }
+
+            if (preservingExistingFG && !FGHooks::IsOtherWindowThanFG(localDesc.OutputWindow))
+            {
+                State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+                if (State::Instance().currentD3D12Device != nullptr)
+                {
+                    WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device,
+                                              State::Instance().currentCommandQueue, D3D12_COMMAND_LIST_TYPE_DIRECT);
+                }
             }
         }
     }
@@ -1047,9 +1077,16 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
         if (!Util::CheckForRealObject(__FUNCTION__, cq, &real))
             real = cq;
 
+        const auto prevFGSwapchain = State::Instance().currentFGSwapchain;
+        const bool preservingExistingFG = !_skipFGSwapChainCreation && prevFGSwapchain != nullptr &&
+                                          Config::Instance()->FGPreserveSwapChain.value_or_default() &&
+                                          !FGHooks::IsOtherWindowThanFG(hWnd) && prevCommandQueue != nullptr;
+
         if (!FGHooks::IsOtherWindowThanFG(hWnd))
         {
-            State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+            // Keep the existing FG swapchain's present queue intact while PreserveSwapChain may reuse it
+            if (!preservingExistingFG)
+                State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
             D3D12Hooks::CaptureDevice((ID3D12CommandQueue*) real);
         }
 
@@ -1069,8 +1106,30 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
 
             if (SUCCEEDED(FGSCResult))
             {
+                if (preservingExistingFG && *ppSwapChain != prevFGSwapchain &&
+                    State::Instance().currentCommandQueue == prevCommandQueue)
+                {
+                    State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+                    if (State::Instance().currentD3D12Device != nullptr)
+                    {
+                        WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device,
+                                                  State::Instance().currentCommandQueue,
+                                                  D3D12_COMMAND_LIST_TYPE_DIRECT);
+                    }
+                }
+
                 ((IDXGISwapChain*) *ppSwapChain)->GetDesc(&State::Instance().currentSwapchainDesc);
                 return FGSCResult;
+            }
+
+            if (preservingExistingFG && !FGHooks::IsOtherWindowThanFG(hWnd))
+            {
+                State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+                if (State::Instance().currentD3D12Device != nullptr)
+                {
+                    WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device,
+                                              State::Instance().currentCommandQueue, D3D12_COMMAND_LIST_TYPE_DIRECT);
+                }
             }
         }
     }
