@@ -111,9 +111,6 @@ xess_result_t hk_xessD3D12CreateContext(ID3D12Device* pDevice, xess_context_hand
     if (pDevice == nullptr)
         return XESS_RESULT_ERROR_DEVICE;
 
-    if (State::Instance().gameEngine == GameEngineType::Unreal)
-        XeSSUnreal::Hook();
-
     // Re-initialise NGX when the device this input initialised it with was replaced
     if (!State::Instance().nvngxDx12Inited || (_nvngxInited && _nvngxDevice.load() != pDevice))
     {
@@ -187,6 +184,16 @@ xess_result_t hk_xessD3D12Execute(xess_context_handle_t hContext, ID3D12Graphics
 
     if (pCommandList == nullptr)
         return XESS_RESULT_ERROR_INVALID_ARGUMENT;
+
+    // The plugin's code is patched only once XeSS upscales. Games with other upscalers still create a context to query
+    // resolutions, and their executable stays untouched.
+    static bool ueHookChecked = false;
+
+    if (!ueHookChecked && State::Instance().gameEngine == GameEngineType::Unreal)
+    {
+        ueHookChecked = true;
+        XeSSUnreal::Hook();
+    }
 
     auto depth = pExecParams->pDepthTexture;
     auto depthBase = pExecParams->inputDepthBase;

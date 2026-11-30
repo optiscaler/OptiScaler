@@ -5,6 +5,7 @@
 
 #include <psapi.h>
 #include <detours/detours.h>
+#include <misc/CrashDumps.h>
 #include <misc/DeferredRelease.h>
 #include <scanner/scanner.h>
 #include <shaders/depth_scale/DS_Dx12.h>
@@ -68,7 +69,7 @@ constexpr size_t CopyListCount = DS_NUM_OF_HEAPS;
 // can be written as another depth target.
 constexpr uint64_t ConfirmedRequests = 120;
 
-// Requests since the latest copy, past this the copy no longer follows the frames
+// Requests since the latest copy, past this it's logged
 constexpr uint32_t StaleRequests = 60;
 
 struct QueueState
@@ -139,26 +140,34 @@ bool IsUserPointer(uintptr_t value) { return value >= 0x10000 && value < 0x7FFFF
 // Engine memory can already be freed and reused
 template <typename T> bool SafeRead(uintptr_t address, T& out)
 {
+    CrashDumps::ExpectedFaults = true;
+
     __try
     {
         memcpy(&out, (const void*) address, sizeof(T));
+        CrashDumps::ExpectedFaults = false;
         return true;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
+        CrashDumps::ExpectedFaults = false;
         return false;
     }
 }
 
 bool SafeGetDesc(ID3D12Resource* resource, D3D12_RESOURCE_DESC& desc)
 {
+    CrashDumps::ExpectedFaults = true;
+
     __try
     {
         desc = resource->GetDesc();
+        CrashDumps::ExpectedFaults = false;
         return true;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
+        CrashDumps::ExpectedFaults = false;
         return false;
     }
 }
@@ -499,6 +508,9 @@ ID3D12GraphicsCommandList* RecordCopy(ID3D12CommandQueue* queue, uint64_t& fence
     if (FAILED(commandList->Close()) || !dispatched)
         return nullptr;
 
+    if (_requestsSinceCopy >= StaleRequests)
+        LOG_INFO("Scene depth copied again after {} frames", _requestsSinceCopy);
+
     _requestsSinceCopy = 0;
     fenceValue = ++_fenceValue;
     _copyFenceValues[index] = fenceValue;
@@ -619,8 +631,8 @@ bool InitCopy(ID3D12GraphicsCommandList* commandList, ID3D12Device* device)
 // Texture with the depth for commands recorded into commandList, filled when the list is submitted. In
 // D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE and covering the input extent, with layout as the template for its
 // other properties. When no copy can be made for a frame it keeps the previous depth, or zeros, the far plane, right
-// after it is created, which the upscaler survives, unlike no depth. nullptr once copies stopped, rather than a depth
-// that no longer follows the frames.
+// after it is created, which the upscaler survives, unlike no depth. Copies stop while the engine doesn't render the
+// scene, during the boot menus for example, and the last one is kept.
 ID3D12Resource* RequestCopy(ID3D12GraphicsCommandList* commandList, ID3D12Resource* layout)
 {
     if (_candidateCount.load() == 0)
@@ -668,9 +680,9 @@ ID3D12Resource* RequestCopy(ID3D12GraphicsCommandList* commandList, ID3D12Resour
     _requestCount++;
 
     if (++_requestsSinceCopy == StaleRequests)
-        LOG_WARN("Scene depth not copied for {} frames, the upscaler gets no depth until it is", StaleRequests);
+        LOG_WARN("Scene depth not copied for {} frames, the upscaler keeps the last copy until it is", StaleRequests);
 
-    return _requestsSinceCopy < StaleRequests ? _shader->Buffer() : nullptr;
+    return _shader->Buffer();
 }
 
 // Looks for the scene depth texture through the latest FRDGTexture. Runs when XeSS executes and on every queue
@@ -918,23 +930,24 @@ void TrackViewRegisters(uintptr_t address, uint32_t& viewRegisters, int32_t& loa
 // Every plugin version calls GetSecondaryViewRectSize(View) in the flattening, View being the 4th argument, and the
 // first View field it loads is ViewRect: in the flattening itself (UE4 1.x, UE5), or in the helper the XeSS wrapper
 // calls right after naming the texture (UE4 2.x, modular UE5 builds)
-// First call rel32 after the texture name is loaded. nameArgument tells whether the name goes in as the 5th argument
-// and a true bool as the 7th, the shape of the flattening shared with XeFG:
+// First call rel32 after the texture name is loaded, walking from start. nameArgument tells whether the name goes in
+// as the 5th argument and a true bool as the 7th, the shape of the flattening shared with XeFG:
 // lea reg, [Name]; mov [rsp + 20h], reg; mov byte ptr [rsp + 30h], 1; call
-uintptr_t CallAfterName(uintptr_t nameReference, bool& nameArgument)
+// The bool can be stored before the name is loaded, a wrapper is walked from its start for it.
+uintptr_t CallAfterName(uintptr_t start, uintptr_t nameReference, bool& nameArgument)
 {
     uintptr_t target = 0;
     bool fifth = false;
     bool seventh = false;
 
-    WalkInstructions(nameReference, nameReference + 0x40, 16,
+    WalkInstructions(start, nameReference + 0x40, 64,
                      [&](uintptr_t address, uintptr_t next)
                      {
                          auto code = (uint8_t*) address;
 
                          // mov [rsp + 20h], r64
-                         if ((code[0] == 0x48 || code[0] == 0x4C) && code[1] == 0x89 && (code[2] & 0xC7) == 0x44 &&
-                             code[3] == 0x24 && code[4] == 0x20)
+                         if (address > nameReference && (code[0] == 0x48 || code[0] == 0x4C) && code[1] == 0x89 &&
+                             (code[2] & 0xC7) == 0x44 && code[3] == 0x24 && code[4] == 0x20)
                          {
                              fifth = true;
                          }
@@ -943,7 +956,7 @@ uintptr_t CallAfterName(uintptr_t nameReference, bool& nameArgument)
                          if (code[0] == 0xC6 && code[1] == 0x44 && code[2] == 0x24 && code[3] == 0x30 && code[4] == 1)
                              seventh = true;
 
-                         if (code[0] == 0xE8)
+                         if (address > nameReference && code[0] == 0xE8)
                              target = CallTarget(address, next);
 
                          return target == 0;
@@ -988,7 +1001,7 @@ void FindViewSizeAccess(uintptr_t function, uintptr_t nameReference, uintptr_t& 
 
     bool nameArgument = false;
 
-    if (auto helper = CallAfterName(nameReference, nameArgument); helper != 0)
+    if (auto helper = CallAfterName(nameReference, nameReference, nameArgument); helper != 0)
         walk(helper, helper + 0x400, 128);
 }
 
@@ -1076,19 +1089,21 @@ bool HookModule(HMODULE module)
         return false;
     }
 
-    // The XeSS wrapper inlined into AddPasses
-    if (StoresThroughRdx(function))
+    // The XeSS wrapper, or AddPasses it's inlined into, calling the flattening shared with XeFG. Its upsample flag
+    // gives render resolution motion vectors without touching GetSecondaryViewRectSize.
+    auto inlined = StoresThroughRdx(function);
+    bool nameArgument = false;
+    auto flattening = CallAfterName(inlined ? reference : function, reference, nameArgument);
+
+    if (inlined && (flattening == 0 || !nameArgument))
     {
-        bool nameArgument = false;
-        auto flattening = CallAfterName(reference, nameArgument);
+        LOG_WARN("The XeSS plugin's velocity texture is named in {:X}, which isn't a known velocity flattening",
+                 function);
+        return false;
+    }
 
-        if (flattening == 0 || !nameArgument)
-        {
-            LOG_WARN("The XeSS plugin's velocity texture is named in {:X}, which isn't a known velocity flattening",
-                     function);
-            return false;
-        }
-
+    if (flattening != 0 && nameArgument)
+    {
         o_FlattenVelocity = (PFN_FlattenVelocity) flattening;
         _xessVelocityName = (const wchar_t*) name;
 
@@ -1109,6 +1124,20 @@ bool HookModule(HMODULE module)
     FindViewSizeAccess(function, reference, getSecondaryViewRectSize, viewRectOffset);
 
     o_AddVelocityFlatteningXeSSPass = (PFN_AddVelocityFlatteningXeSSPass) function;
+
+    // Callers in a module built with link time code generation can keep values in the registers they know
+    // GetSecondaryViewRectSize leaves untouched, which a detour doesn't preserve. Only a call into another module
+    // follows the calling convention.
+    HMODULE sizeModule = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       (LPCWSTR) getSecondaryViewRectSize, &sizeModule);
+
+    if (getSecondaryViewRectSize != 0 && sizeModule == module)
+    {
+        LOG_WARN("GetSecondaryViewRectSize at {:X} is in the plugin's module, it isn't hooked",
+                 getSecondaryViewRectSize);
+        getSecondaryViewRectSize = 0;
+    }
 
     if (getSecondaryViewRectSize != 0 && viewRectOffset > 0)
     {

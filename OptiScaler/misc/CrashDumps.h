@@ -57,4 +57,9 @@ class CrashDumps
 
   public:
     static void Init();
+
+    // Set by this thread around reads guarded by __try that fault by design, like probing engine memory that can be
+    // freed. Their access violations aren't dumped: writing a dump suspends the game's threads, which protected games
+    // don't survive.
+    inline static thread_local bool ExpectedFaults = false;
 };

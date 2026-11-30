@@ -184,7 +184,7 @@ LONG CALLBACK CrashDumps::ExceptionHandler(EXCEPTION_POINTERS* info)
     auto code = info->ExceptionRecord->ExceptionCode;
 
     // dbghelp reading unreadable memory while dumping
-    if (GetCurrentThreadId() == _dumperThreadId || !IsFatal(code))
+    if (GetCurrentThreadId() == _dumperThreadId || !IsFatal(code) || ExpectedFaults)
         return EXCEPTION_CONTINUE_SEARCH;
 
     // The exit after it is only skipped for a crash that got dumped

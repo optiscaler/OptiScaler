@@ -9,7 +9,7 @@
 // is hooked to get the scene depth and render resolution motion vectors.
 namespace XeSSUnreal
 {
-// Finds and hooks the plugin's velocity flattening, called whenever the game sets up XeSS
+// Finds and hooks the plugin's velocity flattening, called on the first XeSS execute
 void Hook();
 
 // The plugin was found, its depth is reversed Z
