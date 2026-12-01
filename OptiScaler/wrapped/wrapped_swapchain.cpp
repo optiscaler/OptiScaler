@@ -622,6 +622,7 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
         if (presentResult == DXGI_ERROR_DEVICE_REMOVED)
         {
+            SwapchainContinuity::Clear();
             if (isD3D11)
             {
                 if (State::Instance().currentD3D11Device != nullptr)
@@ -1227,8 +1228,12 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers(UINT BufferCount
         _real->GetDesc(&State::Instance().currentSwapchainDesc) != S_OK)
         LOG_WARN("Can't get swapchain desc!");
 
-    if (result == DXGI_ERROR_DEVICE_REMOVED && State::Instance().currentD3D12Device != nullptr)
-        Util::GetDeviceRemovedReason(State::Instance().currentD3D12Device);
+    if (result == DXGI_ERROR_DEVICE_REMOVED)
+    {
+        SwapchainContinuity::Clear(_handle);
+        if (State::Instance().currentD3D12Device != nullptr)
+            Util::GetDeviceRemovedReason(State::Instance().currentD3D12Device);
+    }
 
 #ifdef DXGI_DEBUG_ENABLED
     if (result != S_OK)
@@ -1623,8 +1628,12 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers1(UINT BufferCoun
         _real->GetDesc(&State::Instance().currentSwapchainDesc) != S_OK)
         LOG_WARN("Can't get swapchain desc!");
 
-    if (result == DXGI_ERROR_DEVICE_REMOVED && State::Instance().currentD3D12Device != nullptr)
-        Util::GetDeviceRemovedReason(State::Instance().currentD3D12Device);
+    if (result == DXGI_ERROR_DEVICE_REMOVED)
+    {
+        SwapchainContinuity::Clear(_handle);
+        if (State::Instance().currentD3D12Device != nullptr)
+            Util::GetDeviceRemovedReason(State::Instance().currentD3D12Device);
+    }
 
 #ifdef DXGI_DEBUG_ENABLED
     if (result != S_OK)

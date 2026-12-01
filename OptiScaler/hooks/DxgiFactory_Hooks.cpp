@@ -2134,22 +2134,6 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChainForHwnd(IDXGIFactory2* realFactory
                         pFullscreenDesc != nullptr && !localFullscreenDesc.Windowed;
                 }
             }
-
-            if (result == E_ACCESSDENIED)
-            {
-                TryRecoverSwapChainForHwndAccessDenied(o_DLSSGCreateSwapChainForHwnd, realFactory, pDevice, hWnd,
-                                                       &localDesc,
-                                                       pFullscreenDesc != nullptr ? &localFullscreenDesc : nullptr,
-                                                       pRestrictToOutput, ppSwapChain, result);
-
-                if (SUCCEEDED(result) && !FGHooks::IsOtherWindowThanFG(hWnd))
-                {
-                    State::Instance().SCAllowTearing = (localDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) > 0;
-                    State::Instance().SCLastFlags = localDesc.Flags;
-                    State::Instance().realExclusiveFullscreen =
-                        pFullscreenDesc != nullptr && !localFullscreenDesc.Windowed;
-                }
-            }
         }
 
         if (!_skipFGSwapChainCreation)
