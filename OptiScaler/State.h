@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include "upscalers/IFeature.h"
 
 #include "misc/Quirks.h"
@@ -338,7 +339,7 @@ class State
     float xefgDynamicCapFps = 0.0f;
 
     bool dlssgGameDMFGSupported = false;
-    sl::DLSSGMode dlssgLastSetMode = sl::DLSSGMode::eOff;
+    std::atomic<sl::DLSSGMode> dlssgLastSetMode { sl::DLSSGMode::eOff };
 
     // The game's DLSSG frame count from its DLSSG evaluates. It stops calling them in menus and loading screens,
     // so the count expires instead of staying at the last value

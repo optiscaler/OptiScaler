@@ -7171,6 +7171,16 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
             config->FramerateLimit = _limitFps;
         }
 
+        if (bool driverLock = config->FramerateDriverLock.value_or_default();
+            ImGui::Checkbox("Driver Lock (double cap)", &driverLock))
+        {
+            config->FramerateDriverLock = driverLock;
+        }
+
+        ShowTooltip("AntiLag 2 / XeLL: also hand the FPS limit to the driver's own limiter,\n"
+                    "like RTSS's NVIDIA Reflex limiter mode. Keeps latency low after FG\n"
+                    "turns off and on again (in-game menus). AntiLag 2 takes whole FPS.");
+
         ImGui::Spacing();
         if (auto ch = ScopedCollapsingHeader("VRR Frame Cap Calculator"); ch.IsHeaderOpen())
         {
