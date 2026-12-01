@@ -1,5 +1,4 @@
 #include "pch.h"
-#include <misc/SwapchainContinuity.h>
 #include "dllmain.h"
 
 #include "Util.h"
@@ -2198,8 +2197,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
     case DLL_PROCESS_DETACH:
         State::Instance().isShuttingDown = true;
-        if (lpReserved == nullptr)
-            SwapchainContinuity::Clear();
 
         // Unhooking and cleaning stuff causing issues during shutdown.
         // Disabled for now to check if it cause any issues
