@@ -22,6 +22,7 @@
 #include <low_latency/input/input_common.h>
 #include <menu/menu_overlay_dx.h>
 #include <imgui/ImGuiNotify.hpp>
+#include <wrapped/wrapped_swapchain.h>
 
 #include <d3d12.h>
 #include <detours/detours.h>
@@ -36,6 +37,14 @@ static HANDLE resizeFenceEvent = nullptr;
 static std::mutex resizeFenceMutex;
 static IUnknown* oldSwapChain = nullptr;
 static ID3D12CommandQueue* currentCommandQueue = nullptr;
+
+// Queue the FG library's real swapchain presents on, RTSS's D3D11On12 device must use it.
+// Each queue has its own fence, a late signal of one can't satisfy or undo the other's wait
+static ID3D12CommandQueue* fgPresentQueue = nullptr;
+static ID3D12Fence* presentFence = nullptr;
+static UINT64 presentFenceValue = 0;
+static HANDLE presentFenceEvent = nullptr;
+
 static bool _forcedHdrForXeFG = false;
 static HANDLE _semaphore = nullptr;
 
@@ -43,23 +52,89 @@ static HANDLE _semaphore = nullptr;
 inline static std::vector<void*> oldBackBuffers;
 #endif
 
-// Keeps a reference to the FG swapchain's queue
-static void SetCurrentCommandQueue(ID3D12CommandQueue* cq)
+// A failed device query counts as another device
+static bool IsSameDevice(ID3D12CommandQueue* queue, ID3D12CommandQueue* otherQueue)
 {
-    if (currentCommandQueue != nullptr)
-        currentCommandQueue->Release();
+    if (queue == nullptr || otherQueue == nullptr)
+        return true;
 
-    currentCommandQueue = cq;
+    ID3D12Device* device = nullptr;
+    ID3D12Device* otherDevice = nullptr;
+
+    const bool result = queue->GetDevice(IID_PPV_ARGS(&device)) == S_OK &&
+                        otherQueue->GetDevice(IID_PPV_ARGS(&otherDevice)) == S_OK && device == otherDevice;
+
+    SAFE_RELEASE(device);
+    SAFE_RELEASE(otherDevice);
+
+    return result;
 }
 
-static bool WaitForQueueIdle(ID3D12CommandQueue* queue)
+static void CreateQueueFence(ID3D12CommandQueue* queue, ID3D12Fence** fence, HANDLE* fenceEvent)
 {
+    SAFE_RELEASE(*fence);
+    SAFE_CLOSE_HANDLE(*fenceEvent);
+
+    ID3D12Device* device = nullptr;
+    if (queue == nullptr || queue->GetDevice(IID_PPV_ARGS(&device)) != S_OK)
+        return;
+
+    device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence));
+    device->Release();
+
+    *fenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+}
+
+// Our wrapper of the FG library's new real swapchain knows the queue it was created with,
+// the previous wrapper means the FG library didn't create it through our hooks
+static ID3D12CommandQueue* FindFGPresentQueue(HWND hwnd, IDXGISwapChain* previousWrapper)
+{
+    auto swapchain = State::Instance().currentWrappedSwapchain;
+    WrappedIDXGISwapChain4* wrapped = nullptr;
+
+    if (swapchain == nullptr || swapchain == previousWrapper ||
+        swapchain->QueryInterface(IID_PPV_ARGS(&wrapped)) != S_OK)
+    {
+        return nullptr;
+    }
+
+    ID3D12CommandQueue* queue = nullptr;
+    if (wrapped->Handle() == hwnd && wrapped->PresentQueue() != nullptr)
+        wrapped->PresentQueue()->QueryInterface(IID_PPV_ARGS(&queue));
+
+    wrapped->Release();
+
+    return queue;
+}
+
+// Takes both references, the FG queue, its present queue and their fences change together
+static void SetFGQueues(ID3D12CommandQueue* cq, ID3D12CommandQueue* presentQueue)
+{
+    if (presentQueue != nullptr &&
+        (presentQueue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT || !IsSameDevice(presentQueue, cq)))
+    {
+        LOG_WARN("Can't use {:X} as FG present queue", (size_t) presentQueue);
+        SAFE_RELEASE(presentQueue);
+    }
+
+    // Without our wrapper (unhooked factory) there's no present queue and reuse keeps the incoming one
+    LOG_INFO("FG output: {}, FG queue: {:X}, present queue: {:X}, state queue: {:X}",
+             (int) State::Instance().activeFgOutput, (size_t) cq, (size_t) presentQueue,
+             (size_t) State::Instance().currentCommandQueue);
+
     std::scoped_lock lock(resizeFenceMutex);
 
-    auto fence = resizeFence;
-    auto fenceEvent = resizeFenceEvent;
-    auto& fenceValue = resizeFenceValue;
+    SAFE_RELEASE(currentCommandQueue);
+    currentCommandQueue = cq;
+    CreateQueueFence(cq, &resizeFence, &resizeFenceEvent);
 
+    SAFE_RELEASE(fgPresentQueue);
+    fgPresentQueue = presentQueue;
+    CreateQueueFence(presentQueue != cq ? presentQueue : nullptr, &presentFence, &presentFenceEvent);
+}
+
+static bool WaitForQueueIdle(ID3D12CommandQueue* queue, ID3D12Fence* fence, HANDLE fenceEvent, UINT64& fenceValue)
+{
     if (queue == nullptr || fence == nullptr || fenceEvent == nullptr)
         return true;
 
@@ -71,26 +146,43 @@ static bool WaitForQueueIdle(ID3D12CommandQueue* queue)
         return false;
     }
 
-    if (fence->GetCompletedValue() >= waitValue)
-        return true;
+    const auto deadline = GetTickCount64() + 5000;
 
-    result = fence->SetEventOnCompletion(waitValue, fenceEvent);
-    if (FAILED(result))
+    // A timed out earlier wait can still set the event
+    while (fence->GetCompletedValue() < waitValue)
     {
-        LOG_ERROR("FG/present queue idle SetEventOnCompletion failed. fence {}, completed {}, result {:X}", waitValue,
-                  fence->GetCompletedValue(), (UINT) result);
-        return false;
-    }
+        result = fence->SetEventOnCompletion(waitValue, fenceEvent);
+        if (FAILED(result))
+        {
+            LOG_ERROR("FG/present queue idle SetEventOnCompletion failed. fence {}, completed {}, result {:X}",
+                      waitValue, fence->GetCompletedValue(), (UINT) result);
+            return false;
+        }
 
-    const auto waitResult = WaitForSingleObject(fenceEvent, 5000);
-    if (waitResult != WAIT_OBJECT_0)
-    {
-        LOG_ERROR("FG/present queue idle wait failed. fence {}, completed {}, waitResult {:X}", waitValue,
-                  fence->GetCompletedValue(), waitResult);
-        return false;
+        const auto now = GetTickCount64();
+        const auto waitResult =
+            now < deadline ? WaitForSingleObject(fenceEvent, static_cast<DWORD>(deadline - now)) : WAIT_TIMEOUT;
+
+        if (waitResult != WAIT_OBJECT_0)
+        {
+            LOG_ERROR("FG/present queue idle wait failed. fence {}, completed {}, waitResult {:X}", waitValue,
+                      fence->GetCompletedValue(), waitResult);
+            return false;
+        }
     }
 
     return true;
+}
+
+// The game queue and the FG library's present queue both use the swapchain's buffers
+static bool WaitForFGQueuesIdle()
+{
+    std::scoped_lock lock(resizeFenceMutex);
+
+    if (!WaitForQueueIdle(currentCommandQueue, resizeFence, resizeFenceEvent, resizeFenceValue))
+        return false;
+
+    return WaitForQueueIdle(fgPresentQueue, presentFence, presentFenceEvent, presentFenceValue);
 }
 
 // Nested FG swapchain resizes would deadlock on the FG mutex
@@ -221,7 +313,127 @@ void FGHooks::ReleaseUnusableFGSwapchain(HWND hwnd, IUnknown* pDevice)
              (size_t) currentCommandQueue, (size_t) queue);
 
     // Other hooks can still hold its references
-    ReleaseFGSwapchain(swapchain, false);
+    DiscardKeptFGSwapchain(swapchain);
+}
+
+void FGHooks::DiscardKeptFGSwapchain(IUnknown* swapchain)
+{
+    // Repeating a failed teardown isn't safe, XeFG cleans up even when its context stays
+    if (swapchain == _failedDiscardFGSwapchain)
+    {
+        LOG_WARN("Discarding kept FG swapchain {:X} failed before, not retrying", (size_t) swapchain);
+        return;
+    }
+
+    auto fg = State::Instance().currentFG;
+
+    if (fg == nullptr || !fg->SwapchainFreedOnLastRelease())
+    {
+        ReleaseFGSwapchain(swapchain, FGSwapchainRelease::Unusable);
+
+        if (State::Instance().currentFGSwapchain == swapchain)
+            _failedDiscardFGSwapchain = swapchain;
+
+        return;
+    }
+
+    // Streamline frees it when the reference we kept is released
+    FreeOnLastRelease(swapchain, _heldFGSwapchain == swapchain ? 1 : 0);
+}
+
+ULONG FGHooks::FreeOnLastRelease(IUnknown* swapchain, ULONG ownRefs)
+{
+    auto fg = State::Instance().currentFG;
+
+    LOG_INFO("Passing the last release of FG swapchain {:X} to the FG library, own refs: {}", (size_t) swapchain,
+             ownRefs);
+
+    // Streamline runs its swapchain destroy callbacks within the release, DLSSG must be off before
+    fg->Deactivate();
+
+    ReleaseFGSwapchain(swapchain, FGSwapchainRelease::LastRelease);
+
+    {
+        // EvaluateState could activate it while ReleaseFGSwapchain waited, under its mutex it sees no swapchain.
+        // Not held for the release, our wrapper's release takes it in ReleaseSwapchain
+        std::optional<OwnedLockGuard> lock;
+        if (!fg->Mutex.isLockedByThisThread())
+            lock.emplace(fg->Mutex, 8);
+
+        fg->ForgetSwapchain(swapchain);
+        fg->Deactivate();
+    }
+
+    auto wrapper = State::Instance().currentWrappedSwapchain;
+
+    ULONG refCount = 0;
+    for (ULONG i = 0; i < ownRefs; i++)
+        refCount = o_FGRelease(swapchain);
+
+    if (ownRefs > 0 && refCount != 0)
+        LOG_WARN("FG swapchain {:X} is still referenced after our last release: {}", (size_t) swapchain, refCount);
+
+    // Only says whether our wrapper is still tracked, not whether DXGI destroyed the real swapchain
+    if (wrapper != nullptr && State::Instance().currentWrappedSwapchain == wrapper)
+        LOG_WARN("Real swapchain wrapper {:X} is still tracked after the FG library's release", (size_t) wrapper);
+    else
+        LOG_INFO("Real swapchain wrapper {:X} is no longer tracked", (size_t) wrapper);
+
+    return refCount;
+}
+
+void FGHooks::LogFGSwapchainState(const char* stage, ID3D12CommandQueue* cq)
+{
+    auto& state = State::Instance();
+
+    LOG_INFO("{}, window: {:X}, FG swapchain: {:X}, held: {:X}, released: {:X}, old: {:X}, wrapper: {:X}", stage,
+             (size_t) _hwnd, (size_t) state.currentFGSwapchain, (size_t) _heldFGSwapchain,
+             (size_t) _releasedFGSwapchain, (size_t) oldSwapChain, (size_t) state.currentWrappedSwapchain);
+
+    LOG_INFO("{}, queue: {:X}, FG queue: {:X}, present queue: {:X}, state queue: {:X}", stage, (size_t) cq,
+             (size_t) currentCommandQueue, (size_t) fgPresentQueue, (size_t) state.currentCommandQueue);
+}
+
+// Settles the kept FG swapchain before creating one for its window, false rejects the creation
+bool FGHooks::PrepareFGSwapchainCreation(HWND hwnd, ID3D12CommandQueue* cq)
+{
+    auto& state = State::Instance();
+
+    LogFGSwapchainState("Creating FG swapchain", cq);
+
+    if (state.currentFGSwapchain == nullptr || hwnd != _hwnd)
+        return true;
+
+    const bool preserve = Config::Instance()->FGPreserveSwapChain.value_or_default();
+    const bool sameDevice = IsSameDevice(cq, currentCommandQueue);
+
+    // Without preserving, the kept swapchain would still own the window.
+    // A swapchain can't be reused for another device
+    if (_releasedFGSwapchain == state.currentFGSwapchain && (!preserve || !sameDevice))
+    {
+        DiscardKeptFGSwapchain(state.currentFGSwapchain);
+
+        if (state.currentFGSwapchain != nullptr)
+        {
+            LOG_ERROR("Kept FG swapchain {:X} couldn't be discarded", (size_t) state.currentFGSwapchain);
+            return false;
+        }
+    }
+
+    if (state.currentFGSwapchain == nullptr || !preserve)
+        return true;
+
+    if (!sameDevice)
+    {
+        LOG_ERROR("FG swapchain {:X} belongs to another device, can't reuse it", (size_t) state.currentFGSwapchain);
+        return false;
+    }
+
+    // Reusing resizes the swapchain, overlays recreating their objects then need its present queue
+    if (fgPresentQueue != nullptr)
+        state.currentCommandQueue = fgPresentQueue;
+
+    return true;
 }
 
 // XeFG doesn't support exclusive fullscreen, it's emulated with a borderless window
@@ -359,6 +571,8 @@ HRESULT FGHooks::CreateSwapChain(IDXGIFactory* pFactory, IUnknown* pDevice, DXGI
     }
 
     // Create FG swapchain
+    auto incomingQueue = State::Instance().currentCommandQueue;
+    auto previousWrapper = State::Instance().currentWrappedSwapchain;
     auto fg = State::Instance().currentFG;
     bool scResult = false;
 
@@ -383,16 +597,21 @@ HRESULT FGHooks::CreateSwapChain(IDXGIFactory* pFactory, IUnknown* pDevice, DXGI
             pDesc->SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         }
 
-        scResult = fg->CreateSwapchain(pFactory, cq, pDesc, ppSwapChain, true);
+        const bool canCreate = PrepareFGSwapchainCreation(pDesc->OutputWindow, cq);
+        scResult = canCreate && fg->CreateSwapchain(pFactory, cq, pDesc, ppSwapChain, true);
 
-        // Reusing failed, the kept swapchain still owns the window
-        if (!scResult && _releasedFGSwapchain != nullptr &&
+        // Reusing failed, the kept swapchain still owns the window. A rejected creation already tried discarding it
+        if (!scResult && canCreate && _releasedFGSwapchain != nullptr &&
             _releasedFGSwapchain == State::Instance().currentFGSwapchain)
         {
-            ReleaseFGSwapchain(State::Instance().currentFGSwapchain, false);
+            DiscardKeptFGSwapchain(State::Instance().currentFGSwapchain);
 
             if (State::Instance().currentFGSwapchain == nullptr)
+            {
+                // The retry creates a new swapchain, not the reused one's present queue
+                State::Instance().currentCommandQueue = incomingQueue;
                 scResult = fg->CreateSwapchain(pFactory, cq, pDesc, ppSwapChain, true);
+            }
         }
 
         // Looks like game is creating new swapchain,
@@ -402,15 +621,18 @@ HRESULT FGHooks::CreateSwapChain(IDXGIFactory* pFactory, IUnknown* pDevice, DXGI
         {
             LOG_WARN("Looks like game is creating new swapchain, without releasing old one!");
 
-            if (State::Instance().currentCommandQueue != nullptr && resizeFence != nullptr &&
-                resizeFenceEvent != nullptr)
+            if (currentCommandQueue != nullptr && resizeFence != nullptr && resizeFenceEvent != nullptr)
             {
                 LOG_DEBUG("Waiting for GPU to finish");
 
-                const auto waitResult = WaitForQueueIdle(State::Instance().currentCommandQueue);
+                const auto waitResult = WaitForFGQueuesIdle();
 
                 LOG_DEBUG("WaitForSingleObject result: {}", waitResult);
             }
+
+            // Its releases are swallowed from now on, the FG library's swapchain isn't freed
+            LOG_WARN("Old FG swapchain {:X} stays alive, FG output: {}", (size_t) State::Instance().currentFGSwapchain,
+                     (int) State::Instance().activeFgOutput);
 
             oldSwapChain = State::Instance().currentFGSwapchain;
         }
@@ -421,23 +643,25 @@ HRESULT FGHooks::CreateSwapChain(IDXGIFactory* pFactory, IUnknown* pDevice, DXGI
 
     if (scResult)
     {
-        if (State::Instance().currentD3D12Device != nullptr)
+        // A reused swapchain still presents on the queues it was created with
+        if (*ppSwapChain == State::Instance().currentFGSwapchain)
         {
-            std::scoped_lock lock(resizeFenceMutex);
-
-            SAFE_RELEASE(resizeFence);
-            SAFE_CLOSE_HANDLE(resizeFenceEvent);
-
-            State::Instance().currentD3D12Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&resizeFence));
-            resizeFenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+            cq->Release();
+        }
+        else
+        {
+            SetFGQueues(cq, FindFGPresentQueue(pDesc->OutputWindow, previousWrapper));
         }
 
-        SetCurrentCommandQueue(cq);
         SetFGSwapchain(*ppSwapChain, pDesc->OutputWindow);
 
         return S_OK;
     }
 
+    LogFGSwapchainState("FG swapchain creation failed", cq);
+
+    // Reuse may have set the FG present queue
+    State::Instance().currentCommandQueue = incomingQueue;
     cq->Release();
     return E_INVALIDARG;
 }
@@ -489,6 +713,8 @@ HRESULT FGHooks::CreateSwapChainForHwnd(IDXGIFactory* pFactory, IUnknown* pDevic
     }
 
     // Create FG swapchain
+    auto incomingQueue = State::Instance().currentCommandQueue;
+    auto previousWrapper = State::Instance().currentWrappedSwapchain;
     auto fg = State::Instance().currentFG;
     bool scResult = false;
 
@@ -514,16 +740,21 @@ HRESULT FGHooks::CreateSwapChainForHwnd(IDXGIFactory* pFactory, IUnknown* pDevic
             pDesc->SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         }
 
-        scResult = fg->CreateSwapchain1(pFactory, cq, hWnd, pDesc, pFullscreenDesc, ppSwapChain, true);
+        const bool canCreate = PrepareFGSwapchainCreation(hWnd, cq);
+        scResult = canCreate && fg->CreateSwapchain1(pFactory, cq, hWnd, pDesc, pFullscreenDesc, ppSwapChain, true);
 
-        // Reusing failed, the kept swapchain still owns the window
-        if (!scResult && _releasedFGSwapchain != nullptr &&
+        // Reusing failed, the kept swapchain still owns the window. A rejected creation already tried discarding it
+        if (!scResult && canCreate && _releasedFGSwapchain != nullptr &&
             _releasedFGSwapchain == State::Instance().currentFGSwapchain)
         {
-            ReleaseFGSwapchain(State::Instance().currentFGSwapchain, false);
+            DiscardKeptFGSwapchain(State::Instance().currentFGSwapchain);
 
             if (State::Instance().currentFGSwapchain == nullptr)
+            {
+                // The retry creates a new swapchain, not the reused one's present queue
+                State::Instance().currentCommandQueue = incomingQueue;
                 scResult = fg->CreateSwapchain1(pFactory, cq, hWnd, pDesc, pFullscreenDesc, ppSwapChain, true);
+            }
         }
 
         // Looks like game is creating new swapchain,
@@ -533,15 +764,18 @@ HRESULT FGHooks::CreateSwapChainForHwnd(IDXGIFactory* pFactory, IUnknown* pDevic
         {
             LOG_WARN("Looks like game is creating new swapchain, without releasing old one!");
 
-            if (State::Instance().currentCommandQueue != nullptr && resizeFence != nullptr &&
-                resizeFenceEvent != nullptr)
+            if (currentCommandQueue != nullptr && resizeFence != nullptr && resizeFenceEvent != nullptr)
             {
                 LOG_DEBUG("Waiting for GPU to finish");
 
-                const auto waitResult = WaitForQueueIdle(State::Instance().currentCommandQueue);
+                const auto waitResult = WaitForFGQueuesIdle();
 
                 LOG_DEBUG("WaitForSingleObject result: {}", waitResult);
             }
+
+            // Its releases are swallowed from now on, the FG library's swapchain isn't freed
+            LOG_WARN("Old FG swapchain {:X} stays alive, FG output: {}", (size_t) State::Instance().currentFGSwapchain,
+                     (int) State::Instance().activeFgOutput);
 
             oldSwapChain = State::Instance().currentFGSwapchain;
         }
@@ -552,23 +786,25 @@ HRESULT FGHooks::CreateSwapChainForHwnd(IDXGIFactory* pFactory, IUnknown* pDevic
 
     if (scResult)
     {
-        if (State::Instance().currentD3D12Device != nullptr)
+        // A reused swapchain still presents on the queues it was created with
+        if ((IDXGISwapChain*) *ppSwapChain == State::Instance().currentFGSwapchain)
         {
-            std::scoped_lock lock(resizeFenceMutex);
-
-            SAFE_RELEASE(resizeFence);
-            SAFE_CLOSE_HANDLE(resizeFenceEvent);
-
-            State::Instance().currentD3D12Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&resizeFence));
-            resizeFenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+            cq->Release();
+        }
+        else
+        {
+            SetFGQueues(cq, FindFGPresentQueue(hWnd, previousWrapper));
         }
 
-        SetCurrentCommandQueue(cq);
         SetFGSwapchain((IDXGISwapChain*) *ppSwapChain, hWnd);
 
         return S_OK;
     }
 
+    LogFGSwapchainState("FG swapchain creation failed", cq);
+
+    // Reuse may have set the FG present queue
+    State::Instance().currentCommandQueue = incomingQueue;
     cq->Release();
     return E_INVALIDARG;
 }
@@ -583,7 +819,13 @@ void FGHooks::SetFGSwapchain(IDXGISwapChain* pSwapChain, HWND hWnd)
     {
         pSwapChain->AddRef();
         _fgSwapchainBaseRefs = pSwapChain->Release() - 1;
+
+        // A kept reference belongs to the swapchain it replaces
+        _heldFGSwapchain = nullptr;
     }
+
+    // A failed discard isn't retried until the swapchain is reused, replaced or destroyed
+    _failedDiscardFGSwapchain = nullptr;
 
     if (_hwnd != hWnd)
         _windowSaved = false;
@@ -859,11 +1101,11 @@ HRESULT FGHooks::hkResizeBuffers(IDXGISwapChain* This, UINT BufferCount, UINT Wi
         return o_FGSCResizeBuffers(This, BufferCount, Width, Height, NewFormat, SwapChainFlags);
     }
 
-    if (State::Instance().currentCommandQueue != nullptr && resizeFence != nullptr && resizeFenceEvent != nullptr)
+    if (currentCommandQueue != nullptr && resizeFence != nullptr && resizeFenceEvent != nullptr)
     {
         LOG_DEBUG("Waiting for GPU to finish before resizing buffers");
 
-        const auto waitResult = WaitForQueueIdle(State::Instance().currentCommandQueue);
+        const auto waitResult = WaitForFGQueuesIdle();
 
         LOG_DEBUG("WaitForSingleObject result: {}", waitResult);
     }
@@ -1083,11 +1325,18 @@ HRESULT FGHooks::hkResizeBuffers1(IDXGISwapChain3* This, UINT BufferCount, UINT 
                                     ppPresentQueue);
     }
 
-    if (State::Instance().currentCommandQueue != nullptr && resizeFence != nullptr && resizeFenceEvent != nullptr)
+    // The FG queue doesn't follow a present queue change yet
+    if (ppPresentQueue != nullptr && ppPresentQueue[0] != nullptr)
+    {
+        LOG_INFO("Present queue: {:X}, FG queue: {:X}, FG present queue: {:X}", (size_t) ppPresentQueue[0],
+                 (size_t) currentCommandQueue, (size_t) fgPresentQueue);
+    }
+
+    if (currentCommandQueue != nullptr && resizeFence != nullptr && resizeFenceEvent != nullptr)
     {
         LOG_DEBUG("Waiting for GPU to finish before resizing buffers");
 
-        const auto waitResult = WaitForQueueIdle(State::Instance().currentCommandQueue);
+        const auto waitResult = WaitForFGQueuesIdle();
 
         LOG_DEBUG("WaitForSingleObject result: {}", waitResult);
     }
@@ -1666,11 +1915,24 @@ ULONG FGHooks::hkFGRelease(IUnknown* This)
 
     This->AddRef();
 
+    auto fg = State::Instance().currentFG;
+
+    // Streamline frees its buffers and the real swapchain when its proxy gets the final Release
+    const bool freedOnLastRelease = fg != nullptr && fg->SwapchainFreedOnLastRelease();
+
     if (!Config::Instance()->FGPreserveSwapChain.value_or_default())
     {
-        if (o_FGRelease(This) == 1)
+        if (freedOnLastRelease)
         {
-            ReleaseFGSwapchain(This, true);
+            // The reference kept while preserving was on is ours too
+            const ULONG ownRefs = _heldFGSwapchain == This ? 2 : 1;
+
+            if (o_FGRelease(This) == ownRefs)
+                return FreeOnLastRelease(This, ownRefs);
+        }
+        else if (o_FGRelease(This) == 1)
+        {
+            ReleaseFGSwapchain(This, FGSwapchainRelease::Force);
             return 0;
         }
     }
@@ -1678,41 +1940,45 @@ ULONG FGHooks::hkFGRelease(IUnknown* This)
     {
         auto refCount = o_FGRelease(This);
 
-        // Only FSR FG and XeFG release the kept swapchain with their swapchain context
+        // FSR FG and XeFG release the kept swapchain with their swapchain context,
+        // Streamline with the reference we keep
         const bool canRelease =
             State::Instance().activeFgOutput == FGOutput::FSRFG || State::Instance().activeFgOutput == FGOutput::XeFG;
 
         if (refCount == 1)
         {
             LOG_INFO("Preserving FG Swapchain from release");
-            _releasedFGSwapchain = canRelease ? This : nullptr;
+            _releasedFGSwapchain = canRelease || freedOnLastRelease ? This : nullptr;
+            _heldFGSwapchain = This;
             _fgSwapchainBaseRefs = 1;
             return 0;
         }
 
         // Only the FG library's own references are left
-        if (canRelease && refCount - 1 == _fgSwapchainBaseRefs)
+        if ((canRelease || (freedOnLastRelease && _heldFGSwapchain == This)) && refCount - 1 == _fgSwapchainBaseRefs)
+        {
             _releasedFGSwapchain = This;
+        }
     }
 
     return o_FGRelease(This);
 }
 
-void FGHooks::ReleaseFGSwapchain(IUnknown* swapchain, bool releaseReferences)
+void FGHooks::ReleaseFGSwapchain(IUnknown* swapchain, FGSwapchainRelease mode)
 {
-    LOG_DEBUG("");
+    LOG_DEBUG("Mode: {}", (int) mode);
 
-    if (State::Instance().currentCommandQueue != nullptr && resizeFence != nullptr && resizeFenceEvent != nullptr)
+    if (currentCommandQueue != nullptr && resizeFence != nullptr && resizeFenceEvent != nullptr)
     {
         LOG_DEBUG("Waiting for GPU to finish");
 
-        const auto waitResult = WaitForQueueIdle(State::Instance().currentCommandQueue);
+        const auto waitResult = WaitForFGQueuesIdle();
 
         LOG_DEBUG("WaitForSingleObject result: {}", waitResult);
     }
 
     // Release swapchain backbuffers to prevent errors when releasing FG swapchain
-    if (releaseReferences)
+    if (mode == FGSwapchainRelease::Force)
     {
         DXGI_SWAP_CHAIN_DESC scDesc {};
         ((IDXGISwapChain*) swapchain)->GetDesc(&scDesc);
@@ -1754,7 +2020,7 @@ void FGHooks::ReleaseFGSwapchain(IUnknown* swapchain, bool releaseReferences)
     }
 
     // A kept swapchain stays tracked when the FG library couldn't release it
-    if (!releaseReferences && State::Instance().currentFG != nullptr &&
+    if (mode == FGSwapchainRelease::Unusable && State::Instance().currentFG != nullptr &&
         State::Instance().currentFG->SwapchainContext() != nullptr)
     {
         LOG_WARN("Kept FG swapchain couldn't be released");
@@ -1765,13 +2031,15 @@ void FGHooks::ReleaseFGSwapchain(IUnknown* swapchain, bool releaseReferences)
     LOG_DEBUG("FG Swapchain released, clearing currentFGSwapchain");
     State::Instance().currentFGSwapchain = nullptr;
     _releasedFGSwapchain = nullptr;
+    _heldFGSwapchain = nullptr;
+    _failedDiscardFGSwapchain = nullptr;
     _borderlessPending = false;
     State::Instance().SCExclusiveFullscreen = false;
 
     if (State::Instance().currentSwapchain == swapchain)
         State::Instance().currentSwapchain = nullptr;
 
-    if (releaseReferences && State::Instance().currentWrappedSwapchain != nullptr &&
+    if (mode == FGSwapchainRelease::Force && State::Instance().currentWrappedSwapchain != nullptr &&
         State::Instance().currentSwapchainDesc.OutputWindow == _hwnd)
     {
         auto refCount = State::Instance().currentWrappedSwapchain->Release();

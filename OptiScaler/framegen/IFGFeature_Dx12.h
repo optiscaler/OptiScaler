@@ -131,6 +131,16 @@ class IFGFeature_Dx12 : public virtual IFGFeature
     virtual void* SwapchainContext() = 0;
     virtual HWND Hwnd() = 0;
 
+    // Streamline frees its swapchain on the last Release, the others free it with their swapchain context
+    virtual bool SwapchainFreedOnLastRelease() { return false; }
+
+    // Our last reference to the FG swapchain is gone
+    void ForgetSwapchain(IUnknown* swapchain)
+    {
+        if (_swapChain == swapchain)
+            _swapChain = nullptr;
+    }
+
     bool CreateSwapchain(IDXGIFactory* factory, ID3D12CommandQueue* cmdQueue, DXGI_SWAP_CHAIN_DESC* desc,
                          IDXGISwapChain** swapChain, bool readyToRelease);
     bool CreateSwapchain1(IDXGIFactory* factory, ID3D12CommandQueue* cmdQueue, HWND hwnd, DXGI_SWAP_CHAIN_DESC1* desc,
