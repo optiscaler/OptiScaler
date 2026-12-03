@@ -713,6 +713,13 @@ InputResult InputCommon::set_async_marker(const InputContext& inputContext, ID3D
     if (!inputContext.localContext)
         mark_frame_generation(inputContext.caller);
 
+    // DLSSG's present thread starts each batch of generated and real frames with this (dlssg_present)
+    if (marker_params.marker_type == MarkerType::OUT_OF_BAND_RENDERSUBMIT_START)
+    {
+        dlssg_batch_presents = 0;
+        dlssg_batches_marked = true;
+    }
+
     // The game's describe presents that don't happen. With the Reflex output OptiScaler's FSR-FG sends the async
     // markers of its own presents (fg_output_present), its XeFG does for every output (also xefg_marker, XeFG itself
     // for the XeLL output).
@@ -1235,8 +1242,10 @@ void InputCommon::fg_output_present(ID3D12CommandQueue* presentQueue, bool prese
 }
 
 // AntiLag 2 only knows the generated frames from the frame type set right before each present. DLSSG's out of band
-// present markers don't give a usable one with more than 1 generated frame, the presents themselves do: the first of
-// each batch as the real frame. OptiScaler's XeFG sets it in fg_output_present, its real frame is the last of a batch.
+// present markers don't give a usable one with more than 1 generated frame, the presents themselves do. DLSSG's real
+// frame is the last of each batch, as OptiScaler's XeFG's in fg_output_present. Counted from the batch's start marker,
+// a batch cut short would leave every later real frame on the wrong present until frame generation restarts. Without
+// those markers it's counted from the first real frame, which comes alone.
 bool InputCommon::dlssg_types_presents()
 {
     auto fgOutput = State::Instance().activeFgOutput;
@@ -1263,6 +1272,7 @@ void InputCommon::dlssg_present()
     if (!dlssg_types_presents())
     {
         presents = 0;
+        dlssg_batch_presents = 0;
         return;
     }
 
@@ -1273,6 +1283,9 @@ void InputCommon::dlssg_present()
 
     auto frames = static_cast<uint32_t>(State::Instance().DlssgDetectedInterpolationCount()) + 1;
     bool interpolated = presents++ % frames != 0;
+
+    if (dlssg_batches_marked)
+        interpolated = (dlssg_batch_presents.fetch_add(1) % frames) + 1 < frames;
 
     tech->set_async_marker(nullptr, { 0, MarkerType::OUT_OF_BAND_PRESENT_START, interpolated });
 }
