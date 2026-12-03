@@ -570,9 +570,12 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
         // Draw overlay
         MenuOverlayDx::Present(pSwapChain, SyncInterval, Flags, pPresentParameters, pDevice, hWnd, isUWP);
 
+        const bool fgIsActiveNow = fg != nullptr && fg->IsActive() && !fg->IsPaused();
+        InputCommon::on_swapchain_present(hWnd, fgIsActiveNow, MenuOverlayBase::IsVisible());
+
         if (State::Instance().activeFgOutput == FGOutput::FSRFG || State::Instance().activeFgOutput == FGOutput::XeFG)
         {
-            auto fgIsActive = fg != nullptr && fg->IsActive() && !fg->IsPaused();
+            auto fgIsActive = fgIsActiveNow;
             InputAntiLag2::injectAl2Context(pSwapChain, fgIsActive);
 
             // For the Reflex output (and AntiLag 2 with XeFG), the generated and real frames' presents as DLSSG
@@ -595,11 +598,17 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
     LOG_DEBUG("Calling original present");
 
-    // swapchain present
-    if (pPresentParameters == nullptr)
-        presentResult = pSwapChain->Present(SyncInterval, Flags);
-    else
-        presentResult = ((IDXGISwapChain1*) pSwapChain)->Present1(SyncInterval, Flags, pPresentParameters);
+    // swapchain present (guarded so AntiLag 2 context reset never races with IDXGISwapChain::Present)
+    {
+        InputCommon::ScopedPresentGuard presentGuard;
+        if (pPresentParameters == nullptr)
+            presentResult = pSwapChain->Present(SyncInterval, Flags);
+        else
+            presentResult = ((IDXGISwapChain1*) pSwapChain)->Present1(SyncInterval, Flags, pPresentParameters);
+    }
+
+    if (willPresent && isCurrent && !State::Instance().isShuttingDown)
+        InputCommon::on_swapchain_present_complete();
 
     DeferredRelease::Process();
 

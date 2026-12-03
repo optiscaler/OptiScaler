@@ -86,6 +86,10 @@ class LowLatencyTech
     virtual LowLatencyMode get_mode() = 0;
     virtual void* get_tech_context() = 0;
     virtual void set_fg_type(bool interpolated, uint64_t frame_id) = 0;
+    virtual void reset_fg_state(bool hard_reset = true) {};
+    virtual bool is_reset_pending() const { return false; };
+    virtual void on_present_begin() {};
+    virtual void on_present_end() {};
     virtual void set_low_latency_override(ForceReflex low_latency_override) = 0;
     virtual void set_effective_fg_state(bool effective_fg_state) = 0;
     virtual void set_forced_mode(bool forced_mode) { this->forced_mode = forced_mode; };
