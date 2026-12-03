@@ -575,6 +575,7 @@ const std::vector<GameConfig> gameConfigs = {
     {
         .exes = { "crimsondesert.exe" },
         .defaults = { DxgiSpoofing = false },
+        .quirks = { SuspendAmdXeFGWithRtss },
     },
 
     // Assassin's Creed Mirage
