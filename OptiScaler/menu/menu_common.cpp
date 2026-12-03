@@ -3099,6 +3099,8 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             const bool compact = config->FpsOverlayCompactLabels.value_or_default();
             auto L = [compact](const char* full, const char* shorter) { return std::string(compact ? shorter : full); };
             const bool averages = !config->FpsOverlayHideAverages.value_or_default();
+            const bool hideApi = config->FpsOverlayHideApi.value_or_default();
+            const bool hideUpscaler = config->FpsOverlayHideUpscaler.value_or_default();
 
             std::string featureText;
 
@@ -3196,7 +3198,7 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             else
             {
                 OverlayLine line;
-                line.Label(api + L(" | FPS: ", " | FPS ")).Value("fps", fpsValue);
+                line.Label((hideApi ? std::string() : api + " | ") + L("FPS: ", "FPS ")).Value("fps", fpsValue);
 
                 if (fpsRow == FpsOverlayFpsRow_FrameTime)
                     line.Label(", ").Value("fpsFrameTime", StrFmt("%.2f ms", shown.frameTime));
@@ -3207,7 +3209,7 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                 if (!fgText.empty())
                     line.Label(" (" + fgText + ")");
 
-                if (!featureText.empty())
+                if (!featureText.empty() && !hideUpscaler)
                     line.Label(" | " + featureText);
 
                 rows[OverlayRow_Fps] = std::move(line);
@@ -8846,6 +8848,11 @@ void MenuCommon::RenderFpsOverlaySettings(RenderMenuContext& ctx)
 
             ImGui::EndDisabled();
 
+            optionCheckbox("Hide API", config->FpsOverlayHideApi, "Hide API in front of the FPS row");
+            ImGui::SameLine(0.0f, 6.0f);
+            optionCheckbox("Hide Upscaler", config->FpsOverlayHideUpscaler,
+                           "Hide upscaler info at the end of the FPS row");
+
             ImGui::BeginDisabled(custom);
             optionCheckbox("Upscale Ratio in Presets", config->FpsOverlayShowRatio,
                            "The Upscale Ratio row in the presets from Simple on, Custom has it in its rows");
@@ -8876,6 +8883,8 @@ void MenuCommon::RenderFpsOverlaySettings(RenderMenuContext& ctx)
                 {
                     config->FpsOverlayRows.reset();
                     config->FpsOverlayFpsRowType.reset();
+                    config->FpsOverlayHideApi.reset();
+                    config->FpsOverlayHideUpscaler.reset();
                 }
 
                 config->FpsOverlayRowSpacing.reset();
