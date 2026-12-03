@@ -3,6 +3,7 @@
 #include <State.h>
 #include <Config.h>
 
+#include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 #include <hudfix/Hudfix_Dx12.h>
 #include <misc/DeferredRelease.h>
 
@@ -724,6 +725,8 @@ bool IFGFeature_Dx12::CreateSwapchain(IDXGIFactory* factory, ID3D12CommandQueue*
 
             *swapChain = State::Instance().currentFGSwapchain;
             (*swapChain)->AddRef();
+            if (auto* flip = dynamic_cast<FlipMeterFG_Dx12*>(this))
+                flip->ArmFirstPresentAfterFactoryReuse(*swapChain);
 
             return true;
         }
@@ -761,6 +764,8 @@ bool IFGFeature_Dx12::CreateSwapchain1(IDXGIFactory* factory, ID3D12CommandQueue
 
             *swapChain = (IDXGISwapChain1*) State::Instance().currentFGSwapchain;
             (*swapChain)->AddRef();
+            if (auto* flip = dynamic_cast<FlipMeterFG_Dx12*>(this))
+                flip->ArmFirstPresentAfterFactoryReuse(*swapChain);
 
             return true;
         }

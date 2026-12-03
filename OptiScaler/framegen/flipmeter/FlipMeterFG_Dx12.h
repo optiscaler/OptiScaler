@@ -76,6 +76,11 @@ class FlipMeterFG_Dx12 : public virtual IFGFeature_Dx12
 
     // Null until its swapchain is made
     const FlipMeterSwapChain* SwapChain() const { return _proxy; }
+    bool OwnsSwapchain(IUnknown* swapchain) const;
+    void ArmFirstPresentAfterFactoryReuse(IUnknown* swapchain);
+    void PrepareForRelease();
+    void FlushPresenter();
+    void DrainPresenter();
 
     // IFGFeature
     const char* Name() override final { return "Flip Meter"; };
