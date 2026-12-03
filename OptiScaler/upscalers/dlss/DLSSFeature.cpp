@@ -55,6 +55,11 @@ void DLSSFeature::ProcessInitParams(NVSDK_NGX_Parameter* InParameters)
 
     InParameters->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, featureFlags);
 
+    // Streamline's allocator callbacks die with its sl.common, DLSS calls them on unload, it can outlive sl.common
+    for (auto name : { NVSDK_NGX_Parameter_ResourceAllocCallback, NVSDK_NGX_Parameter_BufferAllocCallback,
+                       NVSDK_NGX_Parameter_Tex2DAllocCallback, NVSDK_NGX_Parameter_ResourceReleaseCallback })
+        InParameters->Set(name, (void*) nullptr);
+
     // Resolution -----------------------------
     if (Config::Instance()->OutputScalingEnabled.value_or_default() && (LowResMV() || RenderWidth() == DisplayWidth()))
     {
