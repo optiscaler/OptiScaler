@@ -346,7 +346,8 @@ class State
     // The D3D game runs on dxvk/vkd3d-proton, its frames are presented through a Vulkan swapchain
     bool dxgiOnVulkan = false;
 
-    // XeFG Dynamic MFG with "Use target as cap": its target while it runs (0 = no cap), the FPS limit when lower
+    // XeFG or DLSSG Dynamic MFG with "Use target as cap": its target while it runs (0 = no cap), the FPS limit when
+    // lower
     float xefgDynamicCapFps = 0.0f;
 
     bool dlssgGameDMFGSupported = false;
