@@ -2,6 +2,8 @@
 #include "SysUtils.h"
 #include <d3d12.h>
 
+void RunAgilityUpgradeOnce();
+
 class D3D12Hooks
 {
   private:

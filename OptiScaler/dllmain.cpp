@@ -109,7 +109,45 @@ uint32_t CheckAgilitySDK(HMODULE exe)
     return 0;
 }
 
-UINT customD3D12SDKVersion = 615;
+constexpr UINT minCustomD3D12SDKVersion = 615;
+
+static std::filesystem::path CustomD3D12CorePath()
+{
+    return std::filesystem::path(Config::Instance()->MainDllPath.value()) / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+}
+
+// SDK version of the provided D3D12Core.dll (file version 1.<sdk>.x.x), 0 if missing or older than the minimum
+static UINT CustomD3D12SDKVersion()
+{
+    static UINT sdkVersion = []() -> UINT
+    {
+        auto corePath = CustomD3D12CorePath();
+
+        if (std::error_code ec; !std::filesystem::exists(corePath, ec))
+        {
+            LOG_INFO("Custom Agility SDK {} is missing", wstring_to_string(corePath.wstring()));
+            return 0;
+        }
+
+        version_t fileVersion {};
+        if (!Util::GetFileVersion(corePath.wstring(), &fileVersion, nullptr))
+        {
+            LOG_ERROR("Can't read version of {}", wstring_to_string(corePath.wstring()));
+            return 0;
+        }
+
+        if (fileVersion.minor < minCustomD3D12SDKVersion)
+        {
+            LOG_WARN("Custom Agility SDK {} is too old, minimum is {}", fileVersion.minor, minCustomD3D12SDKVersion);
+            return 0;
+        }
+
+        LOG_INFO("Custom Agility SDK Version: {}", fileVersion.minor);
+        return fileVersion.minor;
+    }();
+
+    return sdkVersion;
+}
 
 static void RunAgilityUpgrade(HMODULE dx12Module)
 {
@@ -170,27 +208,26 @@ static void RunAgilityUpgrade(HMODULE dx12Module)
                 pathSet = true;
             }
 
-            auto corePath =
-                std::filesystem::path(Config::Instance()->MainDllPath.value()) / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+            auto sdkVersion = CustomD3D12SDKVersion();
 
             if (path.empty())
             {
                 LOG_ERROR("Can't upgrade Agility SDK, Opti folder isn't reachable from the exe folder");
             }
-            else if (std::error_code ec; !std::filesystem::exists(corePath, ec))
+            else if (sdkVersion == 0)
             {
-                LOG_ERROR("Can't upgrade Agility SDK, {} is missing", wstring_to_string(corePath.wstring()));
+                LOG_ERROR("Can't upgrade Agility SDK, no usable D3D12Core.dll in D3D12_OptiScaler");
             }
             else
             {
-                hr = sdkConfig->SetSDKVersion(customD3D12SDKVersion, reinterpret_cast<LPCSTR>(path.c_str()));
+                hr = sdkConfig->SetSDKVersion(sdkVersion, reinterpret_cast<LPCSTR>(path.c_str()));
                 if (FAILED(hr))
                 {
                     LOG_ERROR("Failed to upgrade Agility SDK: {0}", hr);
                 }
                 else
                 {
-                    LOG_INFO("Agility SDK upgraded successfully");
+                    LOG_INFO("Agility SDK upgraded successfully to {}", sdkVersion);
                 }
             }
         }
@@ -210,6 +247,14 @@ static void RunAgilityUpgrade(HMODULE dx12Module)
         LOG_ERROR("Failed to detach detour: {:X}", detourResult);
         return;
     }
+}
+
+void RunAgilityUpgradeOnce()
+{
+    static std::once_flag once;
+
+    if (Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+        std::call_once(once, [] { RunAgilityUpgrade(GetDllNameWModule(&dx12NamesW)); });
 }
 
 // Remembers the plugin for the menu
@@ -1330,29 +1375,23 @@ static void CheckWorkingMode()
     if (State::Instance().isWindows10 && !State::Instance().isRunningOnLinux &&
         !Config::Instance()->FsrAgilitySDKUpgrade.has_value())
     {
-        auto corePath =
-            std::filesystem::path(Config::Instance()->MainDllPath.value()) / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+        auto sdkVersion = CustomD3D12SDKVersion();
 
-        if (gameAgilityVersion < customD3D12SDKVersion)
+        if (sdkVersion == 0)
         {
-            if (std::error_code ec; std::filesystem::exists(corePath, ec))
-            {
-                LOG_INFO("Enabling AgilitySDKUpgrade");
-                Config::Instance()->FsrAgilitySDKUpgrade.set_volatile_value(true);
-            }
-            else
-            {
-                LOG_WARN("Game's Agility SDK is older than {}, but AgilitySDKUpgrade can't be enabled, {} is missing",
-                         customD3D12SDKVersion, wstring_to_string(corePath.wstring()));
-            }
+            if (gameAgilityVersion < minCustomD3D12SDKVersion)
+                LOG_WARN("Game's Agility SDK is older than {}, but AgilitySDKUpgrade can't be enabled",
+                         minCustomD3D12SDKVersion);
+        }
+        else if (gameAgilityVersion < sdkVersion)
+        {
+            LOG_INFO("Enabling AgilitySDKUpgrade");
+            Config::Instance()->FsrAgilitySDKUpgrade.set_volatile_value(true);
         }
     }
 
-    // For Agility SDK Upgrade
-    if (Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
-    {
-        RunAgilityUpgrade(GetDllNameWModule(&dx12NamesW));
-    }
+    if (!_staticLoad)
+        RunAgilityUpgradeOnce();
 
     if ((ShouldLoadSpecialK() || ShouldLoadReShade()) && (!_staticLoad || !HookExeEntry()))
         LoadInjectedDlls();
@@ -1653,6 +1692,8 @@ void CheckMemoryForProxies()
 
 DWORD WINAPI getGpuInfo(LPVOID hModuleVoid)
 {
+    RunAgilityUpgradeOnce();
+
     // TODO: dxvk deadlocks when the game and identify gpu calls create at the same time
     // Sleep(1000);
 
