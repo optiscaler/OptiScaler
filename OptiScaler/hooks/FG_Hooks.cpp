@@ -1124,6 +1124,9 @@ HRESULT FGHooks::hkResizeBuffers1(IDXGISwapChain3* This, UINT BufferCount, UINT 
     auto fgDx12 = State::Instance().currentFG;
     IFGFeature* fg = fgDx12;
 
+    auto* flipMeter = dynamic_cast<FlipMeterFG_Dx12*>(fgDx12);
+    const bool isFlipMeterSwapchain = flipMeter != nullptr && flipMeter->OwnsSwapchain(This);
+
     if (!State::Instance().SCExclusiveFullscreen && Config::Instance()->FGSkipResizeBuffers.value_or_default())
     {
         DXGI_SWAP_CHAIN_DESC desc {};
@@ -1190,6 +1193,25 @@ HRESULT FGHooks::hkResizeBuffers1(IDXGISwapChain3* This, UINT BufferCount, UINT 
     State::Instance().SCAllowTearing = (SwapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) > 0;
 
     State::Instance().SCLastFlags = SwapChainFlags;
+
+    if (isFlipMeterSwapchain && Config::Instance()->OverlayMenu.value_or_default())
+    {
+        // Deactivate under the existing FG lock, then release it before waiting for a presenter that may enter
+        // the present hook. The later resize scope still protects the resize itself.
+        {
+            ResizeScope deactivateScope(fgDx12, 6678);
+
+            if (fg != nullptr && fg->IsActive())
+            {
+                State::Instance().fgChanged = true;
+                fg->UpdateTarget();
+                fg->Deactivate();
+            }
+        }
+
+        LOG_DEBUG("Draining Flip Meter presenter before ResizeBuffers1 overlay cleanup; proxy {:X}", (size_t) This);
+        flipMeter->FlushPresenter();
+    }
 
     ResizeScope lg(fgDx12, 6678);
 
@@ -1701,6 +1723,13 @@ ULONG FGHooks::hkFGRelease(IUnknown* This)
 void FGHooks::ReleaseFGSwapchain(IUnknown* swapchain, bool releaseReferences)
 {
     LOG_DEBUG("");
+
+    auto* flipMeter = dynamic_cast<FlipMeterFG_Dx12*>(State::Instance().currentFG);
+    if (flipMeter != nullptr && flipMeter->OwnsSwapchain(swapchain))
+    {
+        LOG_INFO("Preparing live Flip Meter proxy before shared swapchain release; proxy {:X}", (size_t) swapchain);
+        flipMeter->PrepareForRelease();
+    }
 
     if (State::Instance().currentCommandQueue != nullptr && resizeFence != nullptr && resizeFenceEvent != nullptr)
     {

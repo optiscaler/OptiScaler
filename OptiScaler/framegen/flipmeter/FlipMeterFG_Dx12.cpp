@@ -197,6 +197,8 @@ bool FlipMeterFG_Dx12::ReleaseSwapchain(HWND hwnd)
 
     LOG_DEBUG("");
 
+    PrepareForRelease();
+
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
 
     DestroyFGContext();
@@ -204,7 +206,8 @@ bool FlipMeterFG_Dx12::ReleaseSwapchain(HWND hwnd)
     // The real swapchain goes with the references FG hooks release
     if (_proxy != nullptr)
     {
-        _proxy->Shutdown();
+        // PrepareForRelease already drained this terminal proxy before overlay and FG cleanup.
+        _proxy->Shutdown(false);
         _proxy = nullptr;
     }
 
@@ -277,9 +280,44 @@ void FlipMeterFG_Dx12::DestroyFGContext()
 
 bool FlipMeterFG_Dx12::Shutdown()
 {
+    if (_proxy != nullptr)
+    {
+        LOG_DEBUG("Draining Flip Meter presenter before feature shutdown; proxy {:X}", (size_t) _proxy);
+        _proxy->DrainPresenter();
+    }
+
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
     DestroyFGContext();
     return true;
+}
+
+bool FlipMeterFG_Dx12::OwnsSwapchain(IUnknown* swapchain) const
+{
+    return swapchain != nullptr && _proxy != nullptr && static_cast<IUnknown*>(_proxy) == swapchain;
+}
+
+void FlipMeterFG_Dx12::ArmFirstPresentAfterFactoryReuse(IUnknown* swapchain)
+{
+    if (OwnsSwapchain(swapchain))
+        _proxy->ArmFirstPresentAfterFactoryReuse();
+}
+
+void FlipMeterFG_Dx12::PrepareForRelease()
+{
+    if (_proxy != nullptr)
+        _proxy->PrepareForRelease();
+}
+
+void FlipMeterFG_Dx12::FlushPresenter()
+{
+    if (_proxy != nullptr)
+        _proxy->FlushPresenter();
+}
+
+void FlipMeterFG_Dx12::DrainPresenter()
+{
+    if (_proxy != nullptr)
+        _proxy->DrainPresenter();
 }
 
 void FlipMeterFG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)

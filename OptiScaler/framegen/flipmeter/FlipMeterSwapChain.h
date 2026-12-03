@@ -85,9 +85,17 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
 
     bool SupportsMode(AmdExtFlipMeterMode mode) const;
 
+    void ArmFirstPresentAfterFactoryReuse();
+    // Terminal release barrier: stop the presenter and finish its submitted GPU work without clearing the proxy.
+    void PrepareForRelease();
+    // Waits until queued presenter calls have returned, without stopping the presenter.
+    void FlushPresenter();
+    // Waits for game and presenter GPU work, without stopping the presenter.
+    void DrainPresenter();
     // Turns the metering off and frees the buffers, the proxy can't present afterwards.
     // Leaves the reference of the real swapchain to whoever destroys it.
-    void Shutdown();
+    // A terminal caller that already ran PrepareForRelease may skip the repeated GPU wait.
+    void Shutdown(bool waitForGpu = true);
 
     // IUnknown
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override;
@@ -210,7 +218,6 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     void WaitUntil(INT64 qpc) const;
     // Waits for the presenter to be done with a set and makes the game's queue wait for its copies of it
     void WaitForSet(UINT set);
-    void FlushPresenter();
     void StopPresenter();
 
     // Every frame of a game present needs a back buffer of its own while the previous frame is still shown
@@ -244,6 +251,7 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     UINT _gameBufferCount = 0;
     UINT _realBufferCount = 0;
     UINT _index = 0;
+    bool _firstPresentAfterFactoryReuse = false; // Game-side state, like the buffer index.
 
     // Two sets, the game fills one while the presenter shows the other
     std::vector<ID3D12Resource*> _generated[2];

@@ -1,6 +1,9 @@
 #include "pch.h"
 #include "FlipMeterSwapChain.h"
+#include "FlipMeterFG_Dx12.h"
 
+#include <Config.h>
+#include <State.h>
 #include <Util.h>
 #include <low_latency/input/input_common.h>
 #include <hooks/Amdxc64_Hooks.h>
@@ -606,6 +609,24 @@ bool FlipMeterSwapChain::Copy(CopyContext& context, ID3D12CommandQueue* queue, I
     return true;
 }
 
+static bool UsesStreamlineNvngxXeFG()
+{
+    const auto& state = State::Instance();
+    return state.activeFgInput == FGInput::DLSSG && state.activeFgNvngx == FGNvngxReplacement::Custom &&
+           _stricmp(state.activeFgNvngxCustom.c_str(), "nvngxxefg") == 0;
+}
+
+void FlipMeterSwapChain::ArmFirstPresentAfterFactoryReuse()
+{
+    if (!UsesStreamlineNvngxXeFG())
+        return;
+
+    // A skipped resize can return S_OK and issue internal Presents to reset the backbuffer index.
+    const bool skipResize = Config::Instance()->FGSkipResizeBuffers.value_or_default();
+    std::scoped_lock lock(_presenterMutex);
+    _firstPresentAfterFactoryReuse = !_stopPresenter && !skipResize;
+}
+
 HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
                                           const DXGI_PRESENT_PARAMETERS* presentParameters)
 {
@@ -678,6 +699,47 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
     frame.flags = flags;
     frame.readyValue = readyValue;
 
+    auto advanceGameFrame = [&]
+    {
+        _discontinuity = generated == 0;
+        _set ^= 1;
+        _index = (_index + 1) % (UINT) _buffers.size();
+        _presentCount++;
+    };
+
+    if (_firstPresentAfterFactoryReuse)
+    {
+        _firstPresentAfterFactoryReuse = false;
+        auto* flip = dynamic_cast<FlipMeterFG_Dx12*>(State::Instance().currentFG);
+        const bool ownsProxy = flip != nullptr && flip->OwnsSwapchain(this);
+        const bool active = ownsProxy && flip->IsActive();
+        const bool paused = ownsProxy && flip->IsPaused();
+        const bool locked = ownsProxy && flip->Mutex.isLockedByThisThread();
+        const bool target = UsesStreamlineNvngxXeFG();
+        const bool skipResize = Config::Instance()->FGSkipResizeBuffers.value_or_default();
+        bool idle, stopped;
+        {
+            std::scoped_lock lock(_presenterMutex);
+            idle = _queued.empty() && _setBusy[0] == 0 && _setBusy[1] == 0;
+            stopped = _stopPresenter;
+        }
+
+        const bool presentInline = ownsProxy && target && (!active || paused) && frame.generated == 0 &&
+                                   !frame.metered && !locked && idle && !stopped && !skipResize;
+        if (presentInline)
+        {
+            advanceGameFrame();
+            const HRESULT result = PresentQueued(frame);
+            _lastResult = result;
+            {
+                std::scoped_lock lock(_presenterMutex);
+                _setReleased[frame.set] = _presenterCopies.value;
+            }
+            LOG_DEBUG("First preserved Flip Meter frame presented inline: {:08X}", (UINT) result);
+            return result;
+        }
+    }
+
     {
         std::scoped_lock lock(_presenterMutex);
         _queued.push_back(frame);
@@ -685,11 +747,7 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
     }
 
     _presenterCv.notify_all();
-
-    _discontinuity = generated == 0;
-    _set ^= 1;
-    _index = (_index + 1) % (UINT) _buffers.size();
-    _presentCount++;
+    advanceGameFrame();
 
     // What the presenter got for the frames before
     return _lastResult;
@@ -760,7 +818,9 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
         result = _real3->GetBuffer(_real3->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&target));
 
         if (FAILED(result))
+        {
             break;
+        }
 
         if (!Copy(_presenterCopies, _presentQueue, source, sourceState, target.Get(), D3D12_RESOURCE_STATE_PRESENT))
         {
@@ -848,6 +908,7 @@ void FlipMeterSwapChain::FlushPresenter()
 // What's still queued doesn't get shown
 void FlipMeterSwapChain::StopPresenter()
 {
+    _firstPresentAfterFactoryReuse = false;
     if (!_presenter.joinable())
         return;
 
@@ -887,6 +948,7 @@ void FlipMeterSwapChain::GrowRealBuffers()
 HRESULT FlipMeterSwapChain::Resize(UINT bufferCount, UINT width, UINT height, DXGI_FORMAT format, UINT flags,
                                    const UINT* nodeMasks, IUnknown* const* presentQueues)
 {
+    _firstPresentAfterFactoryReuse = false;
     if (_real == nullptr)
         return DXGI_ERROR_INVALID_CALL;
 
@@ -956,10 +1018,28 @@ HRESULT FlipMeterSwapChain::Resize(UINT bufferCount, UINT width, UINT height, DX
     return result;
 }
 
-void FlipMeterSwapChain::Shutdown()
+void FlipMeterSwapChain::PrepareForRelease()
+{
+    if (!_presenter.joinable())
+        return;
+
+    const auto presenterTid = GetThreadId(_presenter.native_handle());
+    LOG_INFO("Preparing Flip Meter proxy {:X} for release; presenter TID {}", (size_t) this, presenterTid);
+
+    StopPresenter();
+    LOG_INFO("Flip Meter presenter joined for release; proxy {:X}, TID {}", (size_t) this, presenterTid);
+
+    WaitForGpu();
+    LOG_DEBUG("Flip Meter release GPU drain complete; proxy {:X}", (size_t) this);
+}
+
+void FlipMeterSwapChain::DrainPresenter() { WaitForGpu(); }
+
+void FlipMeterSwapChain::Shutdown(bool waitForGpu)
 {
     StopPresenter();
-    WaitForGpu();
+    if (waitForGpu)
+        WaitForGpu();
 
     if (_flipMeter != nullptr)
     {
