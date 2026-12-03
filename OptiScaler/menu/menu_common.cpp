@@ -6009,21 +6009,97 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             }
         }
 
-        RenderFGModeSlider(ctx, "Frame Gen##dlssg", dlssg->GetMaxInterpolationCount(),
-                           &config->FGDLSSGInterpolationCount);
+        const int dlssgMaxCount = dlssg->GetMaxInterpolationCount();
 
-        if (dlssg->GetMaxInterpolationCount() > 1)
+        // OptiScaler's Dynamic MFG picks from 2X up (no 1X), Streamline's own (Force Dynamic MFG) replaces it
+        const bool forceDMFG = config->FGDLSSGForceDMFG.value_or_default();
+        const bool dynamicMFG = dlssgMaxCount > 1 && !forceDMFG && config->FGDLSSGDynamicMFG.value_or_default();
+
+        // Dynamic MFG: the Frame Gen setting is the most, the multiplier follows the game's frame rate
+        if (dynamicMFG)
+            RenderFGModeSlider(ctx, "Max Frame Gen###dlssgMode", dlssgMaxCount, &config->FGDLSSGInterpolationCount,
+                               "The highest multiplier Dynamic MFG may use");
+        else
+            RenderFGModeSlider(ctx, "Frame Gen###dlssgMode", dlssgMaxCount, &config->FGDLSSGInterpolationCount);
+
+        if (dlssgMaxCount > 1)
+        {
+            ImGui::SameLine(0.0f, 16.0f);
+            ImGui::BeginDisabled(forceDMFG);
+
+            if (bool dynamic = dynamicMFG; ImGui::Checkbox("Dynamic MFG##dlssg", &dynamic))
+                config->FGDLSSGDynamicMFG = dynamic;
+
+            ImGui::EndDisabled();
+
+            ShowTooltip("Changes the multiplier on the fly to hit the target FPS,\n"
+                        "from 2X up to the Frame Gen setting.");
+        }
+
+        if (dynamicMFG)
+        {
+            // Applied on release, dragging doesn't restart Dynamic MFG every frame.
+            // The slider's lowest step (9) is Auto, the lowest target is 10.
+            constexpr float autoStep = 9.0f;
+            static float dlssgFpsTarget = std::max(config->FGDLSSGFramerateTargetDMFG.value_or_default(), autoStep);
+            const float fpsSliderMax = (float) std::max(200, refreshRate);
+
+            ImGui::SetNextItemWidth(150.0f * menuResScale);
+            ImGui::SliderFloat("Target FPS##dlssg", &dlssgFpsTarget, autoStep, fpsSliderMax,
+                               dlssgFpsTarget < autoStep + 0.5f ? "Auto" : "%.0f", ImGuiSliderFlags_AlwaysClamp);
+
+            if (ImGui::IsItemDeactivatedAfterEdit())
+            {
+                if (dlssgFpsTarget < autoStep + 0.5f)
+                    config->FGDLSSGFramerateTargetDMFG.reset();
+                else
+                    config->FGDLSSGFramerateTargetDMFG = dlssgFpsTarget;
+            }
+
+            ShowTooltip("Presented FPS to aim for, never above the FPS limit.\n"
+                        "Auto: the FPS limit, or just under the refresh rate.");
+
+            const bool targetAsCap = config->FGDLSSGTargetAsCapDMFG.value_or_default();
+
+            ImGui::SameLine(0.0f, 16.0f);
+
+            if (bool cap = targetAsCap; ImGui::Checkbox("Use as FPS limit##dlssg", &cap))
+                config->FGDLSSGTargetAsCapDMFG = cap;
+
+            ShowTooltip("Also limits FPS to the target and uses the lowest\n"
+                        "multiplier that reaches it.");
+
+            // The cap holds the target with its own count logic
+            ImGui::BeginDisabled(targetAsCap);
+
+            const char* roundings[] = { "At most target", "Around target", "At least target" };
+            int rounding = std::clamp(config->FGDLSSGRoundingDMFG.value_or_default(), 0, 2);
+
+            ImGui::SetNextItemWidth(150.0f * menuResScale);
+            if (ImGui::Combo("##dlssgRounding", &rounding, roundings, IM_ARRAYSIZE(roundings)))
+                config->FGDLSSGRoundingDMFG = rounding;
+
+            ShowTooltip("Where FPS may land, as multipliers only come in steps:\n"
+                        "at most, around or at least the target FPS.");
+
+            ImGui::EndDisabled();
+        }
+
+        if (dlssgMaxCount > 1)
         {
             if (dlssg->GetDMFGSupport())
             {
-                ImGui::SameLine(0.0f, 16.0f);
+                // Streamline's own Dynamic mode: OptiScaler's steps aside while it is on, and it stays off while
+                // OptiScaler's is ticked
+                ImGui::BeginDisabled(config->FGDLSSGDynamicMFG.value_or_default() && !forceDMFG);
 
-                if (bool dynamicMFG = config->FGDLSSGForceDMFG.value_or_default();
-                    ImGui::Checkbox("Force Dynamic MFG", &dynamicMFG))
+                if (bool force = forceDMFG; ImGui::Checkbox("Force Dynamic MFG", &force))
                 {
-                    config->FGDLSSGForceDMFG = dynamicMFG;
+                    config->FGDLSSGForceDMFG = force;
                     state.fgChanged = true;
                 }
+
+                ImGui::EndDisabled();
 
                 ImGui::BeginDisabled(!config->FGDLSSGForceDMFG.value_or_default());
                 static float fpsTarget = config->FGDLSSGFramerateTargetDMFG.value_or_default();
