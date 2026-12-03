@@ -238,6 +238,14 @@ const std::vector<GameConfig> gameConfigs = {
         .defaults = { UseNtdllHooks = false },
     },
 
+    // Silver Palace
+    // Kernel hooks required for the Nvngx FG input: the ntdll hook stops seeing loads after the game's
+    // SilverPalaceClient-Win64-ShippingBase.dll starts, so nvngx.dll and sl.interposer.dll weren't caught
+    {
+        .ueExes = { "silverpalaceclient" },
+        .defaults = { UseNtdllHooks = false },
+    },
+
     // Zenless Zone Zero
     // IgnoreTagsWithoutHudlessForFG fixes flipped Unity MVs/Depth
     {
