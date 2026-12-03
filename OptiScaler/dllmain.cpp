@@ -1500,6 +1500,9 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
     if (quirks & GameQuirk::NvngxSwapchainUpgrade)
         stringQuirks.push_back("Create the game's swapchain through Streamline");
 
+    if (quirks & GameQuirk::SuspendAmdXeFGWithRtss)
+        stringQuirks.push_back("Suspend AMD XeFG passthrough if RTSS is loaded");
+
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
         spdlog::info("Quirk: {}", stringQuirk);
