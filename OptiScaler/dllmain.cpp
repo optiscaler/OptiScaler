@@ -1500,6 +1500,9 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
     if (quirks & GameQuirk::NvngxSwapchainUpgrade)
         stringQuirks.push_back("Create the game's swapchain through Streamline");
 
+    if (quirks & GameQuirk::SkipPresentWorkOnRemovedDevice)
+        stringQuirks.push_back("Skip OptiScaler present work when the D3D12 device is removed");
+
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
         spdlog::info("Quirk: {}", stringQuirk);
