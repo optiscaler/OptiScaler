@@ -68,6 +68,23 @@ static void* FindExport(HMODULE module, const char* name)
     return context.code;
 }
 
+// Streamline refuses every plugin newer than the game's interposer for these application IDs: Call of Duty: Black
+// Ops 6 (Modern Warfare 4 uses its ID), F1 24, Call of Duty: Modern Warfare III (2023) and the Battlefield 6 open
+// beta. With the streamline folder's plugins first, none of the game's plugins would load there.
+static bool RefusesNewerPlugins(uint32_t applicationId)
+{
+    switch (applicationId)
+    {
+    case 0x0623e7c8:
+    case 0x0616fc0b:
+    case 0x061198bf:
+    case 0x06323d82:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // Plugin may fail (denylist etc.) and leave pluginJSON empty
 static bool HasPluginJson(bool result, const char** pluginJSON)
 {
@@ -297,6 +314,21 @@ sl::Result StreamlineHooks::hkslInit(const sl::Preferences& pref, uint64_t sdkVe
                     }
                 }
             }
+        }
+
+        // Modern Warfare 4 lost DLSS and DLSSG with the streamline folder's plugins: Streamline refused all of them
+        // for the game's application ID. Vulkan games go through the same check.
+        if (hasNewerPlugin && RefusesNewerPlugins(localPref.applicationId))
+        {
+            LOG_WARN("Streamline refuses plugins newer than the game's for application id 0x{:08x}, the game keeps "
+                     "its own",
+                     localPref.applicationId);
+
+            ImGui::InsertNotification({ ImGuiToastType::Warning, 20000,
+                                        "Streamline refuses newer plugins for this game, so it keeps its own "
+                                        "instead of the ones in OptiScaler's streamline folder." });
+
+            hasNewerPlugin = false;
         }
 
         // Insert local path only if a newer plugin was found
