@@ -18,7 +18,7 @@ class DLSSG_Common : public virtual IFGFeature
     void QueryState();
 
     // DLSSG and Reflex options for the next present, Reflex optimizes with the game's markers when it has them
-    void SetOptions(bool gameMarkersReachStreamline);
+    bool SetOptions(bool gameMarkersReachStreamline);
 
     // Fills _frameToken and sends the frame's constants, pauses FG when Streamline refuses them
     bool SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, uint32_t mvHeight);

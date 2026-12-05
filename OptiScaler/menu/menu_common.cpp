@@ -5389,7 +5389,8 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 // Replaces the Active checkbox + MFG combo of FG outputs with a single slider
 // maxInterpolationCount of 0 means the output doesn't generate frames, "On" is shown instead of "2X"
 void MenuCommon::RenderFGModeSlider(RenderMenuContext& ctx, const char* label, int maxInterpolationCount,
-                                    CustomOptional<int>* countConfig, const char* tooltip)
+                                    CustomOptional<int>* countConfig, const char* tooltip,
+                                    bool allowLiveVulkanDlssgCountChange)
 {
     auto& state = ctx.state;
     auto config = ctx.config;
@@ -5462,7 +5463,13 @@ void MenuCommon::RenderFGModeSlider(RenderMenuContext& ctx, const char* label, i
         LOG_DEBUG("FG mode set to: {}", modeName(mode));
 
         if (config->IsFGEnabled())
-            state.fgChanged = true;
+        {
+            const bool liveCountChange = allowLiveVulkanDlssgCountChange && current > 0 && mode > 0;
+            if (liveCountChange)
+                state.vulkanDlssgLiveCountChange = true;
+            else
+                state.fgChanged = true;
+        }
     }
 
     ImGui::PopItemWidth();
@@ -6011,8 +6018,12 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             }
         }
 
+        const bool liveVulkanXeFgCountChange =
+            state.api == API::Vulkan && state.currentVkFG != nullptr && state.currentVkFG->IsActive() &&
+            !state.currentVkFG->IsPaused() && state.activeFgNvngx == FGNvngxReplacement::Custom &&
+            state.activeFgNvngxCustom == "XeFG_NVNGX" && !config->FGDLSSGForceDMFG.value_or_default();
         RenderFGModeSlider(ctx, "Frame Gen##dlssg", dlssg->GetMaxInterpolationCount(),
-                           &config->FGDLSSGInterpolationCount);
+                           &config->FGDLSSGInterpolationCount, nullptr, liveVulkanXeFgCountChange);
 
         if (dlssg->GetMaxInterpolationCount() > 1)
         {

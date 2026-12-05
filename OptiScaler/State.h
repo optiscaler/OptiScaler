@@ -240,6 +240,7 @@ class State
     bool fgOnlyGenerated = false;
     bool fgHudlessCompare = false;
     bool fgChanged = false;
+    bool vulkanDlssgLiveCountChange = false;
     bool scChanged = false;
     inline static thread_local bool skipHeapCapture = false;
 
