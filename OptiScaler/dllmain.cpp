@@ -1683,7 +1683,11 @@ void CheckMemoryForProxies()
 
     XeSSProxy::InitXeSS();
     XeSSProxy::InitXeSSDx11();
-    XeFGProxy::InitXeFG();
+
+    // Preloaded, the game shares Opti's XeFG and may enable it, taking the swapchain from Streamline's DLSSG
+    if (State::Instance().activeFgOutput == FGOutput::XeFG || State::Instance().activeFgInput == FGInput::XeFG)
+        XeFGProxy::InitXeFG();
+
     XeLLProxy::InitXeLL();
     XeFGInputs::Hook(gameXeFG);
 

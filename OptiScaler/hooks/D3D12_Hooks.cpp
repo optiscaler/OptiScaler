@@ -1925,7 +1925,9 @@ static HRESULT hkSetResidencyPriority(ID3D12Device1* This, UINT NumObjects, ID3D
         auto xefgModule = XeFGProxy::Module();
         auto xessModule = XeSSProxy::Module();
 
-        if (callerModule == xefgModule || callerModule == xessModule)
+        // The game's own XeFG too, Opti's copy is only loaded when used
+        if (callerModule == xefgModule || callerModule == xessModule ||
+            callerModule == KernelBaseProxy::GetModuleHandleW_()(L"libxess_fg.dll"))
         {
             LOG_WARN("SetResidencyPriority failed, faking success for xess/xefg");
             result = S_OK;
