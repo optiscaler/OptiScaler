@@ -85,7 +85,10 @@ enum AmdExtFlipMeterStatus : uint32_t
     // Present: metering isn't configured (mode Off)
     AmdExtFlipMeterStatus_Retry = 10,
 
-    // Present: nothing is known about the flips yet, e.g. right after SetConfig or a buffer resize
+    // Present: nothing is known about the flips yet, e.g. right after SetConfig or a buffer resize. Also every flip
+    // the KMD finds ineligible with the window in the right state: with VSync forced in the driver's settings
+    // (Gmx_DriverFramePacingSupportedModes bit 0x20 lifts that, a present with a sync interval of 1 is paced fine), or
+    // with Gmx_DriverFramePacingControl bit 0 set
     AmdExtFlipMeterStatus_NotAvailable = 11,
 };
 

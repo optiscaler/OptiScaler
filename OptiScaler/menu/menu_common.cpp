@@ -6177,6 +6177,14 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
                     ImGui::TextWrapped("The driver has no pacing config for the swapchain.");
                     break;
 
+                case AmdExtFlipMeterStatus_NotAvailable:
+                    ImGui::TextWrapped("The driver refuses to pace the flips. When this stays, VSync is likely forced "
+                                       "in the driver.");
+                    ShowTooltip("Status 11: the window is fine but the flips aren't eligible. The driver doesn't\n"
+                                "pace flips it VSyncs itself unless Gmx_DriverFramePacingSupportedModes has bit 0x20.\n"
+                                "Also what it reports right after a config change, before the first flip.");
+                    break;
+
                 default:
                     ImGui::TextWrapped("The driver hasn't reported on the flips yet.");
                     break;
