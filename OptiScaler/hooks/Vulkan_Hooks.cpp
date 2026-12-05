@@ -14,6 +14,8 @@
 #include <framegen/ffx/FSRFG_Vk.h>
 #include <framegen/dlssg/DLSSG_Vk.h>
 #include <framegen/reprojection/Reprojection_Vk.h>
+#include <framegen/flipmeter/FlipMeterFG_Vk.h>
+#include <framegen/nvngx/Nvngx_FG.h>
 #include <fsr4/FSR4DriverProviderVk.h>
 
 #include <misc/FrameLimit.h>
@@ -407,6 +409,22 @@ static IFGFeature_Vk* CreateFGFeature()
     else if (state.activeFgOutput == FGOutput::Reprojection)
     {
         state.currentVkFG = new Reprojection_Vk();
+    }
+    else if (state.activeFgOutput == FGOutput::FlipMeter)
+    {
+        if (Nvngx_FG::isVulkanAvailable())
+        {
+            state.currentVkFG = new FlipMeterFG_Vk();
+        }
+        else
+        {
+            ImGui::InsertNotification({ ImGuiToastType::Error, 20000,
+                                        "Flip Meter output needs a FG Nvngx Replacement that supports Vulkan" });
+
+            LOG_ERROR("No Nvngx replacement for Vulkan, disabling FGOutput");
+            Config::Instance()->FGOutput.set_volatile_value(FGOutput::NoFG);
+            state.activeFgOutput = Config::Instance()->FGOutput.value_or_default();
+        }
     }
 
     return state.currentVkFG;

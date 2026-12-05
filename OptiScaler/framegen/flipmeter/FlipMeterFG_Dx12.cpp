@@ -228,7 +228,11 @@ int FlipMeterFG_Dx12::MaxInterpolationCount() const
 
 float FlipMeterFG_Dx12::TargetFps()
 {
-    return Nvngx_FG::supportsInterpolationTime() ? Config::Instance()->FGFlipMeterTargetFps.value_or_default() : 0.0f;
+    // The Vulkan output only has the multiplier
+    if (State::Instance().swapchainApi == API::Vulkan || !Nvngx_FG::supportsInterpolationTime())
+        return 0.0f;
+
+    return Config::Instance()->FGFlipMeterTargetFps.value_or_default();
 }
 
 UINT FlipMeterFG_Dx12::TargetCount() const

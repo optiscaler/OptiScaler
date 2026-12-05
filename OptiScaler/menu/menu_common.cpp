@@ -21,6 +21,7 @@
 #include <upscalers/nvngx/Nvngx_RR.h>
 #include <framegen/reprojection/Reprojection_Dx12.h>
 #include <framegen/flipmeter/FlipMeterFG_Dx12.h>
+#include <framegen/flipmeter/FlipMeterFG_Vk.h>
 #include <framegen/flipmeter/FlipMeterSwapChain.h>
 
 #include <nvapi/fakenvapi.h>
@@ -4797,7 +4798,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
     // Flip meter output requirements, the driver is only asked once its swapchain gets created
     auto constexpr flipMeterOutputIndex = (uint32_t) FGOutput::FlipMeter;
-    outputOptions[flipMeterOutputIndex].set_disabled(state.swapchainApi != API::DX12, "Unsupported API");
+    outputOptions[flipMeterOutputIndex].set_disabled(state.swapchainApi == API::DX11, "Unsupported API");
     outputOptions[flipMeterOutputIndex].set_disabled(primaryGpu.vendorId != VendorId::AMD, "Unsupported hardware");
     outputOptions[flipMeterOutputIndex].set_disabled(!state.amdFlipMeterSupported.value_or(true),
                                                      "Flip metering isn't supported by the driver");
@@ -6070,13 +6071,17 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
 
         auto flipMeter = dynamic_cast<FlipMeterFG_Dx12*>(state.CurrentFG());
         auto swapChain = flipMeter != nullptr ? flipMeter->SwapChain() : nullptr;
+        auto flipMeterVk = dynamic_cast<FlipMeterFG_Vk*>(state.CurrentFG());
 
         float targetFps = config->FGFlipMeterTargetFps.value_or_default();
-        const bool constantSupported = Nvngx_FG::supportsInterpolationTime();
+        const bool constantSupported = Nvngx_FG::supportsInterpolationTime() && flipMeterVk == nullptr;
+
+        const int maxCount = flipMeter != nullptr     ? flipMeter->MaxInterpolationCount()
+                             : flipMeterVk != nullptr ? flipMeterVk->MaxInterpolationCount()
+                                                      : 1;
 
         ImGui::BeginDisabled(targetFps > 0.0f && constantSupported);
-        RenderFGModeSlider(ctx, "Frame Gen##flipmeter", flipMeter != nullptr ? flipMeter->MaxInterpolationCount() : 1,
-                           &config->FGFlipMeterInterpolationCount);
+        RenderFGModeSlider(ctx, "Frame Gen##flipmeter", maxCount, &config->FGFlipMeterInterpolationCount);
         ImGui::EndDisabled();
 
         ImGui::BeginDisabled(!constantSupported);
@@ -6093,6 +6098,53 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
                     "Works best with DLSS Enabler as the FG replacement.\n"
                     "Needs VRR, set it a bit below the display's refresh rate.\n"
                     "Replaces the Frame Gen multiplier while on.");
+
+        if (flipMeterVk != nullptr)
+        {
+            const auto status = flipMeterVk->GetStatus();
+
+            if (!status.supported)
+            {
+                ImGui::TextColored(StatusError(), "The Vulkan driver has no frame pacing");
+            }
+            else if (status.metering && status.markResult != VK_SUCCESS)
+            {
+                ImGui::TextColored(StatusError(), "Driver pacing: the driver doesn't pace the presents (%d)",
+                                   (int) status.markResult);
+            }
+            else if (status.metering)
+            {
+                ImGui::TextColored(StatusOk(), "Driver pacing: %s",
+                                   status.mode == AmdExtFlipMeterMode_FrameIndex ? "frame index mode"
+                                                                                 : "adaptive mode");
+            }
+            else if (status.generatedFrames != 0)
+            {
+                ImGui::TextColored(StatusError(), "Driver pacing: off, only the game's frames are shown");
+            }
+
+            if (!status.coversOutput)
+                ImGui::TextColored(StatusError(), "Needs a window covering the whole display");
+
+            if (!status.presentModePaced)
+            {
+                ImGui::TextColored(StatusWarn(), "V-Sync is on, the display paces the frames instead of the driver");
+                ShowTooltip("The swapchain's present mode is FIFO, turn V-Sync off in the game");
+            }
+
+            if (status.configResult != VK_SUCCESS)
+            {
+                ImGui::TextColored(StatusError(), "The driver rejected the config: %d, status %u",
+                                   (int) status.configResult, status.configStatus);
+            }
+
+            if (status.supported && (int) status.maxGeneratedFrames < FlipMeterFG_Dx12::ProviderMaxInterpolationCount())
+            {
+                ImGui::TextColored(StatusWarn(),
+                                   "The driver allows up to %uX, see the DX12 output for the registry file",
+                                   status.maxGeneratedFrames + 1);
+            }
+        }
 
         if (swapChain != nullptr)
         {
