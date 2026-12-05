@@ -1487,6 +1487,9 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
     if (quirks & GameQuirk::PadToMaxUpscaleSize)
         stringQuirks.push_back("Keep DLSS/XeSS at the max FFX upscale size");
 
+    if (quirks & GameQuirk::SuspendAmdXeFGWithRtss)
+        stringQuirks.push_back("Suspend AMD XeFG passthrough if RTSS is loaded");
+
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
         spdlog::info("Quirk: {}", stringQuirk);
