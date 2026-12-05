@@ -60,6 +60,29 @@ static bool _d3d12Captured = false;
 // for showing
 static bool _showRenderImGuiDebugOnce = true;
 
+// Every swapchain presents on its own thread, the menu and its ImGui context are shared by all of them.
+// Recursive, menu actions can end up in CleanupRenderTarget
+static std::recursive_mutex _menuMutex;
+static std::chrono::steady_clock::time_point _lastMenuPresent {};
+
+// Menu stays on one window while that window's swapchain keeps presenting
+static bool MenuOnOtherWindow(HWND hWnd)
+{
+    auto menuHwnd = MenuOverlayBase::Handle();
+
+    if (!MenuOverlayBase::IsInited() || menuHwnd == nullptr || menuHwnd == hWnd || !IsWindow(menuHwnd))
+        return false;
+
+    // A window inside the menu's one (video player, web view) never takes the menu, its parent always does
+    if (IsChild(menuHwnd, hWnd))
+        return true;
+
+    if (IsChild(hWnd, menuHwnd))
+        return false;
+
+    return std::chrono::steady_clock::now() - _lastMenuPresent < std::chrono::seconds(1);
+}
+
 static IID streamlineRiid {};
 static bool CheckForRealObject(std::string functionName, IUnknown* pObject, IUnknown** ppRealObject)
 {
@@ -711,6 +734,8 @@ void MenuOverlayDx::CleanupRenderTarget(bool clearQueue, HWND hWnd)
 {
     LOG_FUNC();
 
+    std::scoped_lock lock(_menuMutex);
+
     auto fg = State::Instance().currentFG;
     if (fg != nullptr && fg->FrameGenerationContext() != nullptr && fg->IsActive())
     {
@@ -735,6 +760,17 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     }
 
     LOG_DEBUG("");
+
+    std::scoped_lock lock(_menuMutex);
+
+    if (MenuOnOtherWindow(hWnd))
+    {
+        LOG_TRACE("Menu is on window {:X}, skipping swapchain of {:X}", (size_t) MenuOverlayBase::Handle(),
+                  (size_t) hWnd);
+        return;
+    }
+
+    _lastMenuPresent = std::chrono::steady_clock::now();
 
     ID3D12CommandQueue* cq = nullptr;
     ID3D11Device* device = nullptr;

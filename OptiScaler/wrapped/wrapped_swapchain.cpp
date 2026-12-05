@@ -191,7 +191,7 @@ static bool IsGameOutput(IDXGISwapChain* swapchain, HWND hwnd)
            (State::Instance().currentFGSwapchain != nullptr && !FGHooks::IsOtherWindowThanFG(hwnd));
 }
 
-// Menu draws on the last presenting window, other windows' swapchains must not tear it down.
+// Menu draws on one window, other windows' swapchains must not tear it down.
 // Without the overlay menu the cleanup only stops FG, which the game's swapchain still needs
 static bool HasMenu(IDXGISwapChain* swapchain, HWND hwnd)
 {
