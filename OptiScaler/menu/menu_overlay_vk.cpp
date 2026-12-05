@@ -736,6 +736,9 @@ void MenuOverlayVk::CreateSwapchain(VkDevice device, VkPhysicalDevice pd, VkInst
 {
     LOG_FUNC();
 
+    if (!Config::Instance()->OverlayMenu.value_or_default())
+        return;
+
     if (OnOtherWindow(hwnd))
     {
         LOG_DEBUG("Menu is on window {:X}, skipping swapchain of {:X}", (UINT64) MenuOverlayBase::Handle(),

@@ -15,9 +15,9 @@
 
 using namespace DirectX;
 
-// Layouts Streamline hands the DLSSG resources over in, the replacements expect the same
+// Layouts Streamline hands the DLSSG backbuffer and output over in, the replacements expect the same. Depth, motion
+// vectors and hudless go in the layout the replacement reads them in.
 constexpr auto BackbufferLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-constexpr auto InputLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 constexpr auto OutputLayout = VK_IMAGE_LAYOUT_GENERAL;
 
 // How often the window is checked for still covering its output, in game presents
@@ -939,10 +939,13 @@ bool FlipMeterFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo, QueuedFrame&
 
     ImageBarrier(cmdBuffer, _backbufferCopy.image, copyFormat, presented.layout, BackbufferLayout);
 
+    const auto inputLayout = Nvngx_FG::vkInputLayout();
+    _parameters.Set(Nvngx_FG::InputLayoutParameter, (unsigned int) inputLayout);
+
     for (auto input : inputs)
     {
-        if (input->layout != InputLayout)
-            ImageBarrier(cmdBuffer, input->image, input->format, input->layout, InputLayout);
+        if (input->layout != inputLayout)
+            ImageBarrier(cmdBuffer, input->image, input->format, input->layout, inputLayout);
     }
 
     for (UINT i = 0; i < count; i++)
@@ -972,8 +975,8 @@ bool FlipMeterFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo, QueuedFrame&
 
     for (auto input : inputs)
     {
-        if (input->layout != InputLayout)
-            ImageBarrier(cmdBuffer, input->image, input->format, InputLayout, input->layout);
+        if (input->layout != inputLayout)
+            ImageBarrier(cmdBuffer, input->image, input->format, inputLayout, input->layout);
     }
 
     ImageBarrier(cmdBuffer, _backbufferCopy.image, copyFormat, BackbufferLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);

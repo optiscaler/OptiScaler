@@ -71,6 +71,10 @@ class IFGFeature_Vk : public virtual IFGFeature
     VkQueue _gameQueue = VK_NULL_HANDLE;
     uint32_t _gameQueueFamily = UINT32_MAX;
 
+    // Layout the output wants its own copies of Depth, Velocity and HudlessColor left in, VK_IMAGE_LAYOUT_UNDEFINED
+    // keeps the one the copy ended in. The game's own images always stay in the game's layout.
+    virtual VkImageLayout InputCopyLayout() const { return VK_IMAGE_LAYOUT_UNDEFINED; }
+
     // The swapchain handle the game got from the output
     VkSwapchainKHR _swapchain = VK_NULL_HANDLE;
     VkFormat _swapchainFormat = VK_FORMAT_UNDEFINED;

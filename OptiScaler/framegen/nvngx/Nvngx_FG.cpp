@@ -245,6 +245,12 @@ bool Nvngx_FG::supportsInterpolationTime()
     return provider != nullptr && provider->supportsInterpolationTime();
 }
 
+VkImageLayout Nvngx_FG::vkInputLayout()
+{
+    auto* provider = getProvider();
+    return provider != nullptr ? provider->vkInputLayout() : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+}
+
 void Nvngx_FG::setDebugView(bool enabled)
 {
     auto* provider = getProvider();
@@ -789,6 +795,12 @@ NVSDK_NGX_Result Nvngx_FG::VULKAN_EvaluateFeature(VkCommandBuffer InCmdList, con
         NVSDK_NGX_Resource_VK* hudlessResource = nullptr;
         InParameters->Get("DLSSG.HUDLess", (void**) &hudlessResource);
         VkImageLayout hudlessLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+        if (unsigned int inputLayout = 0;
+            InParameters->Get(InputLayoutParameter, &inputLayout) == NVSDK_NGX_Result_Success)
+        {
+            hudlessLayout = (VkImageLayout) inputLayout;
+        }
 
         if (presentWithHud && hudlessResource)
         {

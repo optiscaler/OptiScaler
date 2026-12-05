@@ -56,6 +56,9 @@ class DLSSG_Vk : public virtual IFGFeature_Vk, public DLSSG_Common
     // Streamline's sl.reflex sets the sleep mode on it
     bool HasDriverSwapchain() const override final { return true; }
 
+    // Streamline hands the tagged copies to the DLSSG replacement as they are, without a barrier
+    VkImageLayout InputCopyLayout() const override final;
+
     bool CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo,
                          const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain) override final;
     bool DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain,

@@ -4,6 +4,7 @@
 #include <State.h>
 #include <hooks/Reflex_Hooks.h>
 #include <hooks/Vulkan_Hooks.h>
+#include <framegen/nvngx/Nvngx_FG.h>
 
 #include <magic_enum.hpp>
 
@@ -516,6 +517,8 @@ bool DLSSG_Vk::TagResources(int fIndex)
 
     return true;
 }
+
+VkImageLayout DLSSG_Vk::InputCopyLayout() const { return Nvngx_FG::vkInputLayout(); }
 
 void DLSSG_Vk::DestroyFGContext() { Disable(); }
 

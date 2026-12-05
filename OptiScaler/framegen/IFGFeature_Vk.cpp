@@ -535,6 +535,16 @@ bool IFGFeature_Vk::SetResource(VkFGResource* inputResource)
             if (willFlip)
                 FlipResource(resource.cmdBuffer, resource, fIndex);
         }
+
+        const auto copyLayout = InputCopyLayout();
+        const bool hasCopyLayout = type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity ||
+                                   type == FG_ResourceType::HudlessColor;
+
+        if (hasCopyLayout && copyLayout != VK_IMAGE_LAYOUT_UNDEFINED && resource.layout != copyLayout)
+        {
+            ImageBarrier(resource.cmdBuffer, resource.image, resource.format, resource.layout, copyLayout);
+            resource.layout = copyLayout;
+        }
     }
 
     _frameResources[fIndex][type] = resource;

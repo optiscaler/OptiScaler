@@ -48,6 +48,11 @@ class Nvngx_FG
     static feature_version extraVersion();
     static bool supportsDispatchFlags();
     static bool supportsInterpolationTime();
+    static VkImageLayout vkInputLayout();
+
+    // Optional unsigned int parameter for VULKAN_EvaluateFeature: the VkImageLayout the caller hands DLSSG.Depth,
+    // MVecs and HUDLess over in, when it isn't Streamline's
+    static constexpr const char* InputLayoutParameter = "OptiScaler.DLSSG.InputLayout";
 
     // TODO: nukem-specific, unify
     static void setDebugView(bool enabled);
