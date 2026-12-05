@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstring>
 #include <misc/IdentifyGpu.h>
+#include <misc/VkQueueLock.h>
 #include <framegen/nvngx/NvngxVkLayouts.h>
 
 static PFN_vkQueueSubmit o_vkQueueSubmit = nullptr;
@@ -6598,6 +6599,8 @@ VkResult Vulkan_wDx12::hk_vkQueueSubmit(VkQueue queue, uint32_t submitCount, con
     LOG_DEBUG("queue: {:X}, submitCount: {}, fence: {:X}", (size_t) queue, submitCount, (size_t) fence);
 #endif
 
+    VkQueueLock queueLock(queue);
+
     // A submit without batches is valid and only signals the fence.
     if (submitCount == 0 || pSubmits == nullptr)
         return o_vkQueueSubmit(queue, submitCount, pSubmits, fence);
@@ -6827,6 +6830,8 @@ VkResult Vulkan_wDx12::hk_vkQueueSubmit2(VkQueue queue, uint32_t submitCount, co
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
+    VkQueueLock queueLock(queue);
+
     if (submitCount == 0 || pSubmits == nullptr)
         return o_vkQueueSubmit2(queue, submitCount, pSubmits, fence);
 
@@ -6855,6 +6860,8 @@ VkResult Vulkan_wDx12::hk_vkQueueSubmit2KHR(VkQueue queue, uint32_t submitCount,
         LOG_ERROR("Invalid parameters to hk_vkQueueSubmit2KHR");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
+
+    VkQueueLock queueLock(queue);
 
     if (submitCount == 0 || pSubmits == nullptr)
         return o_vkQueueSubmit2KHR(queue, submitCount, pSubmits, fence);

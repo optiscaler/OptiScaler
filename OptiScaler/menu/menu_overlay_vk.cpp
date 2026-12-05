@@ -12,6 +12,7 @@
 #include "menu_common.h"
 #include <shaders/menu_blur/MenuBlur_Vk.h>
 #include <misc/DeferredRelease.h>
+#include <misc/VkQueueLock.h>
 #include <framegen/IFGFeature_Vk.h>
 #include <State.h>
 
@@ -673,6 +674,9 @@ bool MenuOverlayVk::QueuePresent(VkQueue queue, VkPresentInfoKHR* pPresentInfo)
                 info.renderArea.extent = _scExtent;
                 vkCmdBeginRenderPass(fd->CommandBuffer, &info, VK_SUBPASS_CONTENTS_INLINE);
             }
+
+            // The game can be submitting to this queue from its render thread, texture uploads submit and wait on it
+            VkQueueLock queueLock(menuQueue);
 
             ImGui::Render();
             ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), fd->CommandBuffer);
