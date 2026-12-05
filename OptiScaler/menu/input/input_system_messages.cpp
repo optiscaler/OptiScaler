@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "input_system_internal.h"
+#include <misc/SwapchainContinuity.h>
 
 #include <include/imgui/imgui.h>
 #include <windowsx.h>
@@ -716,6 +717,9 @@ static WNDPROC OriginalWndProcLocked(HWND hwnd)
 
 LRESULT CALLBACK OptiInputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (msg == WM_DESTROY || msg == WM_NCDESTROY)
+        SwapchainContinuity::Clear(hwnd);
+
     if (msg == WM_NULL)
     {
         WNDPROC originalWndProc = nullptr;

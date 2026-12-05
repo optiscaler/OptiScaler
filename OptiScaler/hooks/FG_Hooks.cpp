@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "FG_Hooks.h"
+#include <misc/SwapchainContinuity.h>
 #include <Config.h>
 
 #include <framegen/ffx/FSRFG_Dx12.h>
@@ -1587,8 +1588,12 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
     }
     else
     {
-        if (result == DXGI_ERROR_DEVICE_REMOVED && state.currentD3D12Device != nullptr)
-            Util::GetDeviceRemovedReason(state.currentD3D12Device);
+        if (result == DXGI_ERROR_DEVICE_REMOVED)
+        {
+            SwapchainContinuity::Clear();
+            if (state.currentD3D12Device != nullptr)
+                Util::GetDeviceRemovedReason(state.currentD3D12Device);
+        }
     }
 
     if (tokenResult == sl::Result::eOk && localToken != nullptr && fgFeatureActive &&
@@ -1670,8 +1675,12 @@ ULONG FGHooks::hkFGRelease(IUnknown* This)
     {
         if (o_FGRelease(This) == 1)
         {
-            ReleaseFGSwapchain(This, true);
-            return 0;
+            // Streamline DLSS-G owns its proxy swapchain and must receive the final Release()
+            // so slHookSwapChainDestroyed runs and frees its internal buffers before recreation.
+            const bool isDlssg = State::Instance().activeFgOutput == FGOutput::DLSSG;
+            ReleaseFGSwapchain(This, !isDlssg);
+            if (!isDlssg)
+                return 0;
         }
     }
     else
@@ -1754,8 +1763,8 @@ void FGHooks::ReleaseFGSwapchain(IUnknown* swapchain, bool releaseReferences)
     }
 
     // A kept swapchain stays tracked when the FG library couldn't release it
-    if (!releaseReferences && State::Instance().currentFG != nullptr &&
-        State::Instance().currentFG->SwapchainContext() != nullptr)
+    if (!releaseReferences && State::Instance().activeFgOutput != FGOutput::DLSSG &&
+        State::Instance().currentFG != nullptr && State::Instance().currentFG->SwapchainContext() != nullptr)
     {
         LOG_WARN("Kept FG swapchain couldn't be released");
         _skipReleaseChecks = false;

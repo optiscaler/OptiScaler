@@ -16,6 +16,8 @@
 
 #include <misc/FrameLimit.h>
 #include <misc/DeferredRelease.h>
+#include <misc/SwapchainContinuity.h>
+#include <wrl/client.h>
 
 #include <d3d11.h>
 #include <d3d12.h>
@@ -620,6 +622,7 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
         if (presentResult == DXGI_ERROR_DEVICE_REMOVED)
         {
+            SwapchainContinuity::Clear();
             if (isD3D11)
             {
                 if (State::Instance().currentD3D11Device != nullptr)
@@ -908,7 +911,21 @@ ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::Release()
                     State::Instance().currentFGSwapchain = nullptr;
             }
 
+            Microsoft::WRL::ComPtr<IDXGISwapChain> keepReal = _real;
+            const bool ownerIsReal = (static_cast<IUnknown*>(_owner) == static_cast<IUnknown*>(_real));
+
             auto refCount = _owner->Release();
+
+            // If external owners (overlays/proxies) still hold references to the real DXGI swapchain,
+            // retain a balanced reference so CreateSwapChainForHwnd can recover from E_ACCESSDENIED via ResizeBuffers1.
+            const ULONG externalRefs = ownerIsReal ? (refCount > 0 ? refCount - 1 : 0) : refCount;
+            if (!State::Instance().isShuttingDown && externalRefs > 0 && _handle != nullptr && keepReal != nullptr)
+            {
+                LOG_WARN("Real swapchain still has {} external ref(s) on hwnd {:X}, retaining for ResizeBuffers1 reuse",
+                         externalRefs, (size_t) _handle);
+                SwapchainContinuity::Retain(_handle, keepReal.Get(), _device);
+            }
+            keepReal.Reset();
 
             // Disabled for now, cause issues with some games
             /*
@@ -1211,8 +1228,12 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers(UINT BufferCount
         _real->GetDesc(&State::Instance().currentSwapchainDesc) != S_OK)
         LOG_WARN("Can't get swapchain desc!");
 
-    if (result == DXGI_ERROR_DEVICE_REMOVED && State::Instance().currentD3D12Device != nullptr)
-        Util::GetDeviceRemovedReason(State::Instance().currentD3D12Device);
+    if (result == DXGI_ERROR_DEVICE_REMOVED)
+    {
+        SwapchainContinuity::Clear(_handle);
+        if (State::Instance().currentD3D12Device != nullptr)
+            Util::GetDeviceRemovedReason(State::Instance().currentD3D12Device);
+    }
 
 #ifdef DXGI_DEBUG_ENABLED
     if (result != S_OK)
@@ -1607,8 +1628,12 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers1(UINT BufferCoun
         _real->GetDesc(&State::Instance().currentSwapchainDesc) != S_OK)
         LOG_WARN("Can't get swapchain desc!");
 
-    if (result == DXGI_ERROR_DEVICE_REMOVED && State::Instance().currentD3D12Device != nullptr)
-        Util::GetDeviceRemovedReason(State::Instance().currentD3D12Device);
+    if (result == DXGI_ERROR_DEVICE_REMOVED)
+    {
+        SwapchainContinuity::Clear(_handle);
+        if (State::Instance().currentD3D12Device != nullptr)
+            Util::GetDeviceRemovedReason(State::Instance().currentD3D12Device);
+    }
 
 #ifdef DXGI_DEBUG_ENABLED
     if (result != S_OK)

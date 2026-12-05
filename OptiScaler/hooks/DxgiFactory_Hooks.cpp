@@ -10,6 +10,7 @@
 #include <spoofing/Dxgi_Spoofing.h>
 
 #include <misc/HiddenWindow.h>
+#include <misc/SwapchainContinuity.h>
 #include <with_dx12/with_dx12.h>
 #include <wrapped/wrapped_swapchain.h>
 #include <with_dx12/dx11_with_dx12_sc.h>
@@ -465,6 +466,8 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
                                           IDXGISwapChain** ppSwapChain)
 {
     *ppSwapChain = nullptr;
+    if (pDesc != nullptr)
+        SwapchainContinuity::DropIfSoleOwner(pDesc->OutputWindow);
 
     if (State::Instance().vulkanCreatingSC)
     {
@@ -595,9 +598,17 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
         if (!Util::CheckForRealObject(__FUNCTION__, cq, &real))
             real = cq;
 
+        const auto prevFGSwapchain = State::Instance().currentFGSwapchain;
+        const bool preservingExistingFG = !_skipFGSwapChainCreation && prevFGSwapchain != nullptr &&
+                                          Config::Instance()->FGPreserveSwapChain.value_or_default() &&
+                                          !FGHooks::IsOtherWindowThanFG(localDesc.OutputWindow) &&
+                                          prevCommandQueue != nullptr;
+
         if (!FGHooks::IsOtherWindowThanFG(localDesc.OutputWindow))
         {
-            State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+            // Keep the existing FG swapchain's present queue intact while PreserveSwapChain may reuse it
+            if (!preservingExistingFG)
+                State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
             D3D12Hooks::CaptureDevice((ID3D12CommandQueue*) real);
         }
 
@@ -615,8 +626,30 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
 
             if (SUCCEEDED(FGSCResult))
             {
+                if (preservingExistingFG && *ppSwapChain != prevFGSwapchain &&
+                    State::Instance().currentCommandQueue == prevCommandQueue)
+                {
+                    State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+                    if (State::Instance().currentD3D12Device != nullptr)
+                    {
+                        WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device,
+                                                  State::Instance().currentCommandQueue,
+                                                  D3D12_COMMAND_LIST_TYPE_DIRECT);
+                    }
+                }
+
                 State::Instance().currentSwapchainDesc = localDesc;
                 return FGSCResult;
+            }
+
+            if (preservingExistingFG && !FGHooks::IsOtherWindowThanFG(localDesc.OutputWindow))
+            {
+                State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+                if (State::Instance().currentD3D12Device != nullptr)
+                {
+                    WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device,
+                                              State::Instance().currentCommandQueue, D3D12_COMMAND_LIST_TYPE_DIRECT);
+                }
             }
         }
     }
@@ -851,12 +884,37 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
     return result;
 }
 
+template <typename CreateFn>
+static void TryRecoverSwapChainForHwndAccessDenied(CreateFn origCreate, IDXGIFactory2* realFactory, IUnknown* pDevice,
+                                                   HWND hWnd, const DXGI_SWAP_CHAIN_DESC1* pDesc,
+                                                   const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc,
+                                                   IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain,
+                                                   HRESULT& result)
+{
+    if (result != E_ACCESSDENIED || origCreate == nullptr || ppSwapChain == nullptr || pDesc == nullptr)
+        return;
+
+    const HRESULT reuseHr =
+        SwapchainContinuity::TryReuseOnAccessDenied(pDevice, hWnd, pDesc, pFullscreenDesc, ppSwapChain);
+    if (reuseHr == S_OK)
+    {
+        LOG_WARN("Recovered from E_ACCESSDENIED by reusing retained swapchain via ResizeBuffers1 on hwnd {:X}",
+                 (size_t) hWnd);
+        result = S_OK;
+    }
+    else if (reuseHr == DXGI_STATUS_OCCLUDED)
+    {
+        result = origCreate(realFactory, pDevice, hWnd, pDesc, pFullscreenDesc, pRestrictToOutput, ppSwapChain);
+    }
+}
+
 HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUnknown* pDevice, HWND hWnd,
                                                  const DXGI_SWAP_CHAIN_DESC1* pDesc,
                                                  const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc,
                                                  IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain)
 {
     *ppSwapChain = nullptr;
+    SwapchainContinuity::DropIfSoleOwner(hWnd);
 
     static bool firstCall = static_cast<bool>(State::Instance().gameQuirks & GameQuirk::NoFSRFGFirstSwapchain);
     if (firstCall)
@@ -1019,9 +1077,16 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
         if (!Util::CheckForRealObject(__FUNCTION__, cq, &real))
             real = cq;
 
+        const auto prevFGSwapchain = State::Instance().currentFGSwapchain;
+        const bool preservingExistingFG = !_skipFGSwapChainCreation && prevFGSwapchain != nullptr &&
+                                          Config::Instance()->FGPreserveSwapChain.value_or_default() &&
+                                          !FGHooks::IsOtherWindowThanFG(hWnd) && prevCommandQueue != nullptr;
+
         if (!FGHooks::IsOtherWindowThanFG(hWnd))
         {
-            State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+            // Keep the existing FG swapchain's present queue intact while PreserveSwapChain may reuse it
+            if (!preservingExistingFG)
+                State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
             D3D12Hooks::CaptureDevice((ID3D12CommandQueue*) real);
         }
 
@@ -1041,8 +1106,30 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
 
             if (SUCCEEDED(FGSCResult))
             {
+                if (preservingExistingFG && *ppSwapChain != prevFGSwapchain &&
+                    State::Instance().currentCommandQueue == prevCommandQueue)
+                {
+                    State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+                    if (State::Instance().currentD3D12Device != nullptr)
+                    {
+                        WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device,
+                                                  State::Instance().currentCommandQueue,
+                                                  D3D12_COMMAND_LIST_TYPE_DIRECT);
+                    }
+                }
+
                 ((IDXGISwapChain*) *ppSwapChain)->GetDesc(&State::Instance().currentSwapchainDesc);
                 return FGSCResult;
+            }
+
+            if (preservingExistingFG && !FGHooks::IsOtherWindowThanFG(hWnd))
+            {
+                State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+                if (State::Instance().currentD3D12Device != nullptr)
+                {
+                    WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device,
+                                              State::Instance().currentCommandQueue, D3D12_COMMAND_LIST_TYPE_DIRECT);
+                }
             }
         }
     }
@@ -1220,6 +1307,21 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
                         pFullscreenDesc != nullptr && !localFullscreenDesc.Windowed;
                 }
             }
+
+            if (result == E_ACCESSDENIED)
+            {
+                TryRecoverSwapChainForHwndAccessDenied(o_CreateSwapChainForHwnd, realFactory, pDevice, hWnd, &localDesc,
+                                                       pFullscreenDesc != nullptr ? &localFullscreenDesc : nullptr,
+                                                       pRestrictToOutput, ppSwapChain, result);
+
+                if (SUCCEEDED(result) && !FGHooks::IsOtherWindowThanFG(hWnd))
+                {
+                    State::Instance().SCAllowTearing = (localDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) > 0;
+                    State::Instance().SCLastFlags = localDesc.Flags;
+                    State::Instance().realExclusiveFullscreen =
+                        pFullscreenDesc != nullptr && !localFullscreenDesc.Windowed;
+                }
+            }
         }
 
         if (!_skipFGSwapChainCreation)
@@ -1309,6 +1411,8 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForCoreWindow(IDXGIFactory2* realFactor
                                                        const DXGI_SWAP_CHAIN_DESC1* pDesc,
                                                        IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain)
 {
+    SwapchainContinuity::DropIfSoleOwner(nullptr);
+
     if (State::Instance().vulkanCreatingSC)
     {
         LOG_WARN("Vulkan is creating swapchain!");
@@ -1480,6 +1584,8 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChain(IDXGIFactory* realFactory, IUnkno
                                                DXGI_SWAP_CHAIN_DESC* pDesc, IDXGISwapChain** ppSwapChain)
 {
     *ppSwapChain = nullptr;
+    if (pDesc != nullptr)
+        SwapchainContinuity::DropIfSoleOwner(pDesc->OutputWindow);
 
     if (State::Instance().vulkanCreatingSC)
     {
@@ -1771,6 +1877,7 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChainForHwnd(IDXGIFactory2* realFactory
                                                       IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain)
 {
     *ppSwapChain = nullptr;
+    SwapchainContinuity::DropIfSoleOwner(hWnd);
 
     static bool firstCall = static_cast<bool>(State::Instance().gameQuirks & GameQuirk::NoFSRFGFirstSwapchain);
     if (firstCall)
@@ -2111,6 +2218,8 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChainForCoreWindow(IDXGIFactory2* realF
                                                             IDXGIOutput* pRestrictToOutput,
                                                             IDXGISwapChain1** ppSwapChain)
 {
+    SwapchainContinuity::DropIfSoleOwner(nullptr);
+
     if (State::Instance().vulkanCreatingSC)
     {
         LOG_WARN("Vulkan is creating swapchain!");
