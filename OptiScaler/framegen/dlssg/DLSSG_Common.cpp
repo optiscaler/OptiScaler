@@ -49,7 +49,14 @@ void DLSSG_Common::Deactivate()
         options.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
 
         if (StreamlineProxy::DLSSGSetOptions() != nullptr)
-            StreamlineProxy::DLSSGSetOptions()(_viewport, options); // Potential crash point on exit
+        {
+            auto result = StreamlineProxy::DLSSGSetOptions()(_viewport, options); // Potential crash point on exit
+            LOG_INFO("DLSSG eOff at frame {}, result: {}", FrameCount(), magic_enum::enum_name(result));
+        }
+        else
+        {
+            LOG_ERROR("Couldn't set DLSSG eOff at frame {}: function is unavailable", FrameCount());
+        }
 
         sl::ReflexOptions reflexConst = {};
         reflexConst.mode = sl::ReflexMode::eOff;
@@ -86,7 +93,7 @@ void DLSSG_Common::QueryState()
     }
 }
 
-void DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
+bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
 {
     auto config = Config::Instance();
 
@@ -101,7 +108,9 @@ void DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
         std::clamp(config->FGInterpolationCount(config->FGDLSSGInterpolationCount.value_or_default()), 1,
                    std::max(_maxInterpolationCount, 1));
 
-    if (_framesToInterpolate != targetCount)
+    const auto previousCount = _framesToInterpolate;
+    const bool countChanged = previousCount != targetCount;
+    if (countChanged)
     {
         LOG_INFO("Interpolation count changed {} -> {}", _framesToInterpolate, targetCount);
 
@@ -123,6 +132,11 @@ void DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
 
     if (dlssgSetOptionsResult != sl::Result::eOk)
         LOG_ERROR("Couldn't set DLSSG options, error: {}", magic_enum::enum_name(dlssgSetOptionsResult));
+    if (countChanged || dlssgSetOptionsResult != sl::Result::eOk)
+        LOG_INFO("DLSSG options at frame {}: requested {}, submitted {}, mode {}, active {}, paused {}, result {}",
+                 FrameCount(), config->FGDLSSGInterpolationCount.value_or_default(), targetCount,
+                 magic_enum::enum_name(options.mode), IsActive(), IsPaused(),
+                 magic_enum::enum_name(dlssgSetOptionsResult));
 
     sl::ReflexOptions reflexConst = {};
     reflexConst.mode = sl::ReflexMode::eLowLatency;
@@ -133,6 +147,8 @@ void DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
 
     if (reflexSetOptionsResult != sl::Result::eOk)
         LOG_ERROR("Couldn't set Reflex options, error: {}", magic_enum::enum_name(reflexSetOptionsResult));
+
+    return dlssgSetOptionsResult == sl::Result::eOk;
 }
 
 bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, uint32_t mvHeight)

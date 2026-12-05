@@ -85,10 +85,43 @@ static bool HasFreeGraphicsQueue(VkPhysicalDevice physicalDevice, const VkDevice
 
 void DLSSG_Vk::PrepareDevice(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo)
 {
+    _graphicsQueueComputeFallback = false;
+    uint32_t familyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &familyCount, nullptr);
+    std::vector<VkQueueFamilyProperties> families(familyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &familyCount, families.data());
+
+    _gameQueueRequests.clear();
+    for (uint32_t i = 0; i < createInfo.queueCreateInfoCount; i++)
+    {
+        const auto& request = createInfo.pQueueCreateInfos[i];
+        if (request.queueFamilyIndex >= familyCount)
+            continue;
+
+        GameQueueRequest gameRequest {};
+        gameRequest.family = request.queueFamilyIndex;
+        gameRequest.queues.resize(request.queueCount, VK_NULL_HANDLE);
+        _gameQueueRequests.push_back(std::move(gameRequest));
+
+        LOG_INFO("Vulkan queue family {}: capabilities {:X}, total queues {}, game requested {}",
+                 request.queueFamilyIndex, families[request.queueFamilyIndex].queueFlags,
+                 families[request.queueFamilyIndex].queueCount, request.queueCount);
+    }
+
+    for (uint32_t family = 0; family < familyCount; family++)
+    {
+        const bool requested = std::ranges::any_of(_gameQueueRequests, [&](const GameQueueRequest& request)
+                                                   { return request.family == family; });
+        if (!requested)
+            LOG_INFO("Vulkan queue family {}: capabilities {:X}, total queues {}, game requested 0", family,
+                     families[family].queueFlags, families[family].queueCount);
+    }
+
     // Some drivers have a single graphics queue, which the game takes. A compute queue that can present stands in for
     // it, FFX presents its generated frames from one too.
     if (!HasFreeGraphicsQueue(physicalDevice, createInfo))
     {
+        _graphicsQueueComputeFallback = true;
         LOG_INFO("No free graphics queue, Streamline's graphics queues are compute ones");
 
         for (uint32_t i = 0; i < _graphicsQueueCount; i++)
@@ -96,8 +129,88 @@ void DLSSG_Vk::PrepareDevice(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo
     }
 
     IFGFeature_Vk::PrepareDevice(physicalDevice, createInfo);
+
+    for (size_t i = 0; i < _extraQueues.size(); i++)
+    {
+        const auto& queue = _extraQueues[i];
+        LOG_INFO("Selected reserved Vulkan queue {}: requested capabilities {:X}, family {}, index {}, present {}, "
+                 "compute fallback {}",
+                 i, queue.flags, queue.family, queue.index, queue.present,
+                 _graphicsQueueComputeFallback && i < _graphicsQueueCount);
+    }
+
     AddExtensions(physicalDevice, createInfo);
     EnableFeatures(physicalDevice, createInfo);
+}
+
+void DLSSG_Vk::OnDeviceCreated(VkDevice device)
+{
+    IFGFeature_Vk::OnDeviceCreated(device);
+
+    for (auto& request : _gameQueueRequests)
+    {
+        for (uint32_t index = 0; index < request.queues.size(); index++)
+            vkGetDeviceQueue(device, request.family, index, &request.queues[index]);
+
+        for (uint32_t index = 0; index < request.queues.size(); index++)
+            LOG_INFO("Game Vulkan queue family {}, index {}, handle {}", request.family, index,
+                     static_cast<void*>(request.queues[index]));
+    }
+
+    for (size_t i = 0; i < _extraQueues.size(); i++)
+    {
+        const auto& queue = _extraQueues[i];
+        LOG_INFO("Reserved Vulkan queue {} handle {} (family {}, index {})", i, static_cast<void*>(queue.queue),
+                 queue.family, queue.index);
+    }
+}
+
+void DLSSG_Vk::LogDiagnosticPresentQueue(VkQueue queue)
+{
+    if (queue == VK_NULL_HANDLE || _reportedPresentQueue)
+        return;
+
+    for (const auto& request : _gameQueueRequests)
+    {
+        for (uint32_t index = 0; index < request.queues.size(); index++)
+        {
+            if (request.queues[index] == queue)
+            {
+                LOG_INFO("First Vulkan DLSSG game Present queue {} matches game queue family {}, index {}; "
+                         "Streamline registration uses reserved queue families {}/{} and {}/{}",
+                         static_cast<void*>(queue), request.family, index,
+                         _graphicsQueueCount > 0 ? _extraQueues[0].family : _gameQueueFamily,
+                         _graphicsQueueCount > 0 ? _extraQueues[0].index : 0,
+                         _computeQueueCount > 0 ? _extraQueues[_graphicsQueueCount].family : _gameQueueFamily,
+                         _computeQueueCount > 0 ? _extraQueues[_graphicsQueueCount].index : 0);
+                _reportedPresentQueue = true;
+                return;
+            }
+        }
+    }
+
+    for (const auto& reserved : _extraQueues)
+    {
+        if (reserved.queue == queue)
+        {
+            LOG_INFO("First Vulkan DLSSG Present queue {} matches a reserved Streamline queue family {}, index {}",
+                     static_cast<void*>(queue), reserved.family, reserved.index);
+            _reportedPresentQueue = true;
+            return;
+        }
+    }
+
+    if (!_reportedUnknownPresentQueue)
+    {
+        _reportedUnknownPresentQueue = true;
+        LOG_WARN("Vulkan DLSSG Present queue {} doesn't match a game-requested or Streamline-reserved queue; "
+                 "Streamline registration uses reserved queue families {}/{} and {}/{}",
+                 static_cast<void*>(queue), _graphicsQueueCount > 0 ? _extraQueues[0].family : _gameQueueFamily,
+                 _graphicsQueueCount > 0 ? _extraQueues[0].index : 0,
+                 _computeQueueCount > 0 ? _extraQueues[_graphicsQueueCount].family : _gameQueueFamily,
+                 _computeQueueCount > 0 ? _extraQueues[_graphicsQueueCount].index : 0);
+        _reportedPresentQueue = true;
+    }
 }
 
 void DLSSG_Vk::AddExtensions(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo)
@@ -248,6 +361,12 @@ bool DLSSG_Vk::SetupStreamline(VkDevice device)
     LOG_INFO("Streamline's graphics queue: {}/{}, compute queue: {}/{}", info.graphicsQueueFamily,
              info.graphicsQueueIndex, info.computeQueueFamily, info.computeQueueIndex);
 
+    const auto registeredGraphicsQueue = _graphicsQueueCount > 0 ? _extraQueues[0].queue : _gameQueue;
+    const auto registeredComputeQueue = _computeQueueCount > 0 ? _extraQueues[_graphicsQueueCount].queue : _gameQueue;
+    LOG_INFO("Streamline queue registration handles: graphics {}, compute {}; graphics compute fallback {}",
+             static_cast<void*>(registeredGraphicsQueue), static_cast<void*>(registeredComputeQueue),
+             _graphicsQueueComputeFallback);
+
     if (!StreamlineProxy::SetVulkanInfo(info))
         return false;
 
@@ -369,6 +488,22 @@ VkResult DLSSG_Vk::AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, u
 
 VkResult DLSSG_Vk::QueuePresent(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
 {
+    _diagnosticPresentCount++;
+    LogDiagnosticPresentQueue(queue);
+
+    if (_diagnosticTransitionEndPresent > _diagnosticPresentCount &&
+        _diagnosticPresentCount - _diagnosticSamplePresent >= 60)
+    {
+        LOG_INFO("Vulkan DLSSG multiplier transition interval: {} real game Presents since diagnostic sample "
+                 "(present count {}, frame {})",
+                 _diagnosticPresentCount - _diagnosticSamplePresent, _diagnosticPresentCount, FrameCount());
+        _diagnosticSamplePresent = _diagnosticPresentCount;
+    }
+    else if (_diagnosticTransitionEndPresent != 0 && _diagnosticPresentCount >= _diagnosticTransitionEndPresent)
+    {
+        _diagnosticTransitionEndPresent = 0;
+    }
+
     auto& state = State::Instance();
     const bool active = IsActive() && !IsPaused();
 
@@ -391,6 +526,9 @@ VkResult DLSSG_Vk::QueuePresent(VkQueue queue, const VkPresentInfoKHR* pPresentI
         StreamlineProxy::PCLSetMarker()(sl::PCLMarker::ePresentEnd, *token);
         StreamlineProxy::ReflexSleep()(*token);
     }
+
+    if (result != VK_SUCCESS)
+        LOG_ERROR("Streamline vkQueuePresentKHR failed: {}", magic_enum::enum_name(result));
 
     return result;
 }
@@ -416,8 +554,13 @@ void DLSSG_Vk::EvaluateState(FG_Constants& fgConstants)
 
     if (state.fgChanged)
     {
+        LOG_INFO("Vulkan DLSSG consuming FG reset at frame {}, active {}, paused {}", FrameCount(), IsActive(),
+                 IsPaused());
         state.fgChanged = false;
         UpdateTarget();
+
+        if (!_liveCountFallbackPending)
+            state.vulkanDlssgLiveCountChange = false;
     }
 
     state.scChanged = false;
@@ -457,7 +600,75 @@ bool DLSSG_Vk::Dispatch()
         return false;
     }
 
-    SetOptions(false);
+    const auto previousCount = _framesToInterpolate;
+    auto& state = State::Instance();
+    const bool liveCountChange = state.vulkanDlssgLiveCountChange;
+    const bool fallbackAttempt = _liveCountFallbackPending;
+    if (liveCountChange)
+        LOG_INFO("Vulkan DLSSG live fixed-count edit requested at frame {}", FrameCount());
+
+    const bool optionsAccepted = SetOptions(false);
+    const bool countChanged = _framesToInterpolate != previousCount;
+    if (liveCountChange)
+        state.vulkanDlssgLiveCountChange = false;
+
+    if (liveCountChange && countChanged && !fallbackAttempt)
+    {
+        if (optionsAccepted)
+        {
+            LOG_INFO("Vulkan DLSSG multiplier options accepted {} -> {} at frame {}, active {}, paused {}; "
+                     "SL GetState output counters are not sampled because the API is not thread-safe",
+                     previousCount, _framesToInterpolate, FrameCount(), IsActive(), IsPaused());
+        }
+        else
+        {
+            const auto submittedCount = _framesToInterpolate;
+            _framesToInterpolate = previousCount;
+            _liveCountFallbackPending = true;
+            state.fgChanged = true;
+            LOG_ERROR("Vulkan DLSSG multiplier options rejected {} -> {} at frame {}; preserving the requested "
+                      "count and scheduling one safe restart fallback",
+                      previousCount, submittedCount, FrameCount());
+
+            return false;
+        }
+    }
+
+    if (fallbackAttempt)
+    {
+        _liveCountFallbackPending = false;
+        if (!optionsAccepted)
+        {
+            const auto rejectedCount = _framesToInterpolate;
+            _framesToInterpolate = previousCount;
+            Config::Instance()->FGDLSSGInterpolationCount = previousCount;
+
+            const bool restored = SetOptions(false);
+            if (!restored)
+            {
+                LOG_ERROR("Vulkan DLSSG restart fallback rejected {} and restoration of accepted count {} failed; "
+                          "disabling frame generation",
+                          rejectedCount, previousCount);
+                Config::Instance()->FGEnabled = false;
+                Deactivate();
+                return false;
+            }
+
+            LOG_WARN("Vulkan DLSSG restart fallback rejected {} at frame {}; restored accepted count {} without "
+                     "another reset",
+                     rejectedCount, FrameCount(), previousCount);
+            return false;
+        }
+
+        LOG_INFO("Vulkan DLSSG restart fallback accepted requested count {} at frame {}", _framesToInterpolate,
+                 FrameCount());
+    }
+
+    if (countChanged && optionsAccepted)
+    {
+        _diagnosticSamplePresent = _diagnosticPresentCount;
+        _diagnosticTransitionEndPresent = _diagnosticPresentCount + 600;
+    }
 
     if (!SetConstants(fIndex, (uint32_t) willDispatchFrame, velocity->width, velocity->height))
         return false;
