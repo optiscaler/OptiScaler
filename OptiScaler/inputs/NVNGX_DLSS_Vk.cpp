@@ -276,17 +276,12 @@ NVSDK_NGX_Result NVNGXVkInputInit(const char* InProjectId, NVSDK_NGX_EngineType 
 NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init(unsigned long long InApplicationId,
                                                      const wchar_t* InApplicationDataPath, VkInstance InInstance,
                                                      VkPhysicalDevice InPD, VkDevice InDevice,
-                                                     PFN_vkGetInstanceProcAddr InGIPA, PFN_vkGetDeviceProcAddr InGDPA,
-                                                     const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo,
                                                      NVSDK_NGX_Version InSDKVersion)
 {
     LOG_FUNC();
     _clients.Add(_ReturnAddress());
 
     NVSDK_NGX_FeatureCommonInfo localFeatureInfo = {};
-
-    if (InFeatureInfo != nullptr)
-        std::memcpy(&localFeatureInfo, InFeatureInfo, sizeof(NVSDK_NGX_FeatureCommonInfo));
 
     if (!_skipInit)
         UpdateInitPaths(&localFeatureInfo);
@@ -299,11 +294,21 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init(unsigned long long InApplic
         if (NVNGXProxy::NVNGXModule() == nullptr)
             NVNGXProxy::InitNVNGX();
 
-        if (NVNGXProxy::NVNGXModule() != nullptr && NVNGXProxy::VULKAN_Init() != nullptr)
+        if (NVNGXProxy::NVNGXModule() != nullptr && NVNGXProxy::VULKAN_Init_Ext() != nullptr)
+        {
+            LOG_INFO("calling NVNGXProxy::VULKAN_Init_Ext");
+            auto result = NVNGXProxy::VULKAN_Init_Ext()(InApplicationId, InApplicationDataPath, InInstance, InPD,
+                                                        InDevice, InSDKVersion, &localFeatureInfo);
+            LOG_INFO("NVNGXProxy::VULKAN_Init_Ext result: {0:X}", (UINT) result);
+
+            if (result == NVSDK_NGX_Result_Success)
+                NVNGXProxy::SetVulkanInited(true);
+        }
+        else if (NVNGXProxy::NVNGXModule() != nullptr && NVNGXProxy::VULKAN_Init() != nullptr)
         {
             LOG_INFO("calling NVNGXProxy::VULKAN_Init");
             auto result = NVNGXProxy::VULKAN_Init()(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice,
-                                                    InGIPA, InGDPA, &localFeatureInfo, InSDKVersion);
+                                                    InSDKVersion);
             LOG_INFO("NVNGXProxy::VULKAN_Init result: {0:X}", (UINT) result);
 
             if (result == NVSDK_NGX_Result_Success)
@@ -311,19 +316,18 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init(unsigned long long InApplic
         }
     }
 
-    Nvngx_FG::VULKAN_Init(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InGIPA, InGDPA,
-                          &localFeatureInfo, InSDKVersion);
+    Nvngx_FG::VULKAN_Init_Ext(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InSDKVersion,
+                              &localFeatureInfo);
 
     ScopedInitVk scopedInit {};
-    return NVSDK_NGX_VULKAN_Init_Ext2(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InGIPA,
-                                      InGDPA, InSDKVersion, InFeatureInfo);
+    return NVSDK_NGX_VULKAN_Init_Ext2(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice,
+                                      vkGetInstanceProcAddr, vkGetDeviceProcAddr, InSDKVersion, &localFeatureInfo);
 }
 
-NVSDK_NGX_API NVSDK_NGX_Result
-NVSDK_NGX_VULKAN_Init_ProjectID(const char* InProjectId, NVSDK_NGX_EngineType InEngineType, const char* InEngineVersion,
-                                const wchar_t* InApplicationDataPath, VkInstance InInstance, VkPhysicalDevice InPD,
-                                VkDevice InDevice, PFN_vkGetInstanceProcAddr InGIPA, PFN_vkGetDeviceProcAddr InGDPA,
-                                NVSDK_NGX_Version InSDKVersion, const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
+NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_ProjectID(
+    const char* InProjectId, NVSDK_NGX_EngineType InEngineType, const char* InEngineVersion,
+    const wchar_t* InApplicationDataPath, VkInstance InInstance, VkPhysicalDevice InPD, VkDevice InDevice,
+    NVSDK_NGX_Version InSDKVersion, const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
 {
     LOG_FUNC();
     _clients.Add(_ReturnAddress());
@@ -347,9 +351,9 @@ NVSDK_NGX_VULKAN_Init_ProjectID(const char* InProjectId, NVSDK_NGX_EngineType In
         if (NVNGXProxy::NVNGXModule() != nullptr && NVNGXProxy::VULKAN_Init_ProjectID() != nullptr)
         {
             LOG_INFO("calling NVNGXProxy::VULKAN_Init_ProjectID");
-            auto result = NVNGXProxy::VULKAN_Init_ProjectID()(InProjectId, InEngineType, InEngineVersion,
-                                                              InApplicationDataPath, InInstance, InPD, InDevice, InGIPA,
-                                                              InGDPA, InSDKVersion, &localFeatureInfo);
+            auto result =
+                NVNGXProxy::VULKAN_Init_ProjectID()(InProjectId, InEngineType, InEngineVersion, InApplicationDataPath,
+                                                    InInstance, InPD, InDevice, InSDKVersion, &localFeatureInfo);
             LOG_INFO("NVNGXProxy::VULKAN_Init_ProjectID result: {0:X}", (UINT) result);
 
             if (result == NVSDK_NGX_Result_Success)
@@ -359,8 +363,8 @@ NVSDK_NGX_VULKAN_Init_ProjectID(const char* InProjectId, NVSDK_NGX_EngineType In
 
     ScopedInitVk scopedInit {};
     return NVSDK_NGX_VULKAN_Init_ProjectID_Ext(InProjectId, InEngineType, InEngineVersion, InApplicationDataPath,
-                                               InInstance, InPD, InDevice, InGIPA, InGDPA, InSDKVersion,
-                                               &localFeatureInfo);
+                                               InInstance, InPD, InDevice, vkGetInstanceProcAddr, vkGetDeviceProcAddr,
+                                               InSDKVersion, &localFeatureInfo);
 }
 
 /**
@@ -410,6 +414,12 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequi
     if (State::Instance().activeFgInput == FGInput::NvngxFG && Nvngx_FG::isVulkanAvailable() &&
         FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_FrameGeneration)
     {
+        if (OutExtensionCount != nullptr)
+            *OutExtensionCount = 0;
+
+        if (OutExtensionProperties != nullptr)
+            *OutExtensionProperties = nullptr;
+
         return NVSDK_NGX_Result_Success;
     }
 

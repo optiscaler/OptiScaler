@@ -43,7 +43,7 @@ NVSDK_NGX_Result Nvngx_DllProxy::D3D12_Init(unsigned long long InApplicationId, 
                                             NVSDK_NGX_Version InSDKVersion)
 {
     if (isDx12Available())
-        return ngx.D3D12_Init(InApplicationId, InApplicationDataPath, InDevice, InFeatureInfo, InSDKVersion);
+        return ngx.D3D12_Init(InApplicationId, InApplicationDataPath, InDevice, InSDKVersion);
     return NVSDK_NGX_Result_Fail;
 }
 
@@ -53,7 +53,12 @@ NVSDK_NGX_Result Nvngx_DllProxy::D3D12_Init_Ext(unsigned long long InApplication
                                                 const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
 {
     if (isDx12Available())
-        return ngx.D3D12_Init_Ext(InApplicationId, InApplicationDataPath, InDevice, InSDKVersion, InFeatureInfo);
+    {
+        NVNGX_Parameters initParams(API::DX12, false);
+        SetFeatureInitParameters(&initParams, InFeatureInfo);
+
+        return ngx.D3D12_Init_Ext(InApplicationId, InApplicationDataPath, InDevice, InSDKVersion, &initParams);
+    }
     return NVSDK_NGX_Result_Fail;
 }
 
@@ -247,8 +252,7 @@ NVSDK_NGX_Result Nvngx_DllProxy::VULKAN_Init(unsigned long long InApplicationId,
                                              NVSDK_NGX_Version InSDKVersion)
 {
     if (isVulkanAvailable())
-        return ngx.VULKAN_Init(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InGIPA, InGDPA,
-                               InFeatureInfo, InSDKVersion);
+        return ngx.VULKAN_Init(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InSDKVersion);
     return NVSDK_NGX_Result_Fail;
 }
 
@@ -259,8 +263,13 @@ NVSDK_NGX_Result Nvngx_DllProxy::VULKAN_Init_Ext(unsigned long long InApplicatio
                                                  const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
 {
     if (isVulkanAvailable())
+    {
+        NVNGX_Parameters initParams(API::Vulkan, false);
+        SetFeatureInitParameters(&initParams, InFeatureInfo);
+
         return ngx.VULKAN_Init_Ext(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InSDKVersion,
-                                   InFeatureInfo);
+                                   &initParams);
+    }
     return NVSDK_NGX_Result_Fail;
 }
 
@@ -272,8 +281,13 @@ NVSDK_NGX_Result Nvngx_DllProxy::VULKAN_Init_Ext2(unsigned long long InApplicati
                                                   const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
 {
     if (isVulkanAvailable())
+    {
+        NVNGX_Parameters initParams(API::Vulkan, false);
+        SetFeatureInitParameters(&initParams, InFeatureInfo);
+
         return ngx.VULKAN_Init_Ext2(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InGIPA, InGDPA,
-                                    InSDKVersion, InFeatureInfo);
+                                    InSDKVersion, &initParams);
+    }
     return NVSDK_NGX_Result_Fail;
 }
 
