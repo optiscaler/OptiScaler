@@ -8,6 +8,7 @@
 #include "DllNames.h"
 #include "BuildInfo.h"
 #include "misc/GameConfigs.h"
+#include "plugins/PatcherRetry.h"
 #include "plugins/PluginApi.h"
 
 #include "proxies/Dxgi_Proxy.h"
@@ -53,8 +54,22 @@
 #include <misc/CrashDumps.h>
 #include <sha1/sha1.hpp>
 
+struct PendingPatcher
+{
+    std::filesystem::path path;
+    HMODULE handle = nullptr;
+    uint32_t retries = 0;
+};
+
+static std::mutex _asiHandlesMutex;
 static std::vector<HMODULE> _asiHandles;
 static std::vector<std::filesystem::directory_entry> _lateLoadingEntries;
+static std::mutex _pendingPatchersMutex;
+static std::vector<PendingPatcher> _pendingPatchers;
+static std::atomic<bool> _hasPendingPatchers = false;
+static std::atomic<bool> _retryPatchersInProgress = false;
+static uint64_t _lastExeCodeHash = 0;
+constexpr uint32_t kMaxPatcherRetries = 3;
 static bool _passThruMode = false;
 static bool _staticLoad = false;
 
@@ -273,6 +288,253 @@ static void RegisterLoadedAsi(const std::filesystem::path& path)
     state.loadedAsiPlugins.push_back({ name, version });
 }
 
+static bool IsSafeToReadProtect(DWORD protect)
+{
+    if (protect & (PAGE_NOACCESS | PAGE_GUARD))
+        return false;
+
+    const DWORD base = protect & 0xFF;
+    return base == PAGE_READONLY || base == PAGE_READWRITE || base == PAGE_WRITECOPY || base == PAGE_EXECUTE_READ ||
+           base == PAGE_EXECUTE_READWRITE || base == PAGE_EXECUTE_WRITECOPY;
+}
+
+// Plain SEH helpers without C++ objects that require unwinding
+static bool HashExecutableRange(const BYTE* start, size_t size, uint64_t& hash)
+{
+    constexpr uint64_t kFnvPrime = 1099511628211ULL;
+    constexpr size_t kStep = 4096;
+
+    __try
+    {
+        for (size_t offset = 0; offset + sizeof(uint64_t) <= size; offset += kStep)
+        {
+            uint64_t sample = 0;
+            std::memcpy(&sample, start + offset, sizeof(sample));
+            hash ^= sample;
+            hash *= kFnvPrime;
+        }
+
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+static bool ReadPeExecSections(HMODULE module, std::pair<const BYTE*, size_t>* outSections, size_t maxSections,
+                               size_t& outCount)
+{
+    outCount = 0;
+
+    __try
+    {
+        auto* base = reinterpret_cast<const BYTE*>(module);
+        auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+            return false;
+
+        auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE)
+            return false;
+
+        auto* section = IMAGE_FIRST_SECTION(nt);
+        const WORD numSections = nt->FileHeader.NumberOfSections;
+
+        for (WORD i = 0; i < numSections && outCount < maxSections; i++)
+        {
+            if ((section[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) && section[i].Misc.VirtualSize > 0)
+            {
+                outSections[outCount++] = { base + section[i].VirtualAddress, section[i].Misc.VirtualSize };
+            }
+        }
+
+        return outCount > 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        outCount = 0;
+        return false;
+    }
+}
+
+// Samples committed, readable pages in executable PE sections without changing protections or touching guard pages
+static uint64_t ComputeExeCodeHash(HMODULE module)
+{
+    if (module == nullptr)
+        return 0;
+
+    constexpr uint64_t kFnvOffsetBasis = 14695981039346656037ULL;
+    constexpr uint64_t kFnvPrime = 1099511628211ULL;
+
+    std::pair<const BYTE*, size_t> sections[32] {};
+    size_t sectionCount = 0;
+    if (!ReadPeExecSections(module, sections, std::size(sections), sectionCount))
+        return 0;
+
+    uint64_t hash = kFnvOffsetBasis;
+
+    for (size_t i = 0; i < sectionCount; i++)
+    {
+        const BYTE* cursor = sections[i].first;
+        const BYTE* end = cursor + sections[i].second;
+
+        while (cursor < end)
+        {
+            MEMORY_BASIC_INFORMATION mbi {};
+            if (VirtualQuery(cursor, &mbi, sizeof(mbi)) == 0 || mbi.RegionSize == 0)
+                break;
+
+            const BYTE* regionEnd = reinterpret_cast<const BYTE*>(mbi.BaseAddress) + mbi.RegionSize;
+            const BYTE* chunkEnd = (regionEnd < end) ? regionEnd : end;
+            const size_t chunkSize = static_cast<size_t>(chunkEnd - cursor);
+
+            // Mix region state/protection so transitions like PAGE_NOACCESS -> PAGE_EXECUTE_READ are also detected
+            hash ^= static_cast<uint64_t>(mbi.State);
+            hash *= kFnvPrime;
+            hash ^= static_cast<uint64_t>(mbi.Protect & 0xFF);
+            hash *= kFnvPrime;
+            hash ^= static_cast<uint64_t>(chunkSize);
+            hash *= kFnvPrime;
+
+            if (mbi.State == MEM_COMMIT && IsSafeToReadProtect(mbi.Protect))
+                HashExecutableRange(cursor, chunkSize, hash);
+
+            cursor = chunkEnd;
+        }
+    }
+
+    return hash;
+}
+
+static void ApplyOptiPatcherSuccess()
+{
+    LOG_INFO("Game patching is successful");
+    State::Instance().isOptiPatcherSucceed = true;
+
+    LOG_INFO("Disabling spoofing");
+
+    if (!Config::Instance()->DxgiSpoofing.has_value())
+        Config::Instance()->DxgiSpoofing.set_volatile_value(false);
+
+    if (!Config::Instance()->VulkanSpoofing.has_value() || !Config::Instance()->VulkanSpoofing.value_for_config())
+    {
+        Config::Instance()->VulkanSpoofing.set_volatile_value(false);
+    }
+
+    if (!Config::Instance()->VulkanExtensionSpoofing.has_value())
+        Config::Instance()->VulkanExtensionSpoofing.set_volatile_value(false);
+}
+
+bool HasPendingPatchers() { return _hasPendingPatchers.load(std::memory_order_acquire); }
+
+void RetryPendingPatchers()
+{
+    if (!_hasPendingPatchers.load(std::memory_order_acquire))
+        return;
+
+    if (State::Instance().isShuttingDown || State::Instance().creatingD3DDevice ||
+        State::Instance().creatingVulkanInstance || State::Instance().skipDxgiLoadChecks)
+    {
+        return;
+    }
+
+    if (_retryPatchersInProgress.exchange(true, std::memory_order_acq_rel))
+        return;
+
+    struct RetryGuard
+    {
+        ~RetryGuard() { _retryPatchersInProgress.store(false, std::memory_order_release); }
+    } retryGuard;
+
+    const uint64_t currentHash = ComputeExeCodeHash(exeModule);
+    std::vector<PendingPatcher> candidates;
+
+    {
+        std::lock_guard<std::mutex> lock(_pendingPatchersMutex);
+        if (_pendingPatchers.empty())
+        {
+            _hasPendingPatchers.store(false, std::memory_order_release);
+            return;
+        }
+
+        if (currentHash == 0 || currentHash == _lastExeCodeHash)
+            return;
+
+        _lastExeCodeHash = currentHash;
+        candidates = std::move(_pendingPatchers);
+        _pendingPatchers.clear();
+    }
+
+    std::vector<PendingPatcher> remaining;
+
+    for (auto& pending : candidates)
+    {
+        LOG_INFO(L"Executable code changed after static load, retrying patcher: {} (attempt {}/{})",
+                 pending.path.filename().wstring(), pending.retries + 1, kMaxPatcherRetries);
+
+        if (pending.handle != nullptr)
+        {
+            {
+                std::lock_guard<std::mutex> lock(_asiHandlesMutex);
+                std::erase(_asiHandles, pending.handle);
+            }
+
+            NtdllProxy::FreeLibrary_Ldr(pending.handle);
+            pending.handle = nullptr;
+        }
+
+        HMODULE hMod = NtdllProxy::LoadLibraryExW_Ldr(pending.path.c_str(), NULL, 0);
+
+        if (hMod != nullptr)
+        {
+            {
+                std::lock_guard<std::mutex> lock(_asiHandlesMutex);
+                _asiHandles.push_back(hMod);
+            }
+
+            auto init = (PFN_InitializeASI) KernelBaseProxy::GetProcAddress_()(hMod, "InitializeASI");
+            auto patchResult = (PFN_PatchResult) KernelBaseProxy::GetProcAddress_()(hMod, "PatchResult");
+
+            if (init != nullptr)
+                init();
+
+            bool succeeded = false;
+            if (patchResult != nullptr)
+            {
+                succeeded = patchResult();
+                if (succeeded)
+                    ApplyOptiPatcherSuccess();
+            }
+
+            if (!succeeded)
+            {
+                pending.handle = hMod;
+                pending.retries++;
+
+                if (pending.retries < kMaxPatcherRetries)
+                    remaining.push_back(std::move(pending));
+                else
+                    LOG_INFO(L"Patcher {} did not match after {} retries, stopping retries",
+                             pending.path.filename().wstring(), pending.retries);
+            }
+        }
+        else
+        {
+            DWORD err = GetLastError();
+            LOG_ERROR(L"Failed to reload patcher: {}, error {:X}", pending.path.wstring(), err);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(_pendingPatchersMutex);
+        for (auto& item : remaining)
+            _pendingPatchers.push_back(std::move(item));
+
+        _hasPendingPatchers.store(!_pendingPatchers.empty(), std::memory_order_release);
+    }
+}
+
 void LoadAsiPlugins()
 {
     std::filesystem::path pluginPath(Config::Instance()->PluginPath.value_or(L"plugins"));
@@ -308,19 +570,22 @@ void LoadAsiPlugins()
             if (hMod != nullptr)
             {
                 LOG_INFO(L"Loaded: {}", entry.path().wstring());
-                _asiHandles.push_back(hMod);
+                {
+                    std::lock_guard<std::mutex> lock(_asiHandlesMutex);
+                    _asiHandles.push_back(hMod);
+                }
 
                 auto init = (PFN_InitializeASI) KernelBaseProxy::GetProcAddress_()(hMod, "InitializeASI");
                 auto patchResult = (PFN_PatchResult) KernelBaseProxy::GetProcAddress_()(hMod, "PatchResult");
+                auto optiPluginInit =
+                    (PFN_OptiPluginInit) KernelBaseProxy::GetProcAddress_()(hMod, OPTI_PLUGIN_INIT_NAME);
 
                 RegisterLoadedAsi(entry.path());
 
                 if (init != nullptr)
                     init();
 
-                PluginApi::InitPlugin(
-                    hMod, (PFN_OptiPluginInit) KernelBaseProxy::GetProcAddress_()(hMod, OPTI_PLUGIN_INIT_NAME),
-                    entry.path());
+                PluginApi::InitPlugin(hMod, optiPluginInit, entry.path());
 
                 if (patchResult != nullptr)
                 {
@@ -328,22 +593,18 @@ void LoadAsiPlugins()
 
                     if (pr)
                     {
-                        LOG_INFO("Game patching is successful");
-                        State::Instance().isOptiPatcherSucceed = true;
+                        ApplyOptiPatcherSuccess();
+                    }
+                    else if (_staticLoad && optiPluginInit == nullptr)
+                    {
+                        std::lock_guard<std::mutex> lock(_pendingPatchersMutex);
+                        if (_pendingPatchers.empty())
+                            _lastExeCodeHash = ComputeExeCodeHash(exeModule);
 
-                        LOG_INFO("Disabling spoofing");
-
-                        if (!Config::Instance()->DxgiSpoofing.has_value())
-                            Config::Instance()->DxgiSpoofing.set_volatile_value(false);
-
-                        if (!Config::Instance()->VulkanSpoofing.has_value() ||
-                            !Config::Instance()->VulkanSpoofing.value_for_config())
-                        {
-                            Config::Instance()->VulkanSpoofing.set_volatile_value(false);
-                        }
-
-                        if (!Config::Instance()->VulkanExtensionSpoofing.has_value())
-                            Config::Instance()->VulkanExtensionSpoofing.set_volatile_value(false);
+                        _pendingPatchers.push_back({ entry.path(), hMod, 0 });
+                        _hasPendingPatchers.store(true, std::memory_order_release);
+                        LOG_INFO(L"Patcher {} did not match during static load, will retry if exe unpacks",
+                                 entry.path().filename().wstring());
                     }
                 }
             }
@@ -374,7 +635,10 @@ void LoadAsiPlugins()
                         if (hMod != nullptr)
                         {
                             LOG_INFO(L"Loaded late: {}", entry.path().wstring());
-                            _asiHandles.push_back(hMod);
+                            {
+                                std::lock_guard<std::mutex> lock(_asiHandlesMutex);
+                                _asiHandles.push_back(hMod);
+                            }
 
                             auto init = (PFN_InitializeASI) KernelBaseProxy::GetProcAddress_()(hMod, "InitializeASI");
 
@@ -395,23 +659,7 @@ void LoadAsiPlugins()
                             {
                                 auto pr = patchResult();
                                 if (pr)
-                                {
-                                    LOG_INFO("Game patching is successful");
-                                    State::Instance().isOptiPatcherSucceed = true;
-                                    LOG_INFO("Disabling spoofing");
-
-                                    if (!Config::Instance()->DxgiSpoofing.has_value())
-                                        Config::Instance()->DxgiSpoofing.set_volatile_value(false);
-
-                                    if (!Config::Instance()->VulkanSpoofing.has_value() ||
-                                        !Config::Instance()->VulkanSpoofing.value_for_config())
-                                    {
-                                        Config::Instance()->VulkanSpoofing.set_volatile_value(false);
-                                    }
-
-                                    if (!Config::Instance()->VulkanExtensionSpoofing.has_value())
-                                        Config::Instance()->VulkanExtensionSpoofing.set_volatile_value(false);
-                                }
+                                    ApplyOptiPatcherSuccess();
                             }
                         }
                         else
@@ -2136,6 +2384,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         {
             spdlog::info("");
             LoadAsiPlugins();
+
+            // Ensure DXGI factory creation is hooked if a patcher is waiting for the exe to unpack
+            if (HasPendingPatchers() && DxgiProxy::Module() != nullptr)
+                DxgiHooks::Hook();
         }
 
         if (!Config::Instance()->DxgiSpoofing.has_value() && !State::Instance().nvngxReplacement.has_value())
@@ -2259,10 +2511,16 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         if (reshadeModule != nullptr)
             NtdllProxy::FreeLibrary_Ldr(reshadeModule);
 
-        if (_asiHandles.size() > 0)
         {
-            for (size_t i = 0; i < _asiHandles.size(); i++)
-                NtdllProxy::FreeLibrary_Ldr(_asiHandles[i]);
+            std::vector<HMODULE> handlesToFree;
+            {
+                std::lock_guard<std::mutex> lock(_asiHandlesMutex);
+                handlesToFree = std::move(_asiHandles);
+                _asiHandles.clear();
+            }
+
+            for (HMODULE handleToFree : handlesToFree)
+                NtdllProxy::FreeLibrary_Ldr(handleToFree);
         }
 
         for (const PVOID& v : State::Instance().modulesToFree)

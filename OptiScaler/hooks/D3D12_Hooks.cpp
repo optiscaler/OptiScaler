@@ -28,6 +28,7 @@
 #include <dxgi1_6.h>
 #include <d3d12shader.h>
 #include <misc/IdentifyGpu.h>
+#include <plugins/PatcherRetry.h>
 
 #include "Hook_Utils.h"
 
@@ -1381,6 +1382,8 @@ static HRESULT hkD3D12CreateDevice(IUnknown* pAdapter, D3D_FEATURE_LEVEL Minimum
               Util::WhoIsTheCaller(_ReturnAddress()));
 
     Util::EnableD3D12FaultDiagnostics();
+
+    RetryPendingPatchers();
 
     RunAgilityUpgradeOnce();
 
