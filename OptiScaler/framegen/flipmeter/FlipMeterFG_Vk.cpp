@@ -432,7 +432,7 @@ bool FlipMeterFG_Vk::CreateSwapchain(VkDevice device, const VkSwapchainCreateInf
 
     _supported = featuresResult == VK_SUCCESS && _features.maxGeneratedFrames != 0 &&
                  (_features.supportedModes & AmdExtFlipMeterCaps_DoNotEnable) == 0 &&
-                 SupportsMode(AmdExtFlipMeterMode_Adaptive);
+                 SupportsMode(AmdExtFlipMeterMode_FrameIndex);
 
     LOG_INFO("Format: {}, extent: {}x{}, images: {}, proxies: {} (game asked for {}), present mode: {}, can "
              "generate: {}",
@@ -1185,9 +1185,8 @@ VkResult FlipMeterFG_Vk::PresentQueued(const QueuedFrame& frame)
             targetQpc += frame.step;
 
         // The frame index mode holds one flip at a time, from the flip before it: the first present goes out at its
-        // time and the others after the flip before them, half a step early. The adaptive mode takes 2X's two
-        // presents right after each other.
-        if (frame.generated > 1)
+        // time and the others after the flip before them, half a step early.
+        if (frame.generated > 0)
             WaitUntil(i == 0 ? targetQpc : targetQpc - frame.step / 2);
 
         VkMarkFrameGenInfoAMD info { VK_STRUCTURE_TYPE_MARK_FRAME_GEN_INFO_AMD };

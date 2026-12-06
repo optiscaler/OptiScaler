@@ -20,8 +20,8 @@
 // So the game gets the driver's swapchain handle but renders into proxy images. At the game's present the
 // replacement generates into images of the output on the game's queue. A presenter thread then, for every frame,
 // acquires a swapchain image, copies the frame into it from a queue of its own, marks it for the driver and
-// presents it: 2X in FSR's adaptive mode right after each other, more in the frame index mode with the first at
-// its time and the others half a frame step early, the driver holds their flips.
+// presents it in the frame index mode: the first at its time and the others half a frame step early, the driver holds
+// their flips.
 class FlipMeterFG_Vk : public virtual IFGFeature_Vk
 {
   public:
@@ -172,11 +172,7 @@ class FlipMeterFG_Vk : public virtual IFGFeature_Vk
     static constexpr UINT IdleAfterFrames = 4;
     UINT _framesWithoutInputs = 0;
 
-    // FSR's adaptive mode for 2X, the frame index mode for more
-    AmdExtFlipMeterMode Mode() const
-    {
-        return _generatedPerFrame > 1 ? AmdExtFlipMeterMode_FrameIndex : AmdExtFlipMeterMode_Adaptive;
-    }
+    AmdExtFlipMeterMode Mode() const { return AmdExtFlipMeterMode_FrameIndex; }
 
     bool SupportsMode(AmdExtFlipMeterMode mode) const;
     bool CoversOutput() const;
