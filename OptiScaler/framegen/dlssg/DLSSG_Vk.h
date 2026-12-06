@@ -13,6 +13,12 @@
 class DLSSG_Vk : public virtual IFGFeature_Vk, public DLSSG_Common
 {
   private:
+    struct GameQueueRequest
+    {
+        uint32_t family = UINT32_MAX;
+        std::vector<VkQueue> queues;
+    };
+
     struct
     {
         PFN_vkCreateSwapchainKHR createSwapchain = nullptr;
@@ -34,8 +40,17 @@ class DLSSG_Vk : public virtual IFGFeature_Vk, public DLSSG_Common
     std::vector<std::string> _requiredFeatures12;
     std::vector<std::string> _requiredFeatures13;
     std::vector<const char*> _deviceExtensions;
+    std::vector<GameQueueRequest> _gameQueueRequests;
+    bool _graphicsQueueComputeFallback = false;
+    bool _reportedPresentQueue = false;
+    bool _reportedUnknownPresentQueue = false;
+    UINT64 _diagnosticPresentCount = 0;
+    UINT64 _diagnosticSamplePresent = 0;
+    UINT64 _diagnosticTransitionEndPresent = 0;
+    bool _liveCountFallbackPending = false;
 
     bool SetupStreamline(VkDevice device);
+    void LogDiagnosticPresentQueue(VkQueue queue);
     void ShowSurface(VkSurfaceKHR surface);
     void AddExtensions(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo);
     void EnableFeatures(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo);
@@ -52,6 +67,7 @@ class DLSSG_Vk : public virtual IFGFeature_Vk, public DLSSG_Common
 
     // IFGFeature_Vk
     void PrepareDevice(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo) override final;
+    void OnDeviceCreated(VkDevice device) override final;
 
     // Streamline's sl.reflex sets the sleep mode on it
     bool HasDriverSwapchain() const override final { return true; }
