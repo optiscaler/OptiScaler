@@ -323,6 +323,9 @@
     <ClInclude Include="menu\menu_dx_base.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="plugins\PatcherRetry.h">
+      <Filter>Plugins</Filter>
+    </ClInclude>
     <ClInclude Include="plugins\PluginApi.h">
       <Filter>Plugins</Filter>
     </ClInclude>
