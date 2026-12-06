@@ -780,6 +780,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 
     VkResult result;
     bool timelineSemaphoresEnabled = false;
+    bool antiLagFeatureEnabled = false;
     {
         VulkanDeviceFeatureState deviceFeatures(&localCreateInfo, getPhysicalDeviceFeatures2);
         VulkanDeviceFeatureState* featureState = nullptr;
@@ -791,6 +792,18 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
                                          requestedApiVersion);
 
         timelineSemaphoresEnabled = TimelineSemaphoresEnabled(&localCreateInfo);
+
+        // Checked before deviceFeatures restores the values it modified
+        for (auto* next = static_cast<const VkBaseInStructure*>(localCreateInfo.pNext); next != nullptr;
+             next = next->pNext)
+        {
+            if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD)
+            {
+                antiLagFeatureEnabled =
+                    reinterpret_cast<const VkPhysicalDeviceAntiLagFeaturesAMD*>(next)->antiLag == VK_TRUE;
+                break;
+            }
+        }
 
         result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
     }
@@ -870,7 +883,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 
     if (State::Instance().vkAntiLagSupported)
     {
-        if (result == VK_SUCCESS && o_vkGetDeviceProcAddr)
+        if (result == VK_SUCCESS && o_vkGetDeviceProcAddr && antiLagFeatureEnabled)
         {
             VulkanHooks::o_vkAntiLagUpdateAMD =
                 (PFN_vkAntiLagUpdateAMD) o_vkGetDeviceProcAddr(*pDevice, "vkAntiLagUpdateAMD");

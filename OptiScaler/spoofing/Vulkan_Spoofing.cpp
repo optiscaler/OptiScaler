@@ -586,6 +586,7 @@ struct VulkanDeviceFeatureState::Impl
     VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR fifoLatestReady {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR
     };
+    VkPhysicalDeviceAntiLagFeaturesAMD antiLag { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD };
 
     Impl(VkDeviceCreateInfo* pCreateInfo, PFN_vkGetPhysicalDeviceFeatures2 getFeatures2)
         : pCreateInfo(pCreateInfo), getFeatures2(getFeatures2)
@@ -605,7 +606,7 @@ struct VulkanDeviceFeatureState::Impl
             pCreateInfo->pNext, features2, vulkan12Features, vulkan13Features, shaderFloat16Int8, storage8Bit,
             descriptorIndexing, bufferDeviceAddress, vulkanMemoryModel, synchronization2, subgroupSizeControl,
             timelineSemaphore, descriptorBuffer, shaderFloat8, cooperativeMatrix, cooperativeMatrix2,
-            cooperativeMatrixMaintenance1, computeShaderDerivatives, integerDotProduct, fifoLatestReady);
+            cooperativeMatrixMaintenance1, computeShaderDerivatives, integerDotProduct, fifoLatestReady, antiLag);
     }
 
     bool CanUpgradeExtBufferDeviceAddress(VkPhysicalDevice physicalDevice)
@@ -921,6 +922,10 @@ struct VulkanDeviceFeatureState::Impl
             HasExtension(pCreateInfo, VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME))
             EnableFeatureStruct(pCreateInfo, getFeatures2, physicalDevice, modifiedFeatures, fifoLatestReady,
                                 &VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR::presentModeFifoLatestReady);
+
+        if (HasExtension(pCreateInfo, VK_AMD_ANTI_LAG_EXTENSION_NAME))
+            EnableFeatureStruct(pCreateInfo, getFeatures2, physicalDevice, modifiedFeatures, antiLag,
+                                &VkPhysicalDeviceAntiLagFeaturesAMD::antiLag);
     }
 
     void EnableFeatures(VkPhysicalDevice physicalDevice)
@@ -1281,7 +1286,8 @@ VkResult VulkanSpoofing::hkvkCreateDevice(VkPhysicalDevice physicalDevice, VkDev
         !addExtension(VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME))
         addExtension(VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME);
 
-    if (State::Instance().vkAntiLagSupported)
+    // Mesa 26.3 requires antiLag feature enabled, only the extension crashes without the feature enabled
+    if (State::Instance().vkAntiLagSupported && featureState != nullptr)
     {
         LOG_INFO("Adding AntiLag extension");
         addExtension(VK_AMD_ANTI_LAG_EXTENSION_NAME);
