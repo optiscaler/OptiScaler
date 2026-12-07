@@ -913,7 +913,7 @@ InputResult InputCommon::get_frame_reports(const InputContext& inputContext, IUn
 }
 
 #define UPDATE_TIMING_ENTRY(name, type)                                                                                \
-    if (frameReport.name##EndTime >= frameReport.name##StartTime)                                                      \
+    if (frameReport.name##StartTime != 0 && frameReport.name##EndTime >= frameReport.name##StartTime)                  \
     {                                                                                                                  \
         double name##Pos = (double) (frameReport.name##StartTime - start) / rangeNs;                                   \
         double name##Length = (double) (frameReport.name##EndTime - frameReport.name##StartTime) / rangeNs;            \
@@ -926,101 +926,8 @@ InputResult InputCommon::get_frame_reports(const InputContext& inputContext, IUn
 
 bool InputCommon::get_timing_data(TimingData& timingDataOut)
 {
-    InputContext tempContext {};
-
-    if (activeOutput == LowLatencyMode::Reflex)
+    auto processFrameReport = [&](const FrameReport& frameReport) -> bool
     {
-        // TODO: allocate struct and get everything from reflex
-        timingDataOut = {};
-        return false;
-    }
-
-    // auto processFrameReport = [&](const auto& frameReport) -> bool
-    //{
-    //     uint64_t start = UINT64_MAX;
-    //     uint64_t end = 0;
-
-    //    // Please don't look, just thought it would be least work
-    //    auto pTimes = (const uint64_t*) &frameReport.simStartTime;
-    //    for (auto i = 0; i < 11; i++)
-    //    {
-    //        auto& time = pTimes[i];
-    //        if (time == 0)
-    //            continue;
-
-    //        if (time < start)
-    //            start = time;
-
-    //        if (time > end)
-    //            end = time;
-    //    }
-
-    //    if (end < start)
-    //        return false;
-
-    //    double rangeNs = static_cast<double>(end - start);
-
-    //    timingData[TimingType::TimeRange] = TimingEntry { .position = 0, .length = rangeNs };
-    //    UPDATE_TIMING_ENTRY(sim, Simulation)
-    //    UPDATE_TIMING_ENTRY(renderSubmit, RenderSubmit)
-    //    UPDATE_TIMING_ENTRY(present, Present)
-    //    UPDATE_TIMING_ENTRY(driver, Driver)
-    //    UPDATE_TIMING_ENTRY(osRenderQueue, OsRenderQueue)
-    //    UPDATE_TIMING_ENTRY(gpuRender, GpuRender)
-
-    //    if (frameReport.frameID != 0)
-    //        State::Instance().reflexFrameId = frameReport.frameID;
-
-    //    return true;
-    //};
-
-    // if (_lastSleepDev && o_NvAPI_D3D_GetLatency)
-    //{
-    //     // Not calling free on this but it's static so hopefully fine
-    //     static NV_LATENCY_RESULT_PARAMS* results = new NV_LATENCY_RESULT_PARAMS();
-    //     results->version = NV_LATENCY_RESULT_PARAMS_VER;
-
-    //    if (auto result = hkNvAPI_D3D_GetLatency(_lastSleepDev, results); result != NVAPI_OK)
-    //    {
-    //        LOG_WARN("NvAPI_D3D_GetLatency failed: {}", magic_enum::enum_name(result));
-    //        return false;
-    //    }
-
-    //    // 64th element has the latest data
-    //    return processFrameReport(results->frameReport[63]);
-    //}
-
-    // if (_lastVkSleepDev && o_NvAPI_Vulkan_GetLatency)
-    //{
-    //     // Not calling free on this but it's static so hopefully fine
-    //     static NV_VULKAN_LATENCY_RESULT_PARAMS* results = new NV_VULKAN_LATENCY_RESULT_PARAMS();
-    //     results->version = NV_VULKAN_LATENCY_RESULT_PARAMS_VER;
-
-    //    if (auto result = hkNvAPI_Vulkan_GetLatency(_lastVkSleepDev, results); result != NVAPI_OK)
-    //    {
-    //        LOG_WARN("NvAPI_Vulkan_GetLatency failed: {}", magic_enum::enum_name(result));
-    //        return false;
-    //    }
-
-    //    // 64th element has the latest data
-    //    return processFrameReport(results->frameReport[63]);
-    //}
-
-    {
-        size_t maxIdx = 0;
-        uint64_t maxID = frame_reports[0].frameID;
-        for (size_t i = 1; i < FRAME_REPORTS_BUFFER_SIZE; i++)
-        {
-            if (frame_reports[i].frameID > maxID)
-            {
-                maxID = frame_reports[i].frameID;
-                maxIdx = i;
-            }
-        }
-
-        auto highestValidId = (NVAPI_BUFFER_SIZE + maxIdx) % FRAME_REPORTS_BUFFER_SIZE;
-        auto& frameReport = frame_reports[highestValidId]; // grab last one
-
         uint64_t start = UINT64_MAX;
         uint64_t end = 0;
 
@@ -1060,7 +967,76 @@ bool InputCommon::get_timing_data(TimingData& timingDataOut)
         return true;
     };
 
-    return false;
+    // The driver's own reports with the Reflex output, they have the real driver and GPU times
+    if (activeOutput == LowLatencyMode::Reflex)
+    {
+        if (auto reflex = std::dynamic_pointer_cast<Reflex>(currently_active_tech.load()))
+        {
+            NV_LATENCY_RESULT_PARAMS results {};
+            results.version = NV_LATENCY_RESULT_PARAMS_VER;
+
+            // Newest last
+            static_assert(sizeof(results.frameReport[0]) == sizeof(FrameReport));
+            if (reflex->get_latency(&results) == NVAPI_OK &&
+                processFrameReport(*(const FrameReport*) &results.frameReport[NVAPI_BUFFER_SIZE - 1]))
+            {
+                return true;
+            }
+        }
+        else if (auto reflexVk = reflex_vk_output())
+        {
+            std::array<VkLatencyTimingsFrameReportNV, NVAPI_BUFFER_SIZE> timings {};
+
+            for (auto& timing : timings)
+                timing.sType = VK_STRUCTURE_TYPE_LATENCY_TIMINGS_FRAME_REPORT_NV;
+
+            VkGetLatencyMarkerInfoNV info {};
+            info.sType = VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV;
+            info.timingCount = (uint32_t) timings.size();
+            info.pTimings = timings.data();
+
+            // Oldest first, timingCount is set to the number written
+            if (reflexVk->get_latency(&info) == VK_SUCCESS && info.timingCount > 0)
+            {
+                const auto& in = timings[std::min<uint32_t>(info.timingCount, (uint32_t) timings.size()) - 1];
+
+                FrameReport report {};
+                report.frameID = in.presentID;
+                report.inputSampleTime = in.inputSampleTimeUs;
+                report.simStartTime = in.simStartTimeUs;
+                report.simEndTime = in.simEndTimeUs;
+                report.renderSubmitStartTime = in.renderSubmitStartTimeUs;
+                report.renderSubmitEndTime = in.renderSubmitEndTimeUs;
+                report.presentStartTime = in.presentStartTimeUs;
+                report.presentEndTime = in.presentEndTimeUs;
+                report.driverStartTime = in.driverStartTimeUs;
+                report.driverEndTime = in.driverEndTimeUs;
+                report.osRenderQueueStartTime = in.osRenderQueueStartTimeUs;
+                report.osRenderQueueEndTime = in.osRenderQueueEndTimeUs;
+                report.gpuRenderStartTime = in.gpuRenderStartTimeUs;
+                report.gpuRenderEndTime = in.gpuRenderEndTimeUs;
+
+                if (processFrameReport(report))
+                    return true;
+            }
+        }
+
+        // Without the driver's reports OptiScaler's own ones below
+    }
+
+    size_t maxIdx = 0;
+    uint64_t maxID = frame_reports[0].frameID;
+    for (size_t i = 1; i < FRAME_REPORTS_BUFFER_SIZE; i++)
+    {
+        if (frame_reports[i].frameID > maxID)
+        {
+            maxID = frame_reports[i].frameID;
+            maxIdx = i;
+        }
+    }
+
+    auto highestValidId = (NVAPI_BUFFER_SIZE + maxIdx) % FRAME_REPORTS_BUFFER_SIZE;
+    return processFrameReport(frame_reports[highestValidId]); // grab last one
 }
 
 // As DLSSG: async present markers on the game's queue around the game's present, with the frame multiplier for
