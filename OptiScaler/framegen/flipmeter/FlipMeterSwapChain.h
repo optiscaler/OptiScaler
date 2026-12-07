@@ -16,6 +16,8 @@
 #include <mutex>
 #include <thread>
 
+class OwnedMutex;
+
 // Swapchain proxy that shows generated frames, paced by AMD's driver flip metering where it can.
 //
 // The game renders to buffers owned by the proxy and frame generation writes to buffers of the proxy. A game present
@@ -133,6 +135,10 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     // The presenter's real presents go through the overlay, it must be idle or stopped before its render targets go
     void FlushPresenter();
     void StopPresenter();
+
+    // The next game present shows its frame on the game's thread, unless that thread holds fgMutex or the presenter
+    // isn't idle. Only that one, the presenter takes the frames after it.
+    void PresentNextInline(OwnedMutex* fgMutex);
 
     // IUnknown
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override;
@@ -421,6 +427,8 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     UINT _setBusy[MaxSets] {};       // Queued frames per set
     UINT64 _setReleased[MaxSets] {}; // _presenterCopies fence value the presenter's copies of a set are done at
     bool _stopPresenter = false;
+    bool _presentingInline = false;           // The game's thread presents the queued frame, the presenter leaves it
+    OwnedMutex* _inlineFgMutex = nullptr;     // Set for PresentNextInline
     std::atomic<bool> _inRealPresent = false; // The presenter is in a real Present, which can wait for the game
     bool _sentMessageLogged = false;
     std::atomic<HRESULT> _lastResult = S_OK;

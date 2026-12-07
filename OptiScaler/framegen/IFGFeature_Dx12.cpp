@@ -724,6 +724,7 @@ bool IFGFeature_Dx12::CreateSwapchain(IDXGIFactory* factory, ID3D12CommandQueue*
 
             *swapChain = State::Instance().currentFGSwapchain;
             (*swapChain)->AddRef();
+            SwapchainReused();
 
             return true;
         }
@@ -761,6 +762,7 @@ bool IFGFeature_Dx12::CreateSwapchain1(IDXGIFactory* factory, ID3D12CommandQueue
 
             *swapChain = (IDXGISwapChain1*) State::Instance().currentFGSwapchain;
             (*swapChain)->AddRef();
+            SwapchainReused();
 
             return true;
         }

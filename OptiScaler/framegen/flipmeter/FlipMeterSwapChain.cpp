@@ -3,6 +3,7 @@
 #include "ConstantRatePlan.h"
 
 #include <Util.h>
+#include <OwnedMutex.h>
 #include <low_latency/input/input_common.h>
 #include <hooks/Amdxc64_Hooks.h>
 #include <misc/IdentifyGpu.h>
@@ -769,10 +770,38 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
     frame.readyValue = readyValue;
     frame.queuedQpc = QpcNow();
 
+    bool presentInline;
+
     {
         std::scoped_lock lock(_presenterMutex);
+
+        // Only a plain frame, the paced ones would hold the game. Its real present can take the FG mutex.
+        presentInline = _inlineFgMutex != nullptr && frame.generated == 0 && !frame.metered && !frame.cpuPaced &&
+                        !_inlineFgMutex->isLockedByThisThread() && _queued.empty() && !_stopPresenter;
+
+        if (_inlineFgMutex != nullptr && !presentInline)
+            LOG_INFO("Not presenting inline, the presenter takes it");
+
+        _inlineFgMutex = nullptr;
+        _presentingInline = presentInline;
         _queued.push_back(frame);
         _setBusy[_set]++;
+    }
+
+    // Queued like the others, PresentQueued reads the queue
+    if (presentInline)
+    {
+        _lastResult = PresentQueued(frame);
+
+        {
+            std::scoped_lock lock(_presenterMutex);
+            _queued.pop_front();
+            _setBusy[frame.set]--;
+            _setReleased[frame.set] = _presenterCopies.value;
+            _presentingInline = false;
+        }
+
+        LOG_INFO("Presented inline: {:X}", (UINT) _lastResult.load());
     }
 
     _presenterCv.notify_all();
@@ -808,7 +837,7 @@ void FlipMeterSwapChain::PresenterLoop()
 
         {
             std::unique_lock lock(_presenterMutex);
-            _presenterCv.wait(lock, [this] { return _stopPresenter || !_queued.empty(); });
+            _presenterCv.wait(lock, [this] { return _stopPresenter || (!_queued.empty() && !_presentingInline); });
 
             if (_stopPresenter)
                 return;
@@ -1496,6 +1525,12 @@ void FlipMeterSwapChain::WaitForSet(UINT set)
         _queue->Wait(_presenterCopies.fence, _setReleased[set]);
 }
 
+void FlipMeterSwapChain::PresentNextInline(OwnedMutex* fgMutex)
+{
+    std::scoped_lock lock(_presenterMutex);
+    _inlineFgMutex = fgMutex;
+}
+
 void FlipMeterSwapChain::FlushPresenter()
 {
     std::unique_lock lock(_presenterMutex);
@@ -1522,7 +1557,10 @@ void FlipMeterSwapChain::StopPresenter()
     if (_presenter.joinable())
         _presenter.join();
 
-    std::scoped_lock lock(_presenterMutex);
+    // The game's thread can be presenting a frame inline, it uses what the caller frees next
+    std::unique_lock lock(_presenterMutex);
+    _presenterCv.wait(lock, [this] { return !_presentingInline; });
+    _inlineFgMutex = nullptr;
     _queued.clear();
     for (auto& busy : _setBusy)
         busy = 0;

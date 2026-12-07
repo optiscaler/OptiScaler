@@ -133,6 +133,8 @@ class IFGFeature_Dx12 : public virtual IFGFeature
 
     // Streamline frees its swapchain on the last Release, the others free it with their swapchain context
     virtual bool SwapchainFreedOnLastRelease() { return false; }
+    // The game got the preserved FG swapchain back from a swapchain creation
+    virtual void SwapchainReused() {}
 
     // Our last reference to the FG swapchain is gone
     void ForgetSwapchain(IUnknown* swapchain)

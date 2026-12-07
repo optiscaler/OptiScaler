@@ -305,6 +305,17 @@ void FlipMeterFG_Dx12::StopPresenter()
         _proxy->StopPresenter();
 }
 
+// Overlays that hook Present (REFramework) rebuild their renderer in the first Present after the game's swapchain
+// creation and expect it on the game's thread, next to their game side frame
+void FlipMeterFG_Dx12::SwapchainReused()
+{
+    if (_proxy == nullptr)
+        return;
+
+    LOG_DEBUG("Next present inline");
+    _proxy->PresentNextInline(&Mutex);
+}
+
 bool FlipMeterFG_Dx12::Shutdown()
 {
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
