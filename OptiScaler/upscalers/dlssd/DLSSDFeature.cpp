@@ -58,6 +58,9 @@ void DLSSDFeature::ProcessInitParams(NVSDK_NGX_Parameter* InParameters)
                        NVSDK_NGX_Parameter_Tex2DAllocCallback, NVSDK_NGX_Parameter_ResourceReleaseCallback })
         InParameters->Set(name, (void*) nullptr);
 
+    // Otherwise NGX keeps the memory of released features, it piles up with every recreation (preset apply)
+    InParameters->Set(NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
+
     // Resolution -----------------------------
     if (Config::Instance()->OutputScalingEnabled.value_or_default() && (LowResMV() || RenderWidth() == DisplayWidth()))
     {
