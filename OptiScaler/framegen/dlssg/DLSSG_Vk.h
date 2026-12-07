@@ -40,6 +40,16 @@ class DLSSG_Vk : public virtual IFGFeature_Vk, public DLSSG_Common
     void AddExtensions(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo);
     void EnableFeatures(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo);
 
+    // The menu changes the count without an FG restart, one that Streamline refuses gets one restart and is
+    // dropped when that doesn't help either
+    enum class CountRestart
+    {
+        None,
+        Requested,
+        Done
+    };
+    CountRestart _countRestart = CountRestart::None;
+
     bool Dispatch();
     bool TagResources(int fIndex);
 

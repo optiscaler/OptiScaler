@@ -419,6 +419,9 @@ void DLSSG_Vk::EvaluateState(FG_Constants& fgConstants)
     {
         state.fgChanged = false;
         UpdateTarget();
+
+        if (_countRestart == CountRestart::Requested)
+            _countRestart = CountRestart::Done;
     }
 
     state.scChanged = false;
@@ -458,7 +461,30 @@ bool DLSSG_Vk::Dispatch()
         return false;
     }
 
-    SetOptions(false);
+    // Refused options leave the previous ones in place, the frame still goes out with the count it had
+    const int appliedCount = _framesToInterpolate;
+    const bool countChange = appliedCount > 0 && TargetCount() != appliedCount;
+
+    if (SetOptions(false))
+    {
+        _countRestart = CountRestart::None;
+    }
+    else if (countChange && _countRestart == CountRestart::None)
+    {
+        LOG_WARN("Interpolation count {} refused, restarting FG", TargetCount());
+        _countRestart = CountRestart::Requested;
+        State::Instance().fgChanged = true;
+    }
+    else if (countChange && _countRestart == CountRestart::Done)
+    {
+        LOG_WARN("Interpolation count {} refused after a restart, back to {}", TargetCount(), appliedCount);
+
+        // Following the game, the game's count is used instead
+        if (!Config::Instance()->FGFollowsGame())
+            Config::Instance()->FGDLSSGInterpolationCount = appliedCount;
+
+        _countRestart = CountRestart::None;
+    }
 
     if (!SetConstants(fIndex, (uint32_t) willDispatchFrame, velocity->width, velocity->height))
         return false;

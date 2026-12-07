@@ -5390,7 +5390,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 // Replaces the Active checkbox + MFG combo of FG outputs with a single slider
 // maxInterpolationCount of 0 means the output doesn't generate frames, "On" is shown instead of "2X"
 void MenuCommon::RenderFGModeSlider(RenderMenuContext& ctx, const char* label, int maxInterpolationCount,
-                                    CustomOptional<int>* countConfig, const char* tooltip)
+                                    CustomOptional<int>* countConfig, const char* tooltip, bool liveCountChange)
 {
     auto& state = ctx.state;
     auto config = ctx.config;
@@ -5462,7 +5462,8 @@ void MenuCommon::RenderFGModeSlider(RenderMenuContext& ctx, const char* label, i
 
         LOG_DEBUG("FG mode set to: {}", modeName(mode));
 
-        if (config->IsFGEnabled())
+        // Between two counts the output can take the new one without a restart
+        if (config->IsFGEnabled() && !(liveCountChange && current > 0 && mode > 0))
             state.fgChanged = true;
     }
 
@@ -6012,8 +6013,13 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             }
         }
 
+        // Restarting Vulkan FG for a count change could leave custom providers (XeFG) without frame generation
+        const bool liveCountChange = state.api == API::Vulkan && state.activeFgNvngx == FGNvngxReplacement::Custom &&
+                                     dlssg->IsActive() && !dlssg->IsPaused() &&
+                                     !config->FGDLSSGForceDMFG.value_or_default();
+
         RenderFGModeSlider(ctx, "Frame Gen##dlssg", dlssg->GetMaxInterpolationCount(),
-                           &config->FGDLSSGInterpolationCount);
+                           &config->FGDLSSGInterpolationCount, nullptr, liveCountChange);
 
         if (dlssg->GetMaxInterpolationCount() > 1)
         {
