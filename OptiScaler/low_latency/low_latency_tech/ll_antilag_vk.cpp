@@ -1,6 +1,8 @@
 #include "pch.h"
 #include "ll_antilag_vk.h"
 #include <hooks/Vulkan_Hooks.h>
+#include <State.h>
+#include <framegen/IFGFeature.h>
 
 // fakenvapi starts it without a device, its markers bring one
 bool AntiLagVk::init(IUnknown* pDevice)
@@ -23,7 +25,12 @@ void AntiLagVk::update(VkAntiLagStageAMD stage, std::optional<uint64_t> frame_id
 
     VkAntiLagDataAMD antiLagData = {};
     antiLagData.sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD;
-    antiLagData.mode = is_enabled() ? VK_ANTI_LAG_MODE_ON_AMD : VK_ANTI_LAG_MODE_OFF_AMD;
+
+    // AntiLag Vulkan doesn't support FG. It's disabled while frames are generated.
+    auto& state = State::Instance();
+    auto fg = state.CurrentFG();
+    const bool generatingFrames = state.DlssgDetectedInterpolationCount() > 0 || (fg != nullptr && fg->IsGenerating());
+    antiLagData.mode = is_enabled() && !generatingFrames ? VK_ANTI_LAG_MODE_ON_AMD : VK_ANTI_LAG_MODE_OFF_AMD;
     antiLagData.maxFPS = max_fps;
 
     // Without a frame id it's only the delay, as AntiLag 2's update
