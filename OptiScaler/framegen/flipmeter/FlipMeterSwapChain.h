@@ -130,6 +130,10 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     // Leaves the reference of the real swapchain to whoever destroys it.
     void Shutdown();
 
+    // The presenter's real presents go through the overlay, it must be idle or stopped before its render targets go
+    void FlushPresenter();
+    void StopPresenter();
+
     // IUnknown
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override;
     ULONG STDMETHODCALLTYPE AddRef() override;
@@ -269,8 +273,6 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     INT64 DoneTime(UINT64 value) const;
     // Waits for the presenter to be done with a set and makes the game's queue wait for its copies of it
     void WaitForSet(UINT set);
-    void FlushPresenter();
-    void StopPresenter();
 
     // Thread that notes when the GPU is done with the copy of a group's first frame
     void StamperLoop();

@@ -1440,6 +1440,11 @@ HRESULT FGHooks::hkResizeBuffers1(IDXGISwapChain3* This, UINT BufferCount, UINT 
 
     State::Instance().SCLastFlags = SwapChainFlags;
 
+    // Flip Meter's presenter can be in the overlay's render of a real present. Not under the FG mutex, the game
+    // thread is in here so nothing gets queued meanwhile.
+    if (auto flipMeter = dynamic_cast<FlipMeterFG_Dx12*>(fgDx12); flipMeter != nullptr)
+        flipMeter->FlushPresenter();
+
     ResizeScope lg(fgDx12, 6678);
 
     if (fg != nullptr && fg->IsActive())
@@ -1967,6 +1972,14 @@ ULONG FGHooks::hkFGRelease(IUnknown* This)
 void FGHooks::ReleaseFGSwapchain(IUnknown* swapchain, FGSwapchainRelease mode)
 {
     LOG_DEBUG("Mode: {}", (int) mode);
+
+    // Flip Meter's presenter would keep submitting copies and presents after the GPU wait. Only when its
+    // ReleaseSwapchain below takes the proxy down too, a stopped presenter with a live proxy blocks the game.
+    if (auto flipMeter = dynamic_cast<FlipMeterFG_Dx12*>(State::Instance().currentFG);
+        flipMeter != nullptr && _hwnd != NULL && flipMeter->Hwnd() == _hwnd)
+    {
+        flipMeter->StopPresenter();
+    }
 
     if (currentCommandQueue != nullptr && resizeFence != nullptr && resizeFenceEvent != nullptr)
     {

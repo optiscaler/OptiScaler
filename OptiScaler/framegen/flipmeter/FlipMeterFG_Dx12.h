@@ -101,6 +101,9 @@ class FlipMeterFG_Dx12 : public virtual IFGFeature_Dx12
     void DestroyFGContext() override final;
     bool Shutdown() override final;
 
+    void FlushPresenter();
+    void StopPresenter();
+
     void EvaluateState(ID3D12Device* device, FG_Constants& fgConstants) override final;
 
     bool Present() override final;

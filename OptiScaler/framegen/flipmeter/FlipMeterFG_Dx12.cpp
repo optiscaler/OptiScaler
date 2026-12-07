@@ -197,6 +197,9 @@ bool FlipMeterFG_Dx12::ReleaseSwapchain(HWND hwnd)
 
     LOG_DEBUG("");
 
+    // Before the overlay cleanup, the presenter can be in the overlay's render of a real present
+    StopPresenter();
+
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
 
     DestroyFGContext();
@@ -288,6 +291,18 @@ void FlipMeterFG_Dx12::DestroyFGContext()
     Deactivate();
     ReleaseFeature();
     ReleaseObjects();
+}
+
+void FlipMeterFG_Dx12::FlushPresenter()
+{
+    if (_proxy != nullptr)
+        _proxy->FlushPresenter();
+}
+
+void FlipMeterFG_Dx12::StopPresenter()
+{
+    if (_proxy != nullptr)
+        _proxy->StopPresenter();
 }
 
 bool FlipMeterFG_Dx12::Shutdown()
