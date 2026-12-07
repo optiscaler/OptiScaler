@@ -262,15 +262,16 @@ static void RegisterLoadedAsi(const std::filesystem::path& path)
 {
     std::string name = wstring_to_string(path.filename().wstring()); // .string() can crash
     std::string version = Util::GetFileVersionString(path.wstring());
+    std::string folder = wstring_to_string(path.parent_path().filename().wstring());
     auto& state = State::Instance();
     std::lock_guard<std::mutex> lock(state.loadedAsiPluginsMutex);
     // Late-load entries can be handled more than once
     for (const auto& plugin : state.loadedAsiPlugins)
     {
-        if (plugin.name == name)
+        if (plugin.name == name && plugin.folder == folder)
             return;
     }
-    state.loadedAsiPlugins.push_back({ name, version });
+    state.loadedAsiPlugins.push_back({ name, version, folder });
 }
 
 void LoadAsiPlugins()
@@ -280,12 +281,19 @@ void LoadAsiPlugins()
 
     LOG_DEBUG(L"Checking {} for *.asi", folderPath);
 
-    if (!std::filesystem::exists(pluginPath))
+    std::error_code ec;
+    if (!std::filesystem::exists(pluginPath, ec) || !std::filesystem::is_directory(pluginPath, ec))
         return;
 
-    for (const auto& entry : std::filesystem::directory_iterator(folderPath))
+    std::filesystem::recursive_directory_iterator it(
+        pluginPath, std::filesystem::directory_options::skip_permission_denied, ec);
+    const std::filesystem::recursive_directory_iterator end;
+
+    for (; !ec && it != end; it.increment(ec))
     {
-        if (!entry.is_regular_file())
+        const auto& entry = *it;
+        std::error_code entryEc;
+        if (!entry.is_regular_file(entryEc) || entryEc)
             continue;
 
         std::wstring ext = entry.path().extension().wstring();
