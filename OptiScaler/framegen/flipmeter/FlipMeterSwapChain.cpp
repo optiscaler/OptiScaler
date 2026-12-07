@@ -671,6 +671,9 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
                                             : _real1->Present1(syncInterval, flags, presentParameters);
     }
 
+    // Before anything of this present changes, the game's thread doesn't always wait for the presenter
+    HandleSentMessages();
+
     const auto now = QpcNow();
 
     if (_lastGamePresentQpc != 0)
@@ -1064,9 +1067,9 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
             info.flags = (grouped ? groupRestart : frame.discontinuity) ? AmdExtFlipMeterPresent_Discontinuity : 0;
 
             UINT32 status = AmdExtFlipMeterStatus_NotAvailable;
-            _realPresentQpc = QpcNow();
+            _inRealPresent = true;
             const auto meterResult = _flipMeter->Present(target.Get(), &info, &status);
-            _realPresentQpc = 0;
+            _inRealPresent = false;
 
             // Every flip reports one, a changed status is enough for the log
             const bool resultChanged = _presentResult.exchange(meterResult) != meterResult;
@@ -1087,9 +1090,9 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
         if (frame.generated > 0)
             InputCommon::fg_frame_type(isGenerated);
 
-        _realPresentQpc = QpcNow();
+        _inRealPresent = true;
         result = _real->Present(frame.syncInterval, frame.flags);
-        _realPresentQpc = 0;
+        _inRealPresent = false;
 
         // Where the driver put the group's frames: the frame statistics are of a present one or two back, its count
         // is what GetLastPresentCount gave after it. Groups the presenter times itself aren't the driver's.
@@ -1450,19 +1453,21 @@ UINT FlipMeterSwapChain::CurrentSet()
     return _set;
 }
 
-// The presenter's real Present can send a message to a window of the thread waiting for the presenter and wait for
-// it. Only handled once that Present is stuck: the window procedure runs in the middle of the waiting thread's frame.
+// The presenter's real Present can send a message to a window of the game's thread and wait for it, the game's thread
+// can be waiting for the presenter or blocked elsewhere by the time the Present is stuck. Only while the presenter is
+// in a real Present: the window procedure runs within the game's present.
 void FlipMeterSwapChain::HandleSentMessages()
 {
-    const INT64 presentStart = _realPresentQpc;
-
-    if (presentStart == 0 || QpcNow() - presentStart < _qpcFrequency / 10 ||
-        (HIWORD(GetQueueStatus(QS_SENDMESSAGE)) & QS_SENDMESSAGE) == 0)
-    {
+    if (!_inRealPresent || (HIWORD(GetQueueStatus(QS_SENDMESSAGE)) & QS_SENDMESSAGE) == 0)
         return;
-    }
 
-    LOG_INFO("The presenter's real Present waits for a message sent to this thread, handling it");
+    // Once at info level, it tells whether a real Present waited for one
+    if (!_sentMessageLogged)
+        LOG_INFO("Handling a message sent to this thread while the presenter is in a real Present");
+    else
+        LOG_DEBUG("Handling a message sent to this thread while the presenter is in a real Present");
+
+    _sentMessageLogged = true;
 
     MSG msg;
     PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);

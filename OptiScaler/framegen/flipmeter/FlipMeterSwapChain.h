@@ -273,7 +273,7 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     INT64 DoneTime(UINT64 value) const;
     // Waits for the presenter to be done with a set and makes the game's queue wait for its copies of it
     void WaitForSet(UINT set);
-    // Waits on _presenterCv for done, handling the messages a stuck real Present waits for
+    // Waits on _presenterCv for done, handling the messages the presenter's real Present can wait for
     template <typename Predicate> void WaitForPresenter(std::unique_lock<std::mutex>& lock, Predicate done);
     void HandleSentMessages();
 
@@ -421,7 +421,8 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     UINT _setBusy[MaxSets] {};       // Queued frames per set
     UINT64 _setReleased[MaxSets] {}; // _presenterCopies fence value the presenter's copies of a set are done at
     bool _stopPresenter = false;
-    std::atomic<INT64> _realPresentQpc = 0; // When the presenter's real Present started, 0 outside of it
+    std::atomic<bool> _inRealPresent = false; // The presenter is in a real Present, which can wait for the game
+    bool _sentMessageLogged = false;
     std::atomic<HRESULT> _lastResult = S_OK;
     HANDLE _timer = nullptr;      // High resolution, for the presenter's waits
     HANDLE _gameTimer = nullptr;  // The same for the game thread's
