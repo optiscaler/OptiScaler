@@ -1255,6 +1255,8 @@ class NVNGXProxy
 
     static PFN_VULKAN_Init VULKAN_Init() { return _module.VULKAN_Init; }
 
+    static PFN_VULKAN_RequiredExtensions VULKAN_RequiredExtensions() { return _module.VULKAN_RequiredExtensions; }
+
     static PFN_VULKAN_GetFeatureDeviceExtensionRequirements VULKAN_GetFeatureDeviceExtensionRequirements()
     {
         return _module.VULKAN_GetFeatureDeviceExtensionRequirements;

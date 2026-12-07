@@ -405,6 +405,52 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetParameters(NVSDK_NGX_Paramete
     return NVSDK_NGX_Result_Success;
 }
 
+// Deprecated, but games that load _nvngx.dll themselves look for it among the Vulkan entry points
+NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_RequiredExtensions(unsigned int* OutInstanceExtCount,
+                                                                   const char*** OutInstanceExts,
+                                                                   unsigned int* OutDeviceExtCount,
+                                                                   const char*** OutDeviceExts)
+{
+    if (NVNGXProxy::NVNGXModule() != nullptr && NVNGXProxy::VULKAN_RequiredExtensions() != nullptr)
+    {
+        LOG_INFO("returning original needed extensions");
+        return NVNGXProxy::VULKAN_RequiredExtensions()(OutInstanceExtCount, OutInstanceExts, OutDeviceExtCount,
+                                                       OutDeviceExts);
+    }
+
+    // The same as GetFeatureInstanceExtensionRequirements and GetFeatureDeviceExtensionRequirements for DLSS
+    static const char* instanceExtensions[] = {
+        VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME,
+    };
+
+    static const char* deviceExtensions[] = {
+        VK_NVX_BINARY_IMPORT_EXTENSION_NAME,
+        VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME,
+        VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
+    };
+
+    const bool spoof = Config::Instance()->VulkanExtensionSpoofing.value_or_default();
+
+    if (OutInstanceExtCount != nullptr)
+        *OutInstanceExtCount = spoof ? static_cast<unsigned int>(std::size(instanceExtensions)) : 0;
+
+    if (OutInstanceExts != nullptr)
+        *OutInstanceExts = spoof ? instanceExtensions : nullptr;
+
+    if (OutDeviceExtCount != nullptr)
+        *OutDeviceExtCount = spoof ? static_cast<unsigned int>(std::size(deviceExtensions)) : 0;
+
+    if (OutDeviceExts != nullptr)
+        *OutDeviceExts = spoof ? deviceExtensions : nullptr;
+
+    LOG_INFO("returning {} instance and {} device extensions", spoof ? std::size(instanceExtensions) : 0,
+             spoof ? std::size(deviceExtensions) : 0);
+
+    return NVSDK_NGX_Result_Success;
+}
+
 NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(
     const NVSDK_NGX_FeatureDiscoveryInfo* FeatureDiscoveryInfo, uint32_t* OutExtensionCount,
     VkExtensionProperties** OutExtensionProperties)
