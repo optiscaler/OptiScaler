@@ -1487,6 +1487,9 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
     if (quirks & GameQuirk::PadToMaxUpscaleSize)
         stringQuirks.push_back("Keep DLSS/XeSS at the max FFX upscale size");
 
+    if (quirks & GameQuirk::SkipPresentWorkOnRemovedDevice)
+        stringQuirks.push_back("Skip OptiScaler present work when the D3D12 device is removed");
+
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
         spdlog::info("Quirk: {}", stringQuirk);
