@@ -1064,7 +1064,9 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
             info.flags = (grouped ? groupRestart : frame.discontinuity) ? AmdExtFlipMeterPresent_Discontinuity : 0;
 
             UINT32 status = AmdExtFlipMeterStatus_NotAvailable;
+            _realPresentQpc = QpcNow();
             const auto meterResult = _flipMeter->Present(target.Get(), &info, &status);
+            _realPresentQpc = 0;
 
             // Every flip reports one, a changed status is enough for the log
             const bool resultChanged = _presentResult.exchange(meterResult) != meterResult;
@@ -1085,7 +1087,9 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
         if (frame.generated > 0)
             InputCommon::fg_frame_type(isGenerated);
 
+        _realPresentQpc = QpcNow();
         result = _real->Present(frame.syncInterval, frame.flags);
+        _realPresentQpc = 0;
 
         // Where the driver put the group's frames: the frame statistics are of a present one or two back, its count
         // is what GetLastPresentCount gave after it. Groups the presenter times itself aren't the driver's.
@@ -1446,23 +1450,28 @@ UINT FlipMeterSwapChain::CurrentSet()
     return _set;
 }
 
-// The presenter's real Present can send a message to a window of the thread waiting for it and wait for that, which
-// only returns once the waiting thread handles it
-static void HandleSentMessages()
+// The presenter's real Present can send a message to a window of the thread waiting for the presenter and wait for
+// it. Only handled once that Present is stuck: the window procedure runs in the middle of the waiting thread's frame.
+void FlipMeterSwapChain::HandleSentMessages()
 {
-    if ((HIWORD(GetQueueStatus(QS_SENDMESSAGE)) & QS_SENDMESSAGE) == 0)
-        return;
+    const INT64 presentStart = _realPresentQpc;
 
-    LOG_INFO("Handling a message sent to this thread while waiting for the presenter");
+    if (presentStart == 0 || QpcNow() - presentStart < _qpcFrequency / 10 ||
+        (HIWORD(GetQueueStatus(QS_SENDMESSAGE)) & QS_SENDMESSAGE) == 0)
+    {
+        return;
+    }
+
+    LOG_INFO("The presenter's real Present waits for a message sent to this thread, handling it");
 
     MSG msg;
     PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
 }
 
 template <typename Predicate>
-static void WaitHandlingMessages(std::condition_variable& cv, std::unique_lock<std::mutex>& lock, Predicate done)
+void FlipMeterSwapChain::WaitForPresenter(std::unique_lock<std::mutex>& lock, Predicate done)
 {
-    while (!cv.wait_for(lock, std::chrono::milliseconds(1), done))
+    while (!_presenterCv.wait_for(lock, std::chrono::milliseconds(1), done))
     {
         lock.unlock();
         HandleSentMessages();
@@ -1473,7 +1482,9 @@ static void WaitHandlingMessages(std::condition_variable& cv, std::unique_lock<s
 void FlipMeterSwapChain::WaitForSet(UINT set)
 {
     std::unique_lock lock(_presenterMutex);
-    WaitHandlingMessages(_presenterCv, lock, [&] { return _setBusy[set] == 0; });
+
+    // A stopped presenter doesn't free sets anymore
+    WaitForPresenter(lock, [&] { return _setBusy[set] == 0 || _stopPresenter; });
 
     // The presenter's copies run on its own queue
     if (_setReleased[set] != 0)
@@ -1483,7 +1494,7 @@ void FlipMeterSwapChain::WaitForSet(UINT set)
 void FlipMeterSwapChain::FlushPresenter()
 {
     std::unique_lock lock(_presenterMutex);
-    WaitHandlingMessages(_presenterCv, lock, [this] { return _queued.empty() || !_presenter.joinable(); });
+    WaitForPresenter(lock, [this] { return _queued.empty() || !_presenter.joinable() || _stopPresenter; });
 }
 
 // What's still queued doesn't get shown
@@ -1499,11 +1510,12 @@ void FlipMeterSwapChain::StopPresenter()
 
     _presenterCv.notify_all();
 
-    HANDLE presenter = _presenter.native_handle();
-    while (MsgWaitForMultipleObjects(1, &presenter, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1)
+    // A window procedure run from here can stop and join it too
+    while (_presenter.joinable() && WaitForSingleObject(_presenter.native_handle(), 1) == WAIT_TIMEOUT)
         HandleSentMessages();
 
-    _presenter.join();
+    if (_presenter.joinable())
+        _presenter.join();
 
     std::scoped_lock lock(_presenterMutex);
     _queued.clear();
