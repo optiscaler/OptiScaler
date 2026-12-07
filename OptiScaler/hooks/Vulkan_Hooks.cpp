@@ -1022,6 +1022,9 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
             fg->Present();
     }
 
+    // The FG output's present with the FPS limiter's sleep, a wait Dynamic MFG reads like the DXGI one's
+    const double presentStart = Util::MillisecondsNow();
+
     // original call
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     VkResult result;
@@ -1043,6 +1046,9 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     // The limit counts presented frames, the FG output presents its generated frames from the game's present
     if (!State::Instance().reflexLimitsFps && !InputCommon::can_limit_fps())
         FrameLimit::sleep(fgPresent && fg->IsActive() && !fg->IsPaused());
+
+    if (fgPresent)
+        State::Instance().lastFGPresentMs = Util::MillisecondsNow() - presentStart;
 
     // A changed present mode override needs a new swapchain. Out of date from acquire crashes Enshrouded,
     // suboptimal after the present doesn't
