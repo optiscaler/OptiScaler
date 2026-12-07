@@ -6014,9 +6014,9 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         }
 
         // Restarting Vulkan FG for a count change could leave custom providers (XeFG) without frame generation
-        const bool liveCountChange = state.api == API::Vulkan && state.activeFgNvngx == FGNvngxReplacement::Custom &&
-                                     dlssg->IsActive() && !dlssg->IsPaused() &&
-                                     !config->FGDLSSGForceDMFG.value_or_default();
+        const bool liveCountChange = state.currentVkFG != nullptr && dlssg == state.currentVkFG &&
+                                     state.activeFgNvngx == FGNvngxReplacement::Custom && dlssg->IsActive() &&
+                                     !dlssg->IsPaused() && !config->FGDLSSGForceDMFG.value_or_default();
 
         RenderFGModeSlider(ctx, "Frame Gen##dlssg", dlssg->GetMaxInterpolationCount(),
                            &config->FGDLSSGInterpolationCount, nullptr, liveCountChange);
