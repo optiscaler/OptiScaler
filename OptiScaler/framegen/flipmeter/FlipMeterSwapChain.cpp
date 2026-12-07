@@ -1446,10 +1446,34 @@ UINT FlipMeterSwapChain::CurrentSet()
     return _set;
 }
 
+// The presenter's real Present can send a message to a window of the thread waiting for it and wait for that, which
+// only returns once the waiting thread handles it
+static void HandleSentMessages()
+{
+    if ((HIWORD(GetQueueStatus(QS_SENDMESSAGE)) & QS_SENDMESSAGE) == 0)
+        return;
+
+    LOG_INFO("Handling a message sent to this thread while waiting for the presenter");
+
+    MSG msg;
+    PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+}
+
+template <typename Predicate>
+static void WaitHandlingMessages(std::condition_variable& cv, std::unique_lock<std::mutex>& lock, Predicate done)
+{
+    while (!cv.wait_for(lock, std::chrono::milliseconds(1), done))
+    {
+        lock.unlock();
+        HandleSentMessages();
+        lock.lock();
+    }
+}
+
 void FlipMeterSwapChain::WaitForSet(UINT set)
 {
     std::unique_lock lock(_presenterMutex);
-    _presenterCv.wait(lock, [&] { return _setBusy[set] == 0; });
+    WaitHandlingMessages(_presenterCv, lock, [&] { return _setBusy[set] == 0; });
 
     // The presenter's copies run on its own queue
     if (_setReleased[set] != 0)
@@ -1459,7 +1483,7 @@ void FlipMeterSwapChain::WaitForSet(UINT set)
 void FlipMeterSwapChain::FlushPresenter()
 {
     std::unique_lock lock(_presenterMutex);
-    _presenterCv.wait(lock, [this] { return _queued.empty() || !_presenter.joinable(); });
+    WaitHandlingMessages(_presenterCv, lock, [this] { return _queued.empty() || !_presenter.joinable(); });
 }
 
 // What's still queued doesn't get shown
@@ -1474,6 +1498,11 @@ void FlipMeterSwapChain::StopPresenter()
     }
 
     _presenterCv.notify_all();
+
+    HANDLE presenter = _presenter.native_handle();
+    while (MsgWaitForMultipleObjects(1, &presenter, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1)
+        HandleSentMessages();
+
     _presenter.join();
 
     std::scoped_lock lock(_presenterMutex);
