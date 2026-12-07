@@ -1791,6 +1791,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             return true;
         }
 
+        // Our hooks would point into unloaded code if a loader frees us (Diablo IV's diablo_iv_loader does)
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR) hModule,
+                           &pinned);
+
 #ifdef _DEBUG // VER_PRE_RELEASE
         // Enable file logging for pre builds
         Config::Instance()->LogToFile.set_volatile_value(true);
