@@ -3,6 +3,7 @@
 #include "proxies/Dxgi_Proxy.h"
 #include <misc/IdentifyGpu.h>
 #include <NvApiDriverSettings.h>
+#include <low_latency/low_latency_tech/ll_latencyflex2.h>
 
 using Microsoft::WRL::ComPtr;
 
@@ -570,6 +571,9 @@ NvAPI_Status __cdecl NvAPI_D3D12_BuildRaytracingAccelerationStructureEx(
 NvAPI_Status __cdecl NvAPI_D3D12_NotifyOutOfBandCommandQueue(ID3D12CommandQueue* pCommandQueue,
                                                              NV_OUT_OF_BAND_CQ_TYPE cqType)
 {
+    if (cqType == OUT_OF_BAND_RENDER || cqType == OUT_OF_BAND_PRESENT)
+        LatencyFlex2::notify_out_of_band(pCommandQueue);
+
     return OK();
 }
 

@@ -7225,6 +7225,8 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
                 currentMethod = "Reflex";
             else if (activeOutput == LowLatencyMode::FpsLimiter)
                 currentMethod = "FPS Limiter";
+            else if (activeOutput == LowLatencyMode::LatencyFlex2)
+                currentMethod = "LatencyFleX 2";
             else
                 currentMethod = "XeLL";
         }
@@ -7340,6 +7342,7 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
         { LowLatencyMode::AntiLagVk, "AntiLag Vk" },
         { LowLatencyMode::Reflex, "Reflex" },
         { LowLatencyMode::FpsLimiter, "FPS Limiter", "Only limits the FPS" },
+        { LowLatencyMode::LatencyFlex2, "LatencyFleX 2" },
     };
 
     LowLatencyInput activeInput {};
@@ -7420,6 +7423,7 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
         lowLatencyOutput[(uint32_t) LowLatencyMode::XeLL].hidden =
             !outputForced && !optiXefg && (vulkan || api == API::DX11);
         lowLatencyOutput[(uint32_t) LowLatencyMode::AntiLagVk].hidden = !vulkan;
+        lowLatencyOutput[(uint32_t) LowLatencyMode::LatencyFlex2].hidden = vulkan;
 
         auto disable = [](MenuOption<LowLatencyMode>& option, bool condition, const char* reason)
         {
@@ -7427,7 +7431,8 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
             option.tooltip = condition ? reason : "";
         };
 
-        for (auto mode : { LowLatencyMode::Reflex, LowLatencyMode::AntiLag2, LowLatencyMode::AntiLagVk })
+        for (auto mode : { LowLatencyMode::Reflex, LowLatencyMode::AntiLag2, LowLatencyMode::AntiLagVk,
+                           LowLatencyMode::LatencyFlex2 })
         {
             auto reason = InputCommon::output_unavailable(mode, api);
             disable(lowLatencyOutput[(uint32_t) mode], reason != nullptr, reason);
@@ -7437,10 +7442,11 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
 
         lowLatencyOutput[(uint32_t) LowLatencyMode::Auto].label = "Auto";
         lowLatencyOutput[(uint32_t) LowLatencyMode::Auto].tooltip =
-            vulkan ? "The GPU's own: AntiLag on AMD, Reflex on Nvidia, LatencyFlex otherwise"
-            : api == API::DX11
-                ? "The GPU's own: AntiLag 2 on AMD, Reflex on Nvidia, LatencyFlex otherwise"
-                : "The GPU's own: AntiLag 2 on AMD, Reflex on Nvidia, XeLL on Intel, LatencyFlex otherwise";
+            vulkan             ? "The GPU's own: AntiLag on AMD, Reflex on Nvidia, LatencyFlex otherwise"
+            : api == API::DX11 ? "LatencyFleX 2 on DXVK without Nvidia's Reflex, otherwise the GPU's own: "
+                                 "AntiLag 2 on AMD, Reflex on Nvidia, LatencyFlex otherwise"
+                               : "LatencyFleX 2 on vkd3d-proton without Nvidia's Reflex, otherwise the GPU's own: "
+                                 "AntiLag 2 on AMD, Reflex on Nvidia, XeLL on Intel, LatencyFlex otherwise";
 
         if (optiXefg)
         {
@@ -7451,6 +7457,9 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
                 autoTooltip += "\nReflex can do the sleeping instead, XeFG keeps an XeLL context of its own.";
             else if (!lowLatencyOutput[(uint32_t) LowLatencyMode::AntiLag2].disabled)
                 autoTooltip += "\nAntiLag 2 can do the sleeping instead, XeFG keeps an XeLL context of its own.";
+
+            if (!lowLatencyOutput[(uint32_t) LowLatencyMode::LatencyFlex2].disabled)
+                autoTooltip += "\nLatencyFleX 2 can do the sleeping instead, XeFG keeps an XeLL context of its own.";
         }
 
         // Frame generation decides the output it works with
