@@ -72,6 +72,16 @@ uint64_t GetTimestamp();
 
 void SetFlagEnvVar(const wchar_t* name, bool enabled);
 
+// Calls fn on a stack that has at least 512 KB left. Some games make their render calls on threads with ~180 KB of
+// stack (Naughty Dog's job threads) and NGX with everything hooked into it needs more than that. A short stack gets
+// swapped for a temporary fiber on the same thread, so thread locals, owned mutexes and the thread id stay as they are.
+void RunWithStackHeadroom(void (*fn)(void*), void* context);
+
+template <typename F> void RunWithStackHeadroom(F&& fn)
+{
+    RunWithStackHeadroom([](void* context) { (*static_cast<std::remove_reference_t<F>*>(context))(); }, &fn);
+}
+
 template <typename T> void DelayedDestroy(std::unique_ptr<T> ptr)
 {
     std::thread([p = std::move(ptr)]() mutable { std::this_thread::sleep_for(std::chrono::seconds(2)); }).detach();
