@@ -5,6 +5,7 @@
 #include "FFXFeature_Dx12.h"
 #include <misc/DeferredRelease.h>
 #include <fsr4/FSR4Models.h>
+#include <upscalers/nvngx/Nvngx_RR.h>
 #include "MathUtils.h"
 
 using namespace OptiMath;
@@ -16,10 +17,13 @@ NVSDK_NGX_Parameter* FFXFeatureDx12::SetParameters(NVSDK_NGX_Parameter* InParame
 }
 
 FFXFeatureDx12::FFXFeatureDx12(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters,
-                               const std::string& customUpscaler)
+                               const std::string& customUpscaler, bool rayRegeneration)
     : FFXFeature(InHandleId, InParameters), IFeature_Dx12(InHandleId, InParameters),
       IFeature(InHandleId, SetParameters(InParameters))
 {
+    if (rayRegeneration)
+        _rayRegeneration = std::make_unique<FsrRayRegenerationDx12>();
+
     // Regular dlls go first, so their name lookups don't find the custom dll
     FfxApiProxy::InitFfxDx12();
 
@@ -50,7 +54,18 @@ bool FFXFeatureDx12::InitInternal(ID3D12GraphicsCommandList* InCommandList, NVSD
     if (IsInited())
         return true;
 
-    return InitFFX(InParameters);
+    if (!InitFFX(InParameters))
+        return false;
+
+    if (_rayRegeneration)
+    {
+        _runRayRegeneration =
+            _rayRegeneration->Init(Device, _contextDesc.maxRenderSize.width, _contextDesc.maxRenderSize.height);
+        SetInit(_runRayRegeneration);
+        return _runRayRegeneration;
+    }
+
+    return true;
 }
 
 bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters)
@@ -337,6 +352,28 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
         InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &params.motionVectorScale.y) != NVSDK_NGX_Result_Success)
     {
         LOG_WARN("Can't get motion vector scales!");
+    }
+
+    if (_runRayRegeneration)
+    {
+        ID3D12Resource* denoised = nullptr;
+        if (!GetSubrect(SubrectSlot::Color).HasOffset() && !GetSubrect(SubrectSlot::Depth).HasOffset() &&
+            !GetSubrect(SubrectSlot::MV).HasOffset())
+        {
+            denoised = _rayRegeneration->Denoise(InCommandList, *InParameters, params, DepthInverted());
+        }
+
+        if (denoised != nullptr)
+        {
+            paramColor = denoised;
+            params.color = ffxApiGetResourceDX12(denoised, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+        }
+        else
+        {
+            // Complete this frame with the original color, then use the normal RR backend fallback.
+            _runRayRegeneration = false;
+            State::Instance().changeBackend[Handle()->Id] = Nvngx_RR::InitFailed(this);
+        }
     }
 
     LOG_DEBUG("Sharpness: {0}", params.sharpness);

@@ -70,8 +70,11 @@ enum class Upscaler
     DLSS_on12, // DX12 dlss using interops
 
     DLSSD, // "dlssd", used for the DLSS-D/Ray Reconstruction upscaler+denoiser backend
-    Reset
+    Reset,
+    FSRR, // AMD FSR Ray Regeneration with the DX12 FidelityFX upscaler
 };
+
+inline constexpr char FsrRayRegenerationCode[] = "fsrr";
 
 template <> struct EnumConfig<Upscaler>
 {

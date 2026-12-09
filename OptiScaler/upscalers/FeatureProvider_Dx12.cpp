@@ -45,6 +45,10 @@ bool FeatureProvider_Dx12::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NG
         *feature = std::make_unique<FFXFeatureDx12>(handleId, parameters, custom);
         break;
 
+    case Upscaler::FSRR:
+        *feature = std::make_unique<FFXFeatureDx12>(handleId, parameters, "", true);
+        break;
+
     case Upscaler::DLSS:
         if (!custom.empty())
         {
@@ -105,7 +109,7 @@ bool FeatureProvider_Dx12::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NG
     // Ray reconstruction's DLSSD isn't one of the upscalers, nor is a regular one picked for it
     if (rayReconstruction)
     {
-        if (upscaler != Upscaler::DLSSD && !Nvngx_RR::Regular().has_value())
+        if (upscaler != Upscaler::DLSSD && upscaler != Upscaler::FSRR && !Nvngx_RR::Regular().has_value())
             Nvngx_RR::Fallback();
 
         return loaded;

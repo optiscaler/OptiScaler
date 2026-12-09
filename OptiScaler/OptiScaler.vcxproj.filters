@@ -956,6 +956,33 @@
     <ClInclude Include="upscalers\ffx\FFXFeature_Dx12.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="upscalers\ffx\FsrRayRegeneration_Dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\fsrd_preprocess\FSRDenoiserApi.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\fsrd_preprocess\FSRDPreprocessor_Dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\fsrd_preprocess\FSRDShaderData.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\fsrd_preprocess\FSRDShaderUtils.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\fsrd_preprocess\precompile\FSRDFloor_Shader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\fsrd_preprocess\precompile\FSRDFloorSeed_Shader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\fsrd_preprocess\precompile\FSRDInputConv_Shader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\fsrd_preprocess\precompile\FSRDOutputComp_Shader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="upscalers\ffx\FFXFeature_Vk.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1817,6 +1844,12 @@
     <ClCompile Include="upscalers\ffx\FFXFeature_Dx12.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="upscalers\ffx\FsrRayRegeneration_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="shaders\fsrd_preprocess\FSRDPreprocessor_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="upscalers\ffx\FFXFeature_Vk.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -2029,5 +2062,10 @@
     <None Include="Source.def">
       <Filter>Source Files</Filter>
     </None>
+    <None Include="shaders\fsrd_preprocess\precompile\FSRDFloor.hlsl" />
+    <None Include="shaders\fsrd_preprocess\precompile\FSRDFloorSeed.hlsl" />
+    <None Include="shaders\fsrd_preprocess\precompile\FSRDInputConv.hlsl" />
+    <None Include="shaders\fsrd_preprocess\precompile\FSRDOutputComp.hlsl" />
+    <None Include="shaders\fsrd_preprocess\precompile\FSRDPreprocessCommon.hlsli" />
   </ItemGroup>
 </Project>

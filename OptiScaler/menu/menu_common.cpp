@@ -1325,13 +1325,22 @@ static void RenderRRUpscalerCombo(API api, IFeature* feature, const char* label 
     if (Nvngx_RR::NativeAvailable())
         entries.push_back({});
 
+    const bool fsrAvailable = Nvngx_RR::FsrAvailable(api, false);
+    if (fsrAvailable)
+        entries.emplace_back(FsrRayRegenerationCode);
+
     for (auto& name : CustomProviders::List(CustomProviders::Kind::Dlssd))
     {
-        if (Nvngx_RR::Listable(name, api))
+        if (_stricmp(name.c_str(), FsrRayRegenerationCode) != 0 && Nvngx_RR::Listable(name, api))
             entries.push_back(name);
     }
 
-    auto entryName = [](const std::string& entry) { return entry.empty() ? std::string("DLSSD") : entry; };
+    auto entryName = [](const std::string& entry)
+    {
+        if (_stricmp(entry.c_str(), FsrRayRegenerationCode) == 0)
+            return UpscalerDisplayName(Upscaler::FSRR);
+        return entry.empty() ? std::string("DLSSD") : entry;
+    };
 
     // Regular upscalers take ray reconstruction without denoising it, when allowed
     const bool allowRegulars = config->RRAllowRegularUpscalers.value_or_default();
@@ -1350,8 +1359,15 @@ static void RenderRRUpscalerCombo(API api, IFeature* feature, const char* label 
     // Running: the FSR fallback isn't one of them. Not running yet: the configured one, a DLSSD unless a regular
     // upscaler is picked, Off when no DLSSD can run
     auto* dlssd = dynamic_cast<DLSSDFeature*>(feature);
-    const bool runsDlssd = feature != nullptr ? dlssd != nullptr : !picked.has_value() && !entries.empty();
-    const auto current = dlssd != nullptr ? dlssd->CustomName() : config->CustomRRUpscaler.value_or("");
+    const bool runsFsr = feature != nullptr && feature->GetUpscalerType() == Upscaler::FSRR;
+    const bool onlyFsr = fsrAvailable && entries.size() == 1;
+    const std::string configured = config->CustomRRUpscaler.value_or("");
+    const bool configuredFsr = _stricmp(configured.c_str(), FsrRayRegenerationCode) == 0;
+    const bool runsDlssd = feature != nullptr ? dlssd != nullptr || runsFsr
+                                              : !picked.has_value() && !entries.empty() && (!onlyFsr || configuredFsr);
+    const auto current = runsFsr            ? std::string(FsrRayRegenerationCode)
+                         : dlssd != nullptr ? dlssd->CustomName()
+                                            : configured;
 
     std::string preview;
 
@@ -1394,11 +1410,14 @@ static void RenderRRUpscalerCombo(API api, IFeature* feature, const char* label 
         }
     }
 
-    // Without a DLSSD ray reconstruction is only offered to the game for a regular upscaler
-    if (allowRegulars && entries.empty())
+    if ((allowRegulars && entries.empty()) || (onlyFsr && feature == nullptr))
     {
-        if (ImGui::Selectable("Off##rrOff", !picked.has_value()))
+        if (ImGui::Selectable("Off##rrOff", !picked.has_value() && !configuredFsr))
+        {
             config->RRRegularUpscaler.reset();
+            config->CustomRRUpscaler.reset();
+            changeAll();
+        }
     }
 
     if (allowRegulars)
@@ -3869,7 +3888,8 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
                         (float) currentFeature->TargetWidth() / (float) currentFeature->RenderWidth());
 
     // The game leaves ray traced effects noisy for ray reconstruction to clean up
-    if (rayReconstruction && !usesDlssd && config->RRAllowRegularUpscalers.value_or_default())
+    if (rayReconstruction && !usesDlssd && currentFeature->GetUpscalerType() != Upscaler::FSRR &&
+        config->RRAllowRegularUpscalers.value_or_default())
     {
         ImGui::PushStyleColor(ImGuiCol_Text, StatusWarn());
         ImGui::TextWrapped(
@@ -3878,8 +3898,8 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
     }
 
     // Ray reconstruction's upscaler can be picked before the game starts it, shown for games that look for it
-    if (!rayReconstruction && state.rrRequested && config->RRAllowRegularUpscalers.value_or_default() &&
-        (state.api == DX12 || state.api == Vulkan))
+    if (!rayReconstruction && state.rrRequested && (state.api == DX12 || state.api == Vulkan) &&
+        (config->RRAllowRegularUpscalers.value_or_default() || Nvngx_RR::FsrAvailable(state.api, false)))
     {
         ImGui::PushItemWidth(150.0f * menuResScale);
         RenderRROfferCombo(state.api);

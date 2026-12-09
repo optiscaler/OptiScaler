@@ -25,6 +25,7 @@ class Nvngx_RR
 
     // No DLSSD could start, FSR takes it until another pick
     static inline std::atomic<bool> _fallback = false;
+    static inline std::atomic<bool> _fsrFailed = false;
 
     // Never erased, the pointers stay valid without the lock
     static std::vector<Nvngx_RRDllProxy*> LoadedModules();
@@ -37,11 +38,13 @@ class Nvngx_RR
     static Upscaler Backend(API api);
 
     static bool NativeAvailable();
+    static bool FsrAvailable(API api, bool load = true);
 
     // NVIDIA's or a custom one could run, without loading any
     static bool DlssdAvailable()
     {
-        return NativeAvailable() || !CustomProviders::List(CustomProviders::Kind::Dlssd).empty();
+        return NativeAvailable() || FsrAvailable(API::DX12, false) ||
+               !CustomProviders::List(CustomProviders::Kind::Dlssd).empty();
     }
 
     // Opti reports ray reconstruction to the game: a custom DLSSD runs, or no DLSSD can and a regular upscaler

@@ -1,5 +1,6 @@
 #pragma once
 #include "FFXFeature.h"
+#include "FsrRayRegeneration_Dx12.h"
 #include <upscalers/IFeature_Dx12.h>
 
 #include "dx12/ffx_api_dx12.h"
@@ -20,6 +21,8 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
 
     // Module running the context, to see which FSR 4 model it picked
     HMODULE _upscalerModule = nullptr;
+    std::unique_ptr<FsrRayRegenerationDx12> _rayRegeneration;
+    bool _runRayRegeneration = false;
 
     NVSDK_NGX_Parameter* SetParameters(NVSDK_NGX_Parameter* InParameters);
 
@@ -30,14 +33,15 @@ class FFXFeatureDx12 : public FFXFeature, public IFeature_Dx12
     bool InitFFX(const NVSDK_NGX_Parameter* InParameters);
 
   public:
-    FFXFeatureDx12(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters, const std::string& customUpscaler = "");
+    FFXFeatureDx12(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters, const std::string& customUpscaler = "",
+                   bool rayRegeneration = false);
 
     bool InitInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters) override;
     bool EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters) override;
     bool QueryProviders(ID3D12Device* device);
 
     feature_version Version() override { return FFXFeature::Version(); }
-    Upscaler GetUpscalerType() const final { return Upscaler::FFX; }
+    Upscaler GetUpscalerType() const final { return _rayRegeneration ? Upscaler::FSRR : Upscaler::FFX; }
     API Api() const override { return IFeature_Dx12::Api(); }
     bool CallsUpscalerEndByItself() override { return IFeature_Dx12::CallsUpscalerEndByItself(); }
     std::optional<double> ReadUpscalerTime(void* commandQueue) override

@@ -151,6 +151,14 @@ For more information on OptiFG and how to use it, please check the Wiki page - [
 ## Configuration
 Please check [this](Config.md) document for configuration parameters and explanations. If your GPU is not an Nvidia one, check [GPU spoofing options](Spoofing.md) *(Will be updated)*
 
+### FSR Ray Regeneration
+
+After building and installing it, set `RRUpscaler=fsrr` in [OptiScaler.ini](OptiScaler.ini#L26), then enable Ray Reconstruction in the game. I used Cyberpunk 2077 as the reference title for the buffer conversion.
+
+OptiScaler converts the game's lighting buffers for AMD FSR Ray Regeneration and feeds the denoised color to the selected FSR DX12 upscaler. This experimental backend targets Radeon RX 9000 GPUs and uses the `amd_fidelityfx_denoiser_dx12.dll` runtime from the bundled FSR SDK. Games must provide the DLSS Ray Reconstruction inputs, including view and projection matrices. Set `RRUpscaler=auto` to restore default backend selection.
+
+The conversion shaders build on Zach Hembree's implementation and the fixes carried by Olivier Pelgrin's fork. [Source and attribution](https://github.com/opelgrin/OptiScaler-FSR-RR/blob/0e9d7bbc80b80db71a6fba7c9032d2e4a10e4c22/FORK-NOTICE.md)
+
 ## Known Issues
 
 > [!NOTE]

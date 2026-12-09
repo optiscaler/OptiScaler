@@ -364,7 +364,8 @@ inline void ResolveAll()
         Config::Instance()->FSRFGProvider.reset();
 
     auto rr = Config::Instance()->CustomRRUpscaler.value_or("");
-    ResolveName(rr, { Kind::Dlssd }, "RRUpscaler");
+    if (_stricmp(rr.c_str(), FsrRayRegenerationCode) != 0)
+        ResolveName(rr, { Kind::Dlssd }, "RRUpscaler");
 
     if (rr.empty())
         Config::Instance()->CustomRRUpscaler.reset();

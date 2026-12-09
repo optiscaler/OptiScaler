@@ -3,6 +3,7 @@
 
 #include <misc/CustomProviders.h>
 #include <misc/IdentifyGpu.h>
+#include <proxies/FfxApi_Proxy.h>
 #include <upscalers/dlssd/DLSSDFeature.h>
 #include <imgui/ImGuiNotify.hpp>
 
@@ -21,6 +22,10 @@ Upscaler Nvngx_RR::Backend(API api)
     if (auto regular = Regular(); regular.has_value())
         return regular.value();
 
+    const auto name = Config::Instance()->CustomRRUpscaler.value_or("");
+    if (!_fsrFailed && _stricmp(name.c_str(), FsrRayRegenerationCode) == 0 && FsrAvailable(api))
+        return Upscaler::FSRR;
+
     if (!_fallback)
         return Upscaler::DLSSD;
 
@@ -32,8 +37,27 @@ bool Nvngx_RR::NativeAvailable()
     return IdentifyGpu::getPrimaryGpu().dlssCapable && State::Instance().NVNGX_DLSSD_Path.has_value();
 }
 
+bool Nvngx_RR::FsrAvailable(API api, bool load)
+{
+    if (api != API::DX12)
+        return false;
+
+    const auto gpu = IdentifyGpu::getPrimaryGpu();
+    if (gpu.vendorId != VendorId::AMD || gpu.amdHwGeneration != device_info::HwGeneration::kGfx12)
+        return false;
+
+    if (load && FfxApiProxy::Dx12Module_Denoiser() == nullptr)
+        FfxApiProxy::InitFfxDx12();
+
+    return FfxApiProxy::Dx12Module_Denoiser() != nullptr && FfxApiProxy::IsSRReady(false);
+}
+
 bool Nvngx_RR::Offered(API api, bool load)
 {
+    const auto name = Config::Instance()->CustomRRUpscaler.value_or("");
+    if (!_fsrFailed && _stricmp(name.c_str(), FsrRayRegenerationCode) == 0 && FsrAvailable(api, load))
+        return true;
+
     if (Selected(api, load) != nullptr)
         return true;
 
@@ -71,7 +95,7 @@ std::string Nvngx_RR::SelectedName(API api, bool load)
 
     // The picked one, the same as auto when it can't run on the api
     if (auto name = Config::Instance()->CustomRRUpscaler.value_or("");
-        !name.empty() && Find(name, api, load) != nullptr)
+        !name.empty() && _stricmp(name.c_str(), FsrRayRegenerationCode) != 0 && Find(name, api, load) != nullptr)
     {
         return name;
     }
@@ -109,6 +133,14 @@ Nvngx_RRDllProxy* Nvngx_RR::Selected(API api, bool load)
 
 bool Nvngx_RR::InitFailed(IFeature* feature)
 {
+    if (feature->GetUpscalerType() == Upscaler::FSRR)
+    {
+        _fsrFailed = true;
+        LOG_WARN("FSR Ray Regeneration failed, switching to the fallback backend");
+        ImGui::InsertNotification({ ImGuiToastType::Warning, 10000, "FSR Ray Regeneration failed" });
+        return true;
+    }
+
     auto* dlssd = dynamic_cast<DLSSDFeature*>(feature);
 
     if (dlssd == nullptr)
@@ -147,6 +179,7 @@ void Nvngx_RR::ResetFailures()
     std::scoped_lock lock(_modulesMutex);
     _failed.clear();
     _fallback = false;
+    _fsrFailed = false;
 }
 
 void Nvngx_RR::PopulateParameters(NVSDK_NGX_Parameter* InParameters, API api)

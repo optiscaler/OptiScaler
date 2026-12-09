@@ -84,6 +84,9 @@ std::string UpscalerDisplayName(Upscaler upscaler, API api)
 
     case Upscaler::DLSSD:
         return "DLSSD";
+
+    case Upscaler::FSRR:
+        return "FSR Ray Regeneration";
     }
 
     return "????";
@@ -100,6 +103,7 @@ bool IsFsr(Upscaler upscaler)
     case Upscaler::FSR21_on12:
     case Upscaler::FSR22_on12:
     case Upscaler::FFX_on12:
+    case Upscaler::FSRR:
         return true;
     default:
         return false;
