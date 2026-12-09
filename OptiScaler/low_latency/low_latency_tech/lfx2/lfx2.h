@@ -222,6 +222,7 @@ class ImplicitContext
     std::atomic_bool need_reset = false;
     std::shared_ptr<Context> context = std::make_shared<Context>();
     std::deque<FramePtr> frame_queue;
+    bool enqueued = false;
 };
 
 // Reflex style sleep, sleep mode and markers (VkLatencyMarkerNV values) as LatencyFleX 2 frames.
@@ -277,6 +278,7 @@ class ReflexContext
     Timestamp limiter_next = 0;
     std::deque<uint32_t> present_counts;
     uint64_t presents_per_frame = 1;
+    bool slept = false;
 };
 
 // Serializes jobs to a worker thread

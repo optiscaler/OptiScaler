@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <utility>
 
 namespace lfx2
 {
@@ -495,6 +496,7 @@ std::pair<FramePtr, Timestamp> ImplicitContext::enqueue(Timestamp not_before)
 
     auto result = context->prepare_frame(not_before);
     frame_queue.push_back(result.first);
+    enqueued = true;
 
     if (frame_queue.size() > RENDER_DESYNC_THRESHOLD)
     {
@@ -514,7 +516,7 @@ FramePtr ImplicitContext::dequeue(bool critical)
 
     if (frame_queue.empty())
     {
-        if (critical)
+        if (critical && enqueued)
         {
             LOG_INFO("LFX2: Resetting implicit context: too many inflight frames");
             need_reset.store(true);
@@ -645,7 +647,8 @@ void ReflexContext::sleep()
 {
     std::unique_lock lock(mutex);
 
-    auto interval = update_frame_interval(presents.exchange(0, std::memory_order_relaxed));
+    auto presents_since = presents.exchange(0, std::memory_order_relaxed);
+    auto interval = update_frame_interval(std::exchange(slept, true) ? presents_since : 1);
     Timestamp not_before = interval != 0 ? limiter_next : 0;
 
     if (!enabled)
