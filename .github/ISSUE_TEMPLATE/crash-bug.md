@@ -29,13 +29,17 @@ Long reports where the actual problem is hard to find tend to get skipped, so a 
 *Example:* Cyberpunk 2077 (Steam), Avowed (GamePass/UWP)
 
 #### Mods and mod versions used 
-*Example:* OptiScaler v0.9.5 + Fakenvapi 1.4.1 + Nukem 0.130 - OptiScaler version most important. If using a nightly build, give its date, e.g. nightly-20261113
+*Example:* 
+* OptiScaler v10. If using a nightly build, give its date, e.g. nightly-20261209
+* Reshade 6.8/Luma-Unreal_Engine Build 840
 
 #### GPU
-*Example:*  RTX 4070Ti, RX 7800XT
+*Example:*  RTX 5070Ti, RX 9070XT, Arc B580
 
 #### OS 
-*Example:*  Win 10/11, Linux
+*Example:*  
+* Win 10/11
+* Linux (Proton version important, Mesa/Wine)
 
 #### Used automated or manual install?
  - [ ] Automated
@@ -45,16 +49,19 @@ If on AMD/Intel and Automated, **used DLSS inputs**?
 - [ ] Yes
 - [ ] No
 
-Also please mention in description which upscaler inputs are used (which upscaler you selected in game settings).
-
 #### Did you check the [Wiki](https://github.com/optiscaler/OptiScaler/wiki) and [Compatibility List](https://github.com/optiscaler/OptiScaler/wiki/Compatibility-List)?
  - [ ] Yes
  - [ ] No
 
 #### Please describe the issue and steps to reproduce it
-*Example:* I am using DLSS in game settings and the game is crashing when switching to FSR4.
+_Please mention which upscaler/FG inputs are used (which upscaler/FG you've selected in game settings) and any custom settings applied in **OptiScaler.ini**._
 
-#### I have attached
- - [ ] OptiScaler.log _(set `LogToFile=true` in OptiScaler.ini, zip it if too big)_
+*Example:* I am using DLSS in game settings and the game is crashing when switching to FSR4. In OptiScaler, FG Input is DLSSG via Streamline while FG Output is XeFG, and enabling DLSS-FG in game settings ends up crashing the game.
+
+#### Required attachments
+ - [ ] `OptiScaler.log` _(set `LogToFile=true` in **OptiScaler.ini**, zip it if too big)_
+ - [ ] `OptiScaler_crash_xxxx.dmp` _(useful if the game is crashing, only in Opti v10, set `CreateDumps=true` in **OptiScaler.ini**, zip it if too big)_
  - [ ] Screenshot of game folder _(where you placed Opti)_
  - [ ] Screenshot of Opti overlay in-game _(opens with shortcut, default Insert)_
+
+ _If a **regression** has been spotted, it would be nice if you could upload a log from the last working version and the first broken one._
