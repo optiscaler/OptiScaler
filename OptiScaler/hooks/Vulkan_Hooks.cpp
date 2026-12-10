@@ -412,7 +412,9 @@ static IFGFeature_Vk* CreateFGFeature()
     }
     else if (state.activeFgOutput == FGOutput::FlipMeter)
     {
-        if (Nvngx_FG::isVulkanAvailable())
+        // Its frames come from a Nvngx replacement, not NVIDIA's DLSSG. Availability first, it picks the provider and
+        // can fall back to NVIDIA's.
+        if (Nvngx_FG::isVulkanAvailable() && Nvngx_FG::ActiveType() != FGNvngxReplacement::None)
         {
             state.currentVkFG = new FlipMeterFG_Vk();
         }

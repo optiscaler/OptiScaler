@@ -45,6 +45,13 @@ class ScopedInitVk
     ~ScopedInitVk() { _skipInit = previousState; }
 };
 
+// A DLSSG replacement for Vulkan is active, NVIDIA's DLSSG answers its queries itself
+static bool ReplacementOnVulkan()
+{
+    // Availability first, it picks the provider and can fall back to NVIDIA's
+    return Nvngx_FG::isVulkanAvailable() && Nvngx_FG::ActiveType() != FGNvngxReplacement::None;
+}
+
 static void UpdateInitPaths(NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
 {
     // WAR: Doom Ethernal is sending junk data
@@ -97,8 +104,9 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_Ext2(
     if (InFeatureInfo != nullptr && InSDKVersion > 0x0000013)
         State::Instance().NVNGX_Logger = InFeatureInfo->LoggingInfo;
 
-    // Streamline initializes NGX for DLSSG with the device the game's DLSS already did
-    if (State::Instance().activeFgNvngx != FGNvngxReplacement::None)
+    // Streamline initializes NGX for DLSSG with the device the game's DLSS already did. Recorded for providers
+    // picked later, NVIDIA's DLSSG included.
+    if (Nvngx_FG::Managed())
     {
         Nvngx_FG::VULKAN_Init_Ext2(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InGIPA, InGDPA,
                                    InSDKVersion, &localFeatureInfo);
@@ -389,6 +397,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetParameters(NVSDK_NGX_Paramete
 
         if (result == NVSDK_NGX_Result_Success)
         {
+            Nvngx_FG::CaptureNativeParameters(*OutParameters, API::Vulkan);
             InitNGXParameters(*OutParameters, API::Vulkan);
             SetNGXParamAllocType(*(*OutParameters), NGX_AllocTypes::NVPersistent);
             return result;
@@ -457,7 +466,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequi
 {
     LOG_DEBUG("FeatureID: {0}", (UINT) FeatureDiscoveryInfo->FeatureID);
 
-    if (State::Instance().activeFgInput == FGInput::NvngxFG && Nvngx_FG::isVulkanAvailable() &&
+    if (State::Instance().activeFgInput == FGInput::NvngxFG && ReplacementOnVulkan() &&
         FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_FrameGeneration)
     {
         if (OutExtensionCount != nullptr)
@@ -536,7 +545,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequire
 {
     LOG_DEBUG("FeatureID: {0}", (UINT) FeatureDiscoveryInfo->FeatureID);
 
-    if (State::Instance().activeFgInput == FGInput::NvngxFG && Nvngx_FG::isVulkanAvailable() &&
+    if (State::Instance().activeFgInput == FGInput::NvngxFG && ReplacementOnVulkan() &&
         FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_FrameGeneration)
     {
         return NVSDK_NGX_Result_Success;
@@ -660,7 +669,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetFeatureRequirements(
         return Nvngx_RR::ReportSupported(OutSupported);
 
     if (FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_SuperSampling ||
-        (State::Instance().activeFgInput == FGInput::NvngxFG && Nvngx_FG::isVulkanAvailable() &&
+        (State::Instance().activeFgInput == FGInput::NvngxFG && ReplacementOnVulkan() &&
          FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_FrameGeneration))
     {
         OutSupported->FeatureSupported = NVSDK_NGX_FeatureSupportResult_Supported;
@@ -717,6 +726,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetCapabilityParameters(NVSDK_NG
 
         if (result == NVSDK_NGX_Result_Success)
         {
+            Nvngx_FG::CaptureNativeParameters(*OutParameters, API::Vulkan);
+
             // Init external NGX table with current configuration and mark as dynamic+external
             InitNGXParameters(*OutParameters, API::Vulkan);
             SetNGXParamAllocType(*(*OutParameters), NGX_AllocTypes::NVDynamic);
@@ -766,7 +777,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetScratchBufferSize(NVSDK_NGX_F
                                                                      const NVSDK_NGX_Parameter* InParameters,
                                                                      size_t* OutSizeInBytes)
 {
-    if (Nvngx_FG::isVulkanAvailable() && InFeatureId == NVSDK_NGX_Feature_FrameGeneration)
+    if (ReplacementOnVulkan() && InFeatureId == NVSDK_NGX_Feature_FrameGeneration)
     {
         return Nvngx_FG::VULKAN_GetScratchBufferSize(InFeatureId, InParameters, OutSizeInBytes);
     }
@@ -782,14 +793,15 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_CreateFeature1(VkDevice InDevice
                                                                NVSDK_NGX_Parameter* InParameters,
                                                                NVSDK_NGX_Handle** OutHandle)
 {
-    if (Nvngx_FG::isVulkanAvailable() && InFeatureID == NVSDK_NGX_Feature_FrameGeneration)
+    // DLSSG replacements and, when managed, NVIDIA's DLSSG behind a handle that can switch providers
+    if (InFeatureID == NVSDK_NGX_Feature_FrameGeneration && Nvngx_FG::RoutesFrameGeneration(API::Vulkan))
     {
         auto result = Nvngx_FG::VULKAN_CreateFeature1(InDevice, InCmdList, InFeatureID, InParameters, OutHandle);
         // A failed create gives no handle
         if (result == NVSDK_NGX_Result_Success && OutHandle != nullptr && *OutHandle != nullptr)
-            LOG_INFO("Creating new modded DLSSG feature with HandleId: {0}", (*OutHandle)->Id);
+            LOG_INFO("Creating new Nvngx_FG DLSSG feature with HandleId: {0}", (*OutHandle)->Id);
         else
-            LOG_ERROR("Creating modded DLSSG feature failed: {:X}", (UINT) result);
+            LOG_ERROR("Creating Nvngx_FG DLSSG feature failed: {:X}", (UINT) result);
 
         return result;
     }
@@ -889,14 +901,14 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_CreateFeature(VkCommandBuffer In
 {
     LOG_FUNC();
 
-    if (Nvngx_FG::isVulkanAvailable() && InFeatureID == NVSDK_NGX_Feature_FrameGeneration)
+    if (InFeatureID == NVSDK_NGX_Feature_FrameGeneration && Nvngx_FG::RoutesFrameGeneration(API::Vulkan))
     {
         auto result = Nvngx_FG::VULKAN_CreateFeature(InCmdBuffer, InFeatureID, InParameters, OutHandle);
         // A failed create gives no handle
         if (result == NVSDK_NGX_Result_Success && OutHandle != nullptr && *OutHandle != nullptr)
-            LOG_INFO("Creating new modded DLSSG feature with HandleId: {0}", (*OutHandle)->Id);
+            LOG_INFO("Creating new Nvngx_FG DLSSG feature with HandleId: {0}", (*OutHandle)->Id);
         else
-            LOG_ERROR("Creating modded DLSSG feature failed: {:X}", (UINT) result);
+            LOG_ERROR("Creating Nvngx_FG DLSSG feature failed: {:X}", (UINT) result);
 
         return result;
     }
@@ -1128,6 +1140,10 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Shutdown(void)
 
     shutdown = true;
 
+    // Replaced DLSSG features may belong to the runtime shut down below
+    if (Nvngx_FG::Managed())
+        Nvngx_FG::ReleaseRetired(API::Vulkan);
+
     // for (auto const& [key, val] : VkContexts) {
     //     if (val.feature)
     //         NVSDK_NGX_VULKAN_ReleaseFeature(val.feature->Handle());
@@ -1167,6 +1183,10 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Shutdown1(VkDevice InDevice)
         return NVSDK_NGX_Result_Success;
 
     shutdown = true;
+
+    // Replaced DLSSG features may belong to the runtime shut down below
+    if (Nvngx_FG::Managed())
+        Nvngx_FG::ReleaseRetired(API::Vulkan);
 
     if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::IsVulkanInited() &&
         NVNGXProxy::VULKAN_Shutdown1() != nullptr)

@@ -616,6 +616,25 @@ static std::string NameWithVersion(IFeature* feature)
     return StrFmt("%s %u.%u.%u", feature->ShortName().c_str(), version.major, version.minor, version.patch);
 }
 
+// Folder name of the custom Nvngx FG in use. A live switch changes State's copy from the FG evaluate's thread,
+// Nvngx_FG hands out its own under a lock.
+static std::string ActiveNvngxCustomName(const State& state)
+{
+    return Nvngx_FG::Managed() ? Nvngx_FG::ActiveCustomName() : state.activeFgNvngxCustom;
+}
+
+// The FG Nvngx config as it was before the first pick of a live switch that isn't done, kept as a whole so a volatile
+// value stays out of the ini, and the provider in use then. A rollback to that provider puts it back.
+struct NvngxPickSnapshot
+{
+    decltype(Config::FGNvngxReplacement) replacement;
+    std::string custom;
+    FGNvngxReplacement inUse;
+    std::string inUseCustom;
+};
+
+static std::optional<NvngxPickSnapshot> nvngxPickSnapshot;
+
 // CARDS -----------------------------
 static void DrawCardTitle(const char* label)
 {
@@ -3050,7 +3069,7 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             }
             else if (activeNvngxFg == FGNvngxReplacement::Custom)
             {
-                fgText = formatFg(state.activeFgNvngxCustom, Nvngx_FG::getMaxFakeFramesCount());
+                fgText = formatFg(ActiveNvngxCustomName(state), Nvngx_FG::getMaxFakeFramesCount());
             }
             else if (state.activeFgOutput == FGOutput::DLSSG && fg)
             {
@@ -4885,6 +4904,20 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         nvngxOptions[fgNvngxNoneIndex].set_hidden(true);
     }
 
+    // Managed, a pick is applied live: real DLSSG only when its NGX runtime is inited for the API. Its provider loads
+    // nothing, Prepare is cheap for it.
+    const bool nvngxLive = Nvngx_FG::Managed();
+
+    if (nvngxLive && !nvngxOptions[fgNvngxNoneIndex].disabled && state.activeFgNvngx != FGNvngxReplacement::None)
+    {
+        bool nativeDx12 = false;
+        bool nativeVulkan = false;
+        Nvngx_FG::Prepare(FGNvngxReplacement::None, {}, &nativeDx12, &nativeVulkan);
+
+        nvngxOptions[fgNvngxNoneIndex].set_disabled(state.swapchainApi == API::Vulkan ? !nativeVulkan : !nativeDx12,
+                                                    "Real DLSSG isn't loaded in this session");
+    }
+
     auto constexpr fgNvngxNukemsIndex = (uint32_t) FGNvngxReplacement::Nukems;
     nvngxOptions[fgNvngxNukemsIndex].set_disabled(!state.nukemsFgFileAvailable,
                                                   "Missing dlssg_to_fsr3_amd_is_better.dll");
@@ -4926,13 +4959,48 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                _stricmp(state.fgNvngxCustom.c_str(), name.c_str()) == 0;
     };
 
+    const bool nvngxSwitchPending = Nvngx_FG::SwitchPending();
+
+    // Streamline asks for the maximum generated frames once, a provider picked later can't raise what the game offers
+    auto nvngxTooltip = [&](const char* tip) -> std::string
+    {
+        if (!nvngxLive)
+            return tip;
+
+        return std::string(tip) + "\n\nApplies immediately\n"
+                                  "The max frame multiplier the game offers can stay limited\n"
+                                  "to what was available at startup until a restart";
+    };
+
+    auto optionLabel = [&](FGNvngxReplacement value)
+    { return (uint32_t) value < nvngxOptions.size() ? nvngxOptions[(uint32_t) value].label : std::string("Unknown"); };
+
     auto nvngxCombo = [&](const char* label)
     {
+        // Applied live it shows the provider in use, or the pick while its switch is pending. The config can differ
+        // from the provider in use without a pick (GPU detection, fallbacks), picking an entry is what applies it.
+        const bool showActive = nvngxLive && !nvngxSwitchPending;
         auto current = config->FGNvngxReplacement.value_or_default();
 
-        if (current == FGNvngxReplacement::Custom)
+        if (showActive)
+        {
+            current = state.activeFgNvngx;
+
+            if (current == FGNvngxReplacement::Custom)
+            {
+                const auto activeCustom = ActiveNvngxCustomName(state);
+                current = (FGNvngxReplacement) (fgNvngxCustomIndex +
+                                                (std::ranges::find_if(
+                                                     customFgs, [&](const std::string& name)
+                                                     { return _stricmp(activeCustom.c_str(), name.c_str()) == 0; }) -
+                                                 customFgs.begin()));
+            }
+        }
+        else if (current == FGNvngxReplacement::Custom)
+        {
             current = (FGNvngxReplacement) (fgNvngxCustomIndex +
                                             (std::ranges::find_if(customFgs, isActiveCustomFg) - customFgs.begin()));
+        }
 
         auto selected = current;
         PopulateCombo(label, selected, nvngxOptions);
@@ -4940,16 +5008,63 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         if (selected == current)
             return;
 
+        // What the config was before the pick, a live switch that can't be requested puts it back. Kept as a whole so
+        // a volatile value stays out of the ini, and a switch requested before stays the target.
+        const auto previousReplacement = config->FGNvngxReplacement;
+        const auto previousCustom = state.fgNvngxCustom;
+
+        auto type = selected;
+        std::string customName;
+
         if ((uint32_t) selected >= fgNvngxCustomIndex)
         {
-            state.fgNvngxCustom = customFgs[(uint32_t) selected - fgNvngxCustomIndex];
-            config->FGNvngxReplacement = FGNvngxReplacement::Custom;
+            type = FGNvngxReplacement::Custom;
+            customName = customFgs[(uint32_t) selected - fgNvngxCustomIndex];
         }
-        else
+
+        state.fgNvngxCustom = customName;
+        config->FGNvngxReplacement = type;
+
+        if (!nvngxLive)
+            return;
+
+        // Prepare loads the provider, RequestSwitch then finds it loaded
+        bool dx12 = false;
+        bool vulkan = false;
+        const char* reason = nullptr;
+
+        if (!Nvngx_FG::Prepare(type, customName, &dx12, &vulkan))
+            reason = "it can't be loaded";
+        else if (state.swapchainApi == API::Vulkan && !vulkan)
+            reason = "it doesn't support Vulkan";
+        else if (state.swapchainApi == API::DX12 && !dx12)
+            reason = "it doesn't support DX12";
+        else if (!Nvngx_FG::RequestSwitch(type, customName))
+            reason = "it can't be loaded";
+
+        if (reason == nullptr)
         {
-            state.fgNvngxCustom.clear();
-            config->FGNvngxReplacement = selected;
+            // A pick while an earlier one is pending keeps the config from before that one
+            if (!nvngxPickSnapshot.has_value())
+            {
+                nvngxPickSnapshot = NvngxPickSnapshot { previousReplacement, previousCustom, state.activeFgNvngx,
+                                                        ActiveNvngxCustomName(state) };
+            }
+
+            LOG_INFO("FG Nvngx switch to {} requested", optionLabel(selected));
+            return;
         }
+
+        config->FGNvngxReplacement = previousReplacement;
+        state.fgNvngxCustom = previousCustom;
+
+        LOG_WARN("Can't switch FG Nvngx to {}, {}", optionLabel(selected), reason);
+
+        ImGuiToast notification { ImGuiToastType::Warning, 10000 };
+        notification.setTitle("FG Nvngx");
+        notification.setContent("Can't switch to %s, %s.\nStaying on %s.", optionLabel(selected).c_str(), reason,
+                                optionLabel(current).c_str());
+        ImGui::InsertNotification(notification);
     };
 
     if (state.activeFgInput != FGInput::ForceXeLL)
@@ -4971,7 +5086,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
             {
                 // Disable None?
                 nvngxCombo("FG Nvngx");
-                ShowTooltip("What backend to use instead of the real DLSSG");
+                ShowTooltip(nvngxTooltip("What backend to use instead of the real DLSSG").c_str());
             }
             else
             {
@@ -4984,8 +5099,10 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                 ImGui::TableNextColumn();
 
                 nvngxCombo("FG Nvngx Replacement");
-                ShowTooltip(config->FGOutput == FGOutput::FlipMeter ? "What backend generates the frames"
-                                                                    : "What backend to use instead of the real DLSSG");
+                ShowTooltip(nvngxTooltip(config->FGOutput == FGOutput::FlipMeter
+                                             ? "What backend generates the frames"
+                                             : "What backend to use instead of the real DLSSG")
+                                .c_str());
             }
 
             // Custom FFX FGs of the swapchain API, DX11 runs the DX12 one
@@ -5019,8 +5136,10 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
             ImGui::EndTable();
         }
 
-        // Try to avoid having None selected when the gpu doesn't support DLSSG + some fallbacks
-        if (!maySupportDlssg && (replaceFgOutputWithNvngx || showNvngxFgDowndown) &&
+        // Try to avoid having None selected when the gpu doesn't support DLSSG + some fallbacks.
+        // Applied live only a pick changes the provider, the combo shows the one in use and the core's rollbacks
+        // put the config back to it.
+        if (!nvngxLive && !maySupportDlssg && (replaceFgOutputWithNvngx || showNvngxFgDowndown) &&
             config->FGNvngxReplacement.value_or_default() == FGNvngxReplacement::None)
         {
             if (state.nukemsFgFileAvailable)
@@ -5039,8 +5158,10 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
             }
         }
 
+        // Applied live a pick needs no restart, any other difference to the config comes from GPU detection or a
+        // fallback and isn't the user's
         const bool nvngxFgChanged =
-            (replaceFgOutputWithNvngx || showNvngxFgDowndown) &&
+            (replaceFgOutputWithNvngx || showNvngxFgDowndown) && !nvngxLive &&
             (state.activeFgNvngx != config->FGNvngxReplacement.value_or_default() ||
              (state.activeFgNvngx == FGNvngxReplacement::Custom && !isActiveCustomFg(state.activeFgNvngxCustom)));
         // XeFG input to XeFG output runs without OptiScaler's FG output
@@ -5058,6 +5179,16 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         {
             ImGui::Spacing();
             ImGui::TextColored(StatusError(), "Save Settings and restart to apply the changes");
+            ImGui::Spacing();
+        }
+
+        // The switch happens on a generated frame, it waits while the game has FG off
+        if (nvngxSwitchPending)
+        {
+            ImGui::Spacing();
+            ImGui::TextColored(StatusWarn(), FGGeneratedFrames(state).has_value()
+                                                 ? "Switching FG backend..."
+                                                 : "FG backend switches once frame generation runs");
             ImGui::Spacing();
         }
 
@@ -5080,13 +5211,18 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         const bool dlssgInputOrOutput =
             state.activeFgOutput == FGOutput::DLSSG || state.activeFgInput == FGInput::DLSSG;
 
+        // The Nvngx provider in use, or a pending one, can generate fewer frames than the game offers. Only the shown
+        // ratio is limited, Streamline gets the override limited too, so the saved one stays for a provider with more.
+        const int dlssgOverrideMax =
+            state.dlssgMfgMax.has_value() ? Nvngx_FG::limitToProvider(state.dlssgMfgMax.value()) : 0;
+
         ImGui::BeginDisabled(state.dlssgGameDMFGSupported && config->FGDLSSGOverrideForceDMFG.value_or_default());
-        if (state.dlssgMfgMax.has_value() && state.dlssgMfgMax.value() >= 1 && !dlssgInputOrOutput)
+        if (dlssgOverrideMax >= 1 && !dlssgInputOrOutput)
         {
             ImGui::PushItemWidth(150.0f * menuResScale);
 
             if (RenderRatioOverrideSlider("Override DLSSG Ratio", config->FGDLSSGOverrideInterpolationCount,
-                                          state.dlssgMfgMax.value()))
+                                          dlssgOverrideMax))
             {
                 LOG_DEBUG("DLSSG Interpolation Count set to: {}",
                           config->FGDLSSGOverrideInterpolationCount.has_value()
@@ -6882,7 +7018,7 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         }
         else if (activeNvngxFg == FGNvngxReplacement::Custom)
         {
-            SeparatorWithHelpMarker(StrFmt("Frame Generation (%s)", state.activeFgNvngxCustom.c_str()).c_str(),
+            SeparatorWithHelpMarker(StrFmt("Frame Generation (%s)", ActiveNvngxCustomName(state).c_str()).c_str(),
                                     "Custom DLSSG from the custom folder");
         }
         else if (activeNvngxFg == FGNvngxReplacement::Combo)
@@ -9891,7 +10027,7 @@ void MenuCommon::RenderDetectedCard(RenderMenuContext& ctx)
     ImGui::PopStyleVar(2);
 }
 
-static const char* NvngxFgName(const State& state)
+static std::string NvngxFgName(const State& state)
 {
     switch (state.activeFgNvngx)
     {
@@ -9904,7 +10040,7 @@ static const char* NvngxFgName(const State& state)
     case FGNvngxReplacement::FFX:
         return "FFX";
     case FGNvngxReplacement::Custom:
-        return state.activeFgNvngxCustom.c_str();
+        return ActiveNvngxCustomName(state);
     default:
         return "Combo";
     }
@@ -10558,7 +10694,7 @@ void MenuCommon::RenderMainMenuTabs(RenderMenuContext& ctx)
 
         if (activeNvngxFg != FGNvngxReplacement::None && state.activeFgOutput != FGOutput::FlipMeter)
         {
-            const char* nvngxName = NvngxFgName(state);
+            const std::string nvngxName = NvngxFgName(state);
             const int detectedCount = state.DlssgDetectedInterpolationCount();
 
             if (detectedCount <= 0)
@@ -10569,7 +10705,8 @@ void MenuCommon::RenderMainMenuTabs(RenderMenuContext& ctx)
             else
             {
                 const bool unsupported = detectedCount > Nvngx_FG::getMaxFakeFramesCount();
-                ImGui::TextColored(unsupported ? StatusWarn() : StatusOk(), "%s %dx", nvngxName, detectedCount + 1);
+                ImGui::TextColored(unsupported ? StatusWarn() : StatusOk(), "%s %dx", nvngxName.c_str(),
+                                   detectedCount + 1);
             }
         }
 
@@ -11280,6 +11417,40 @@ bool MenuCommon::RenderMenu()
     // Applied here, the feature isn't safe to read from the plugin's thread, kept until there is one
     if (ctx.currentFeature != nullptr && PluginApi::TakeReInitRequest())
         ReInitUpscaler();
+
+    // A live FG Nvngx switch that failed on the rendering thread, the config goes back to the provider in use here
+    FGNvngxReplacement rollbackType;
+    std::string rollbackCustom;
+
+    // Pending read first: a failed switch stores its rollback before it's no longer pending
+    const bool nvngxSwitchPending = Nvngx_FG::SwitchPending();
+
+    if (Nvngx_FG::TakeRollback(&rollbackType, &rollbackCustom))
+    {
+        const auto& snapshot = nvngxPickSnapshot;
+        const bool toSnapshot = snapshot.has_value() && snapshot->inUse == rollbackType &&
+                                (rollbackType != FGNvngxReplacement::Custom ||
+                                 _stricmp(snapshot->inUseCustom.c_str(), rollbackCustom.c_str()) == 0);
+
+        if (toSnapshot)
+        {
+            // The config as it was when the provider rolled back to was in use, Save Settings writes what it wrote
+            ctx.config->FGNvngxReplacement = snapshot->replacement;
+            ctx.state.fgNvngxCustom = snapshot->custom;
+        }
+        else
+        {
+            ctx.config->FGNvngxReplacement = rollbackType;
+            ctx.state.fgNvngxCustom = rollbackType == FGNvngxReplacement::Custom ? rollbackCustom : std::string();
+        }
+
+        nvngxPickSnapshot.reset();
+    }
+    else if (!nvngxSwitchPending)
+    {
+        // Done, the picked provider is the one in use
+        nvngxPickSnapshot.reset();
+    }
 
     // 1) Collect timing and input state before any ImGui drawing.
     UpdateRenderTiming(ctx);

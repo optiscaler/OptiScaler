@@ -939,7 +939,8 @@ bool FlipMeterFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo, QueuedFrame&
 
     ImageBarrier(cmdBuffer, _backbufferCopy.image, copyFormat, presented.layout, BackbufferLayout);
 
-    const auto inputLayout = Nvngx_FG::vkInputLayout();
+    // The provider the feature runs on, a pending switch moves it with the first evaluate below
+    const auto inputLayout = Nvngx_FG::vkInputLayout(_handle);
     _parameters.Set(Nvngx_FG::InputLayoutParameter, (unsigned int) inputLayout);
 
     for (auto input : inputs)

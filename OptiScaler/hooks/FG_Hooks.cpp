@@ -255,7 +255,8 @@ static bool CheckForFGStatus()
     }
 
     // The flip meter output only presents, its frames come from a Nvngx replacement
-    else if (State::Instance().activeFgOutput == FGOutput::FlipMeter && !Nvngx_FG::isDx12Available())
+    else if (State::Instance().activeFgOutput == FGOutput::FlipMeter &&
+             (!Nvngx_FG::isDx12Available() || Nvngx_FG::ActiveType() == FGNvngxReplacement::None))
     {
         ImGui::InsertNotification(
             { ImGuiToastType::Error, 20000, "Can't init Flip Meter Output\nNo usable FG Nvngx Replacement selected" });

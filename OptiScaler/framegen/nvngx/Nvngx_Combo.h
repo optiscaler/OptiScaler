@@ -17,15 +17,13 @@ class Nvngx_Combo : public IFGNvngx
   private:
     std::atomic_uint32_t lastIdCreated = 0;
 
-    std::unique_ptr<Nvngx_Arturs> artursProvider = nullptr;
-    std::unique_ptr<Nvngx_FFX> ffxProvider = nullptr;
+    // Nvngx_FG's shared instances, not owned: a second instance on the same dll would share its global state.
+    // Nvngx_FG also inits and shuts them down, Combo's own Init and Shutdown leave them alone.
+    Nvngx_Arturs* artursProvider = nullptr;
+    Nvngx_FFX* ffxProvider = nullptr;
 
   public:
-    Nvngx_Combo()
-    {
-        artursProvider = std::make_unique<Nvngx_Arturs>();
-        ffxProvider = std::make_unique<Nvngx_FFX>();
-    }
+    Nvngx_Combo(Nvngx_Arturs* arturs, Nvngx_FFX* ffx) : artursProvider(arturs), ffxProvider(ffx) {}
 
     bool isDx12Available() override final
     {

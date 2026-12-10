@@ -228,6 +228,8 @@ class State
     FGOutput activeFgOutput = FGOutput::NoFG;
     FGNvngxReplacement activeFgNvngx = FGNvngxReplacement::None;
     std::string fgNvngxCustom;
+    // The custom FG Nvngx provider the session started with, a live switch doesn't change it: with Nvngx_FG managed
+    // the one in use is Nvngx_FG::ActiveCustomName()
     std::string activeFgNvngxCustom;
     // Config::FSRFGProvider FSR FG was started with, applied after a restart
     std::string activeFsrFgProvider;

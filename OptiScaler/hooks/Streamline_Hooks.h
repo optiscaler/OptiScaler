@@ -345,8 +345,41 @@ class StreamlineHooks
     inline static PFN_slGetPluginJSONConfig_sl1 o_dlssg_slGetPluginJSONConfig_sl1 = nullptr;
     inline static decltype(&slDLSSGSetOptions) o_slDLSSGSetOptions = nullptr;
     inline static decltype(&slDLSSGGetState) o_slDLSSGGetState = nullptr;
-    static inline sl::ViewportHandle lastDlssgViewport {}; // For updating options when we change them
+    // The game's last options as a full struct without its chain, before our changes, and their viewport. Sent again
+    // when we change them. Guarded by dlssgSendMutex, which is held across sending options to Streamline: a game's
+    // options are stored and sent under it, and a resend takes the stored ones and sends them under it, so a resend
+    // never sends options older than the game's last. Only the game's sends wait for it, a resend only tries it:
+    // Streamline calls nothing that takes it, and a game thread waiting on it holds nothing of Streamline's.
+    static inline sl::ViewportHandle lastDlssgViewport {};
     static inline sl::DLSSGOptions lastDlssgOptions {};
+    static inline std::recursive_mutex dlssgSendMutex {};
+
+    // Nvngx_FG::Generation() and SwitchPending() the provider limit was last checked at
+    static inline std::atomic<uint64_t> dlssgProviderState = UINT64_MAX;
+
+    // Provider limit of the count in the options last sent to Streamline
+    static inline std::atomic<int> dlssgSentLimit = 0;
+
+    // Resends waiting for dlssgSendMutex: the provider limit changed, or the menu changed what we apply
+    static inline std::atomic_bool dlssgLimitResendPending = false;
+    static inline std::atomic_bool dlssgMenuResendPending = false;
+
+    static void populateDlssgMfgMax(const sl::ViewportHandle& viewport);
+
+    // eDynamic lets Streamline pick the counts up to its own maximum, a lower provider limit doesn't hold with it
+    static bool dlssgDynamicAllowed(int providerLimit);
+
+    // The game's options with our changes, to Streamline. dlssgSendMutex held.
+    static sl::Result sendDlssgOptions(const sl::ViewportHandle& viewport, sl::DLSSGOptions newOptions);
+
+    // Sends the stored options again for the pending resends, unless another thread sends options now: the pending
+    // ones stay for the next call then
+    static void resendDlssgOptions();
+
+    // Sends the game's options again when the Nvngx provider limit changed since they were sent, so Streamline
+    // lowers the count a switch waits for, and gets the game's count back once a provider allows more. Also does the
+    // menu's resends that couldn't be done right away.
+    static void followDlssgProviderLimit();
 
     static bool hkdlssg_slOnPluginLoad(sl::param::IParameters* params, const char* loaderJSON, const char** pluginJSON);
     static sl::Result hkslSetConstants(const sl::Constants& values, const sl::FrameToken& frame,

@@ -463,11 +463,16 @@ bool DLSSG_Vk::Dispatch()
 
     // Refused options leave the previous ones in place, the frame still goes out with the count it had. Only the menu's
     // live count changes (custom providers) get the fallback, the game's own count isn't ours to restart for or revert.
+    // A count lowered by a provider switch isn't the menu's either, reverting to the applied count would go over the
+    // limit.
     auto& state = State::Instance();
+    FollowProvider();
     const int appliedCount = _framesToInterpolate;
     const int targetCount = TargetCount();
     const bool countChange = appliedCount > 0 && targetCount != appliedCount &&
-                             state.activeFgNvngx == FGNvngxReplacement::Custom && !Config::Instance()->FGFollowsGame();
+                             appliedCount <= _maxInterpolationCount &&
+                             state.activeFgNvngx == FGNvngxReplacement::Custom && !Nvngx_FG::SwitchPending() &&
+                             !Config::Instance()->FGFollowsGame();
 
     // Another fgChanged consumer can have restarted FG before EvaluateState saw the request
     if (_countRestart == CountRestart::Requested && !state.fgChanged)
@@ -543,12 +548,17 @@ bool DLSSG_Vk::TagResources(int fIndex)
             PauseAfterError();
             return false;
         }
+
+        // A provider switch in the evaluate can need them in another layout, it puts them back in this one
+        if (type != FG_ResourceType::UIColor)
+            Nvngx_FG::vkInputTagged(resource->image, resource->layout);
     }
 
     return true;
 }
 
-VkImageLayout DLSSG_Vk::InputCopyLayout() const { return Nvngx_FG::vkInputLayout(); }
+// Streamline's feature can still run on the previous provider while a switch is pending
+VkImageLayout DLSSG_Vk::InputCopyLayout() const { return Nvngx_FG::vkHandlesInputLayout(); }
 
 void DLSSG_Vk::DestroyFGContext() { Disable(); }
 

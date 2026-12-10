@@ -231,8 +231,9 @@ int FlipMeterFG_Dx12::MaxInterpolationCount() const
 
 float FlipMeterFG_Dx12::TargetFps()
 {
-    // The Vulkan output only has the multiplier
-    if (State::Instance().swapchainApi == API::Vulkan || !Nvngx_FG::supportsInterpolationTime())
+    // The Vulkan output only has the multiplier. While a switch is pending the feature can still run on a provider
+    // without InterpolationTime, every provider in use has to take it.
+    if (State::Instance().swapchainApi == API::Vulkan || !Nvngx_FG::supportsInterpolationTimeInUse())
         return 0.0f;
 
     return Config::Instance()->FGFlipMeterTargetFps.value_or_default();

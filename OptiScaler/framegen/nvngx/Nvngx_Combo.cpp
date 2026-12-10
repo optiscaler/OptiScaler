@@ -18,48 +18,18 @@ NVSDK_NGX_Result Nvngx_Combo::D3D12_Init(unsigned long long InApplicationId, con
     return D3D12_Init_Ext(InApplicationId, InApplicationDataPath, InDevice, InSDKVersion, InFeatureInfo);
 }
 
+// The inner providers are inited by Nvngx_FG before this, each once per device
 NVSDK_NGX_Result Nvngx_Combo::D3D12_Init_Ext(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,
                                              ID3D12Device* InDevice, NVSDK_NGX_Version InSDKVersion,
                                              const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
 {
-    auto resultArturs =
-        artursProvider->D3D12_Init_Ext(InApplicationId, InApplicationDataPath, InDevice, InSDKVersion, InFeatureInfo);
-    auto resultFfx =
-        ffxProvider->D3D12_Init_Ext(InApplicationId, InApplicationDataPath, InDevice, InSDKVersion, InFeatureInfo);
-
-    if (resultArturs != NVSDK_NGX_Result_Success || resultFfx != NVSDK_NGX_Result_Success)
-    {
-        return NVSDK_NGX_Result_Fail;
-    }
-
-    return NVSDK_NGX_Result_Success;
+    return isDx12Available() ? NVSDK_NGX_Result_Success : NVSDK_NGX_Result_Fail;
 }
 
-NVSDK_NGX_Result Nvngx_Combo::D3D12_Shutdown()
-{
-    auto resultArturs = artursProvider->D3D12_Shutdown();
-    auto resultFfx = ffxProvider->D3D12_Shutdown();
+// Nvngx_FG shuts the inner providers down, they can be in use on their own
+NVSDK_NGX_Result Nvngx_Combo::D3D12_Shutdown() { return NVSDK_NGX_Result_Success; }
 
-    if (resultArturs != NVSDK_NGX_Result_Success || resultFfx != NVSDK_NGX_Result_Success)
-    {
-        return NVSDK_NGX_Result_Fail;
-    }
-
-    return NVSDK_NGX_Result_Success;
-}
-
-NVSDK_NGX_Result Nvngx_Combo::D3D12_Shutdown1(ID3D12Device* InDevice)
-{
-    auto resultArturs = artursProvider->D3D12_Shutdown1(InDevice);
-    auto resultFfx = ffxProvider->D3D12_Shutdown1(InDevice);
-
-    if (resultArturs != NVSDK_NGX_Result_Success || resultFfx != NVSDK_NGX_Result_Success)
-    {
-        return NVSDK_NGX_Result_Fail;
-    }
-
-    return NVSDK_NGX_Result_Success;
-}
+NVSDK_NGX_Result Nvngx_Combo::D3D12_Shutdown1(ID3D12Device* InDevice) { return NVSDK_NGX_Result_Success; }
 
 NVSDK_NGX_Result Nvngx_Combo::D3D12_GetScratchBufferSize(NVSDK_NGX_Feature InFeatureId,
                                                          const NVSDK_NGX_Parameter* InParameters,
