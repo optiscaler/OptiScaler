@@ -19,6 +19,7 @@
 #include "detours/detours.h"
 #include <shaders/reproject/mouseInputs/InputCollection.h>
 
+#include <atomic>
 #include <intrin.h>
 #include <psapi.h>
 #pragma intrinsic(_ReturnAddress)
@@ -186,9 +187,16 @@ void StreamlineHooks::streamlineLogCallback(sl::LogType type, const char* msg)
         o_logCallback(type, msg);
 }
 
+// A manual hooking game has to hand its D3D / DXGI objects to Streamline itself with slUpgradeInterface
+static std::atomic<bool> slManualHooking = false;
+static std::atomic<bool> slGameUpgraded = false;
+
 sl::Result StreamlineHooks::hkslInit(const sl::Preferences& pref, uint64_t sdkVersion)
 {
     LOG_FUNC();
+
+    slManualHooking = pref.flags & sl::PreferenceFlags::eUseManualHooking;
+    slGameUpgraded = false;
 
     sl::Preferences localPref = pref;
 
@@ -737,6 +745,51 @@ sl::Result StreamlineHooks::hkslSetD3DDevice(void* d3dDevice)
     LOG_FUNC();
     auto result = o_slSetD3DDevice(d3dDevice);
     return result;
+}
+
+// The trampoline the detour leaves in o_slUpgradeInterface goes around the hooks that other plugins put on
+// slUpgradeInterface after Opti. Only the game's calls come through the detour, Opti's own use the trampoline
+static decltype(&slUpgradeInterface) o_slUpgradeInterface = nullptr;
+static bool slUpgradeInterfaceHooked = false;
+
+static sl::Result hkslUpgradeInterface(void** baseInterface)
+{
+    slGameUpgraded = true;
+    return o_slUpgradeInterface(baseInterface);
+}
+
+// FG Input Nvngx: DLSS-G only sees swapchains that are created through Streamline. A manual hooking game that never
+// calls slUpgradeInterface can't hand it one, in that case (or with the quirk) Opti creates the swapchain through it
+bool StreamlineHooks::nvngxUpgrade()
+{
+    if (State::Instance().activeFgInput != FGInput::NvngxFG || o_slUpgradeInterface == nullptr)
+        return false;
+
+    return (State::Instance().gameQuirks & GameQuirk::NvngxSwapchainUpgrade) || (slManualHooking && !slGameUpgraded);
+}
+
+IDXGIFactory2* StreamlineHooks::upgradeFactory(IDXGIFactory* factory)
+{
+    if (o_slUpgradeInterface == nullptr || factory == nullptr)
+        return nullptr;
+
+    // The reference is moved into the proxy and replaced in place, so give it one of its own
+    factory->AddRef();
+    void* object = factory;
+    const auto result = o_slUpgradeInterface(&object);
+
+    if (result != sl::Result::eOk || object == nullptr || object == factory)
+    {
+        LOG_WARN("Nvngx FG: slUpgradeInterface on the factory: {}", magic_enum::enum_name(result));
+        factory->Release();
+        return nullptr;
+    }
+
+    IDXGIFactory2* proxy = nullptr;
+    const auto hr = static_cast<IUnknown*>(object)->QueryInterface(IID_PPV_ARGS(&proxy));
+    static_cast<IUnknown*>(object)->Release();
+
+    return SUCCEEDED(hr) ? proxy : nullptr;
 }
 
 void StreamlineHooks::streamlineLogCallback_sl1(sl1::LogType type, const char* msg)
@@ -2120,6 +2173,12 @@ void StreamlineHooks::unhookInterposer()
     if (o_slSetConstants)
         DetourDetach(&(PVOID&) o_slSetConstants, hkslSetConstants);
 
+    if (slUpgradeInterfaceHooked)
+    {
+        DetourDetach(&(PVOID&) o_slUpgradeInterface, hkslUpgradeInterface);
+        slUpgradeInterfaceHooked = false;
+    }
+
     if (o_slEvaluateFeature)
         DetourDetach(&(PVOID&) o_slEvaluateFeature, hkslEvaluateFeature);
 
@@ -2181,6 +2240,10 @@ void StreamlineHooks::forgetInterposer()
     o_slEvaluateFeature_sl1 = nullptr;
     o_slGetNativeInterface = nullptr;
     o_slSetD3DDevice = nullptr;
+    o_slUpgradeInterface = nullptr;
+    slUpgradeInterfaceHooked = false;
+    slManualHooking = false;
+    slGameUpgraded = false;
     o_slGetNewFrameToken = nullptr;
     o_slIsFeatureSupported = nullptr;
     o_slIsFeatureLoaded = nullptr;
@@ -2264,6 +2327,8 @@ void StreamlineHooks::hookInterposer(HMODULE slInterposer)
                 KernelBaseProxy::GetProcAddress_()(slInterposer, "slGetNativeInterface"));
             o_slSetD3DDevice = reinterpret_cast<decltype(&slSetD3DDevice)>(
                 KernelBaseProxy::GetProcAddress_()(slInterposer, "slSetD3DDevice"));
+            o_slUpgradeInterface = reinterpret_cast<decltype(&slUpgradeInterface)>(
+                KernelBaseProxy::GetProcAddress_()(slInterposer, "slUpgradeInterface"));
             o_slGetNewFrameToken = reinterpret_cast<decltype(&slGetNewFrameToken)>(
                 KernelBaseProxy::GetProcAddress_()(slInterposer, "slGetNewFrameToken")); // Not hooked
 
@@ -2308,6 +2373,12 @@ void StreamlineHooks::hookInterposer(HMODULE slInterposer)
 
                     if (o_slSetConstants != nullptr)
                         DetourAttach(&(PVOID&) o_slSetConstants, hkslSetConstants);
+                }
+
+                if (o_slUpgradeInterface != nullptr && State::Instance().activeFgInput == FGInput::NvngxFG)
+                {
+                    DetourAttach(&(PVOID&) o_slUpgradeInterface, hkslUpgradeInterface);
+                    slUpgradeInterfaceHooked = true;
                 }
 
                 if (State::Instance().activeFgInput == FGInput::DLSSG)
