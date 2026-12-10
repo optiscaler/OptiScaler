@@ -19,7 +19,6 @@
 #include "detours/detours.h"
 #include <shaders/reproject/mouseInputs/InputCollection.h>
 
-#include <atomic>
 #include <intrin.h>
 #include <psapi.h>
 #pragma intrinsic(_ReturnAddress)
@@ -187,16 +186,9 @@ void StreamlineHooks::streamlineLogCallback(sl::LogType type, const char* msg)
         o_logCallback(type, msg);
 }
 
-// A manual hooking game has to hand its D3D / DXGI objects to Streamline itself with slUpgradeInterface
-static std::atomic<bool> slManualHooking = false;
-static std::atomic<bool> slGameUpgraded = false;
-
 sl::Result StreamlineHooks::hkslInit(const sl::Preferences& pref, uint64_t sdkVersion)
 {
     LOG_FUNC();
-
-    slManualHooking = pref.flags & sl::PreferenceFlags::eUseManualHooking;
-    slGameUpgraded = false;
 
     sl::Preferences localPref = pref;
 
@@ -747,26 +739,17 @@ sl::Result StreamlineHooks::hkslSetD3DDevice(void* d3dDevice)
     return result;
 }
 
-// The trampoline the detour leaves in o_slUpgradeInterface goes around the hooks that other plugins put on
-// slUpgradeInterface after Opti. Only the game's calls come through the detour, Opti's own use the trampoline
-static decltype(&slUpgradeInterface) o_slUpgradeInterface = nullptr;
-static bool slUpgradeInterfaceHooked = false;
-
-static sl::Result hkslUpgradeInterface(void** baseInterface)
-{
-    slGameUpgraded = true;
-    return o_slUpgradeInterface(baseInterface);
-}
-
-// FG Input Nvngx: DLSS-G only sees swapchains that are created through Streamline. A manual hooking game that never
-// calls slUpgradeInterface can't hand it one, in that case (or with the quirk) Opti creates the swapchain through it
 bool StreamlineHooks::nvngxUpgrade()
 {
-    if (State::Instance().activeFgInput != FGInput::NvngxFG || o_slUpgradeInterface == nullptr)
-        return false;
-
-    return (State::Instance().gameQuirks & GameQuirk::NvngxSwapchainUpgrade) || (slManualHooking && !slGameUpgraded);
+    return State::Instance().activeFgInput == FGInput::NvngxFG &&
+           (State::Instance().gameQuirks & GameQuirk::NvngxSwapchainUpgrade);
 }
+
+// Nothing calls the detour, Detours just needs one. What matters is the trampoline it leaves in o_slUpgradeInterface,
+// it goes around the hooks that other plugins put on slUpgradeInterface after Opti
+static decltype(&slUpgradeInterface) o_slUpgradeInterface = nullptr;
+
+static sl::Result hkslUpgradeInterface(void** baseInterface) { return o_slUpgradeInterface(baseInterface); }
 
 IDXGIFactory2* StreamlineHooks::upgradeFactory(IDXGIFactory* factory)
 {
@@ -2173,11 +2156,8 @@ void StreamlineHooks::unhookInterposer()
     if (o_slSetConstants)
         DetourDetach(&(PVOID&) o_slSetConstants, hkslSetConstants);
 
-    if (slUpgradeInterfaceHooked)
-    {
+    if (o_slUpgradeInterface && nvngxUpgrade())
         DetourDetach(&(PVOID&) o_slUpgradeInterface, hkslUpgradeInterface);
-        slUpgradeInterfaceHooked = false;
-    }
 
     if (o_slEvaluateFeature)
         DetourDetach(&(PVOID&) o_slEvaluateFeature, hkslEvaluateFeature);
@@ -2241,9 +2221,6 @@ void StreamlineHooks::forgetInterposer()
     o_slGetNativeInterface = nullptr;
     o_slSetD3DDevice = nullptr;
     o_slUpgradeInterface = nullptr;
-    slUpgradeInterfaceHooked = false;
-    slManualHooking = false;
-    slGameUpgraded = false;
     o_slGetNewFrameToken = nullptr;
     o_slIsFeatureSupported = nullptr;
     o_slIsFeatureLoaded = nullptr;
@@ -2375,11 +2352,8 @@ void StreamlineHooks::hookInterposer(HMODULE slInterposer)
                         DetourAttach(&(PVOID&) o_slSetConstants, hkslSetConstants);
                 }
 
-                if (o_slUpgradeInterface != nullptr && State::Instance().activeFgInput == FGInput::NvngxFG)
-                {
+                if (o_slUpgradeInterface != nullptr && nvngxUpgrade())
                     DetourAttach(&(PVOID&) o_slUpgradeInterface, hkslUpgradeInterface);
-                    slUpgradeInterfaceHooked = true;
-                }
 
                 if (State::Instance().activeFgInput == FGInput::DLSSG)
                 {

@@ -145,6 +145,13 @@ const std::vector<GameConfig> gameConfigs = {
         .quirks = { HideFsr4 },
     },
 
+    // Keeper, Witchfire, Satisfactory, The Sinking City Remastered
+    // FG Input Nvngx: they present on an XeFG / FSR FG swapchain and never hand a swapchain to Streamline
+    {
+        .ueExes = { "keeper", "witchfire", "factorygamesteam", "thesinkingcityremastered" },
+        .quirks = { NvngxSwapchainUpgrade },
+    },
+
     // Red Dead Redemption 2
     // Spoofing causes FSR2 inputs crash, DLSS inputs need OptiPatcher to avoid artifacts/crashes anyway
     {
