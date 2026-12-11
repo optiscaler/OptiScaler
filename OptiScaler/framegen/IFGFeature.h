@@ -62,6 +62,7 @@ class IFGFeature
     float _cameraUp[BUFFER_COUNT][3] {};       ///< The camera up normalized vector in world space.
     float _cameraRight[BUFFER_COUNT][3] {};    ///< The camera right normalized vector in world space.
     float _cameraForward[BUFFER_COUNT][3] {};  ///< The camera forward normalized vector in world space.
+    uint32_t _cameraSeq[BUFFER_COUNT] = {};    ///< CameraLatch sequence number of the camera, 0 = none
     float _meterFactor[BUFFER_COUNT] = {};
     double _ftDelta[BUFFER_COUNT] = {};
     UINT64 _interpolationWidth[BUFFER_COUNT] = {};
@@ -174,8 +175,9 @@ class IFGFeature
     void SetMVScale(float x, float y, int index = -1);
     void SetCameraValues(float nearValue, float farValue, float vFov, float aspectRatio, float meterFactor = 0.0f,
                          int index = -1);
+    // live: the game thread's camera of a frame that is still being simulated, it runs ahead of the rendered frames
     void SetCameraData(float cameraPosition[3], float cameraUp[3], float cameraRight[3], float cameraForward[3],
-                       int index = -1);
+                       int index = -1, bool live = false);
     void SetFrameTimeDelta(double delta, int index = -1);
     void SetReset(UINT reset, int index = -1);
     void SetInterpolationRect(UINT64 width, UINT height, int index = -1);

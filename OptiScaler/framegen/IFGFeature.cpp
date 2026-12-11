@@ -2,7 +2,10 @@
 #include "IFGFeature.h"
 #include <Config.h>
 #include <low_latency/input/input_common.h>
+#include <low_latency/input/camera_scan.h>
+#include <low_latency/input/ue_camera.h>
 #include <shaders/reproject/Reproject.h>
+#include <shaders/reproject/CameraLatch.h>
 
 int IFGFeature::GetIndex() { return (_frameCount % BUFFER_COUNT); }
 
@@ -236,7 +239,7 @@ void IFGFeature::SetCameraValues(float nearValue, float farValue, float vFov, fl
 }
 
 void IFGFeature::SetCameraData(float cameraPosition[3], float cameraUp[3], float cameraRight[3], float cameraForward[3],
-                               int index)
+                               int index, bool live)
 {
     if (index < 0)
         index = GetIndex();
@@ -245,6 +248,25 @@ void IFGFeature::SetCameraData(float cameraPosition[3], float cameraUp[3], float
     std::memcpy(_cameraUp[index], cameraUp, 3 * sizeof(float));
     std::memcpy(_cameraRight[index], cameraRight, 3 * sizeof(float));
     std::memcpy(_cameraForward[index], cameraForward, 3 * sizeof(float));
+
+    // While Unreal's game thread camera is the publisher, the frame only gets the number of its matched sample
+    uint32_t seq = 0;
+
+    if (UeCamera::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq))
+    {
+        _cameraSeq[index] = seq;
+        return;
+    }
+
+    // The same while a camera found in the game's memory is the publisher; it also learns from every rendered camera
+    if (CameraScan::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq))
+    {
+        _cameraSeq[index] = seq;
+        return;
+    }
+
+    // Reaches the GPU right away, a frame that is presented later can be warped to it
+    _cameraSeq[index] = CameraLatch::getInstance().publish(cameraPosition, cameraRight, cameraUp, cameraForward, live);
 }
 
 void IFGFeature::SetFrameTimeDelta(double delta, int index)
@@ -345,6 +367,8 @@ bool IFGFeature::GetDMFGSupport() const { return _supportsDMFG; }
 
 void IFGFeature::FilloutReprojectionData(FilloutData& data, int fIndex)
 {
+    UeCamera::OnReprojectionFrame();
+
     auto& input = InputCollection::getInstance();
     auto previousIndex = (fIndex + BUFFER_COUNT - 1) % BUFFER_COUNT;
 
@@ -377,4 +401,7 @@ void IFGFeature::FilloutReprojectionData(FilloutData& data, int fIndex)
 
     data.mvScaleX = _mvScaleX[fIndex];
     data.mvScaleY = _mvScaleY[fIndex];
+
+    data.renderedCameraSeq = _cameraSeq[fIndex];
+    data.newestCameraSeq = CameraLatch::getInstance().newestSeq();
 }

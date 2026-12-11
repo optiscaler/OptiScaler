@@ -3,6 +3,8 @@
 #include "swapchain/reprojectionSwapchain.h"
 
 #include <hudfix/Hudfix_Dx12.h>
+#include <shaders/reproject/CameraLatch.h>
+#include <low_latency/input/camera_scan.h>
 #include <hudfix/Hudfix_Dx11.h>
 #include <menu/menu_overlay_dx.h>
 
@@ -27,6 +29,7 @@ void Reprojection_Dx12::ReleaseObjects()
 
     ReleaseFences();
 
+    _cameraGate.reset();
     _renderUI.reset();
     _hudlessCompare.reset();
     _mvFlip.reset();
@@ -135,6 +138,7 @@ bool Reprojection_Dx12::ReleaseSwapchain(HWND hwnd)
     if (hwnd != _hwnd || _hwnd == NULL)
         return false;
 
+    CameraLatch::getInstance().cancelWaits();
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
     ReleaseObjects();
     return true;
@@ -172,6 +176,7 @@ void Reprojection_Dx12::DestroyFGContext()
 
 bool Reprojection_Dx12::Shutdown()
 {
+    CameraLatch::getInstance().cancelWaits();
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
     DestroyFGContext();
     return true;
@@ -198,6 +203,7 @@ void Reprojection_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgCons
     {
         Deactivate();
         ReleaseResourceCopies();
+        _cameraGate.reset();
         _reproject.reset();
     }
 
@@ -287,8 +293,25 @@ bool Reprojection_Dx12::Present()
 
                 ReprojectionParams params {};
 
+                // The GPU waits for the camera of the next frame, not this present
+                bool cameraHeld = false;
+
+                if (_reproject->WantsGameCamera())
+                {
+                    if (_cameraGate == nullptr)
+                        _cameraGate = std::make_unique<CameraGate_Dx12>(_device);
+
+                    cameraHeld =
+                        _cameraGate->Hold(_gameCommandQueue, _cameraSeq[fIndex], Reproject::CameraWaitConfigMs());
+                }
+
                 FilloutData data {};
                 FilloutReprojectionData(data, fIndex);
+
+                // The warp is set up for the camera the GPU waits for, without it the latch pass leaves the frame as
+                // it is. Sequence numbers skip 0
+                if (cameraHeld && !camerawait::Newer(data.newestCameraSeq, data.renderedCameraSeq))
+                    data.newestCameraSeq = data.renderedCameraSeq + 1 != 0 ? data.renderedCameraSeq + 1 : 1;
                 data.depthWidth = (uint32_t) depth->width;
                 data.depthHeight = (uint32_t) depth->height;
 
@@ -314,6 +337,7 @@ bool Reprojection_Dx12::Present()
                 }
 
                 _reproject->FilloutStruct(data, params);
+                CameraScan::OnReprojectionFrame(_reproject->WantsGameCamera(), _reproject->NewerCameraReliable());
                 _reproject->Dispatch((IDXGISwapChain3*) _swapChain, commandList, params, hudless->GetResource(),
                                      hudless->state, depth->GetResource(), depth->state, velocityResource,
                                      velocityState);

@@ -11,6 +11,9 @@ class Sl_Inputs
   private:
     bool infiniteDepth = false;
     sl::EngineType engineType = sl::EngineType::eCount;
+
+    // Camera position added up from the per frame movement, for engines that don't send a usable one
+    double _cameraOrigin[3] {};
     std::atomic<bool> _gameFGOff = false;
     std::atomic<bool> _inputsUntagged = false;
 

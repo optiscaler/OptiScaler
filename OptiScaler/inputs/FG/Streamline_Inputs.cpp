@@ -236,6 +236,16 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
             data.cameraFar = data.cameraNear + 1.0f;
         }
 
+        // UE's cameraFOV is the horizontal angle, the vertical one is in its projection: rows (a 0 0 0) (0 b 0 0)
+        // (jx jy 0 1) (0 0 near 0) with b = 1 / tan(vfov / 2)
+        const auto& viewToClip = data.cameraViewToClip;
+
+        if (!data.orthographicProjection && viewToClip[2].z == 0.0f && viewToClip[2].w == 1.0f &&
+            viewToClip[3].z > 0.0f && viewToClip[3].w == 0.0f && viewToClip[1].y > 0.0f)
+        {
+            data.cameraFOV = 2.0f * std::atan(1.0f / viewToClip[1].y);
+        }
+
         fgOutput->SetCameraValues(data.cameraNear, data.cameraFar, data.cameraFOV, data.cameraAspectRatio, 0.0f);
 
         fgOutput->SetJitter(data.jitterOffset.x, data.jitterOffset.y);
@@ -249,7 +259,50 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
         else
             fgOutput->SetMVScale(data.mvecScale.x, data.mvecScale.y);
 
-        fgOutput->SetCameraData(reinterpret_cast<float*>(&data.cameraPos), reinterpret_cast<float*>(&data.cameraUp),
+        float cameraPos[3] = { data.cameraPos.x, data.cameraPos.y, data.cameraPos.z };
+
+        // UE 5.4+ sends only the float rounding remainder of its double camera position, which doesn't follow the
+        // world. Its prevClipToClip has the real movement, so the position is rebuilt by adding that up. Only the
+        // differences mean anything, the origin is wherever the first frame was.
+        // UE's projection is (a 0 0 0) (0 b 0 0) (jx jy 0 1) (0 0 near 0): the previous camera origin in clip space
+        // is near * row 2 of prevClipToClip, taken back to the current view without the jitter
+        const auto& proj = data.cameraViewToClip;
+        const auto& prevRow = data.prevClipToClip[2];
+
+        const bool unrealProjection = !data.orthographicProjection && proj[2].z == 0.0f && proj[2].w == 1.0f &&
+                                      proj[3].z > 0.0f && proj[3].w == 0.0f && proj[0].x != 0.0f && proj[1].y != 0.0f;
+
+        if (unrealProjection)
+        {
+            const double nearPlane = proj[3].z;
+            const double scale = prevRow.z != 0.0f ? nearPlane / prevRow.z : 0.0;
+
+            // Previous camera origin in the current view space
+            const double prevInView[3] = { scale * prevRow.x / proj[0].x, scale * prevRow.y / proj[1].y,
+                                           scale * prevRow.w };
+
+            const bool usable = scale != 0.0 && std::isfinite(prevInView[0]) && std::isfinite(prevInView[1]) &&
+                                std::isfinite(prevInView[2]);
+
+            // A camera cut has no movement to speak of, the position stays where it was
+            if (usable && data.reset != sl::Boolean::eTrue)
+            {
+                const float* right = reinterpret_cast<const float*>(&data.cameraRight);
+                const float* up = reinterpret_cast<const float*>(&data.cameraUp);
+                const float* forward = reinterpret_cast<const float*>(&data.cameraFwd);
+
+                for (int i = 0; i < 3; i++)
+                    _cameraOrigin[i] -= prevInView[0] * right[i] + prevInView[1] * up[i] + prevInView[2] * forward[i];
+            }
+
+            for (int i = 0; i < 3; i++)
+                cameraPos[i] = static_cast<float>(_cameraOrigin[i]);
+
+            LOG_TRACE("Camera position from prevClipToClip: {:.3f} {:.3f} {:.3f}, game sent: {:.3f} {:.3f} {:.3f}",
+                      cameraPos[0], cameraPos[1], cameraPos[2], data.cameraPos.x, data.cameraPos.y, data.cameraPos.z);
+        }
+
+        fgOutput->SetCameraData(cameraPos, reinterpret_cast<float*>(&data.cameraUp),
                                 reinterpret_cast<float*>(&data.cameraRight), reinterpret_cast<float*>(&data.cameraFwd));
 
         fgOutput->SetReset(data.reset == sl::Boolean::eTrue);

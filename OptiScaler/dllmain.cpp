@@ -44,6 +44,10 @@
 
 #include <nvapi/NvApiHooks.h>
 
+#include <low_latency/input/camera_scan.h>
+#include <low_latency/input/ue_camera.h>
+
+#include <shaders/reproject/CameraGate_Dx12.h>
 #include "spoofing/User32_Spoofing.h"
 
 #include <cwctype>
@@ -2250,6 +2254,14 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
     case DLL_PROCESS_DETACH:
         State::Instance().isShuttingDown = true;
+
+        // Not null: the process is exiting, not just unloading the DLL
+        if (lpReserved != nullptr)
+            CameraGate_Dx12::OnProcessExit();
+
+        // Its threads log, they end before the logger
+        UeCamera::Shutdown();
+        CameraScan::Shutdown();
 
         // Unhooking and cleaning stuff causing issues during shutdown.
         // Disabled for now to check if it cause any issues

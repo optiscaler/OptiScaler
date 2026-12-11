@@ -503,6 +503,28 @@ sl::Result StreamlineHooks::hkslSetFeatureLoaded(sl::Feature feature, bool loade
     return o_slSetFeatureLoaded(feature, loaded);
 }
 
+// The reprojection swapchain hands the game the real backbuffers. Streamline keeps a reference to a tagged backbuffer
+// until the tag is replaced, and ResizeBuffers fails while anything holds one. DLSSG doesn't run when the frames are
+// reprojected, so nothing in Streamline needs that tag
+static const sl::ResourceTag* WithoutBackbufferTag(const sl::ResourceTag* tags, uint32_t& numTags,
+                                                   std::vector<sl::ResourceTag>& kept)
+{
+    if (State::Instance().activeFgInput != FGInput::DLSSG || State::Instance().activeFgOutput != FGOutput::Reprojection)
+        return tags;
+
+    for (uint32_t i = 0; i < numTags; i++)
+    {
+        if (tags[i].type != sl::kBufferTypeBackbuffer)
+            kept.push_back(tags[i]);
+    }
+
+    if (kept.size() == numTags)
+        return tags;
+
+    numTags = static_cast<uint32_t>(kept.size());
+    return kept.data();
+}
+
 sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const sl::ResourceTag* tags,
                                        uint32_t numTags, sl::CommandBuffer* cmdBuffer)
 {
@@ -588,6 +610,12 @@ sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const
         }
     }
 
+    std::vector<sl::ResourceTag> kept;
+    tags = WithoutBackbufferTag(tags, numTags, kept);
+
+    if (numTags == 0)
+        return sl::Result::eOk;
+
     auto result = o_slSetTag(viewport, tags, numTags, cmdBuffer);
     return result;
 }
@@ -669,6 +697,12 @@ sl::Result StreamlineHooks::hkslSetTagForFrame(const sl::FrameToken& frame, cons
             LOG_TRACE("Tagging resource of type: {}", magic_enum::enum_name(typeEnum));
         }
     }
+
+    std::vector<sl::ResourceTag> kept;
+    resources = WithoutBackbufferTag(resources, numResources, kept);
+
+    if (numResources == 0)
+        return sl::Result::eOk;
 
     auto result = o_slSetTagForFrame(frame, viewport, resources, numResources, cmdBuffer);
     return result;

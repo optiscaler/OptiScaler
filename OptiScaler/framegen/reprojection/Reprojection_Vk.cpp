@@ -4,6 +4,8 @@
 #include <Config.h>
 #include <State.h>
 #include <hooks/Vulkan_Hooks.h>
+#include <shaders/reproject/CameraLatch.h>
+#include <low_latency/input/camera_scan.h>
 
 #include <magic_enum.hpp>
 
@@ -168,6 +170,9 @@ VkSemaphore Reprojection_Vk::ReprojectPresent(VkQueue queue, const VkPresentInfo
     if (velocity && velocity->view == VK_NULL_HANDLE)
         velocity.reset();
 
+    // Before the data is filled out, a camera that comes while waiting is the newest one then
+    _reproject->WaitForNewerCamera(_cameraSeq[fIndex]);
+
     FilloutData data {};
     FilloutReprojectionData(data, fIndex);
     data.depthWidth = depth->width;
@@ -182,6 +187,7 @@ VkSemaphore Reprojection_Vk::ReprojectPresent(VkQueue queue, const VkPresentInfo
 
     ReprojectionParams params {};
     _reproject->FilloutStruct(data, params);
+    CameraScan::OnReprojectionFrame(_reproject->WantsGameCamera(), _reproject->NewerCameraReliable());
 
     auto commandIndex = _commandIndex++ % BUFFER_COUNT;
     auto cmdBuffer = BeginCommandBuffer(commandIndex);
@@ -277,6 +283,8 @@ VkSemaphore Reprojection_Vk::ReprojectPresent(VkQueue queue, const VkPresentInfo
 
 void Reprojection_Vk::ReleaseSwapchainResources()
 {
+    CameraLatch::getInstance().cancelWaits();
+
     if (_device == VK_NULL_HANDLE)
         return;
 

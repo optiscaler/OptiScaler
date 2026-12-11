@@ -282,6 +282,44 @@ template <> struct EnumConfig<ReprojectionFill>
     };
 };
 
+// What the presented frame gets warped to
+enum class ReprojectionSource : uint32_t
+{
+    Auto,   // Mouse, Camera while 3rd person is detected
+    Mouse,  // rotation from the mouse movement
+    Camera, // the newest camera the game has given
+};
+
+template <> struct EnumConfig<ReprojectionSource>
+{
+    static constexpr auto default_value = ReprojectionSource::Auto;
+
+    static constexpr std::pair<ReprojectionSource, std::string_view> mapping[] = {
+        { ReprojectionSource::Auto, "auto" },
+        { ReprojectionSource::Mouse, "mouse" },
+        { ReprojectionSource::Camera, "camera" }
+    };
+};
+
+// How much of the camera movement the warp to a newer game camera follows
+enum class ReprojectionCameraTranslation : uint32_t
+{
+    Full,
+    OrbitOnly, // only the movement that comes from the rotation around the orbit pivot
+    None,
+};
+
+template <> struct EnumConfig<ReprojectionCameraTranslation>
+{
+    static constexpr auto default_value = ReprojectionCameraTranslation::Full;
+
+    static constexpr std::pair<ReprojectionCameraTranslation, std::string_view> mapping[] = {
+        { ReprojectionCameraTranslation::Full, "full" },
+        { ReprojectionCameraTranslation::OrbitOnly, "orbit" },
+        { ReprojectionCameraTranslation::None, "none" }
+    };
+};
+
 class Config
 {
   public:
@@ -778,6 +816,16 @@ class Config
     CustomOptional<bool> ReprojectionParallaxAuto { true };   // estimated from the motion vectors
     CustomOptional<float> ReprojectionParallaxScale { 0.0f }; // when not auto, 0 = rotation only
     CustomOptional<bool> ReprojectionThirdPersonDetection { true };
+    CustomOptional<ReprojectionSource> ReprojectionSourceMode { ReprojectionSource::Auto };
+    CustomOptional<ReprojectionCameraTranslation> ReprojectionTranslationMode { ReprojectionCameraTranslation::Full };
+    // Unreal Engine's game thread camera read from memory as the newest camera, auto = in Unreal Engine games
+    CustomOptional<bool, NoDefault> ReprojectionUeGameThreadCamera;
+    // A game's simulation camera searched for in its memory by value, auto = when the warp follows the game camera, no
+    // other source gives it and the render-time camera comes too late
+    CustomOptional<bool, NoDefault> ReprojectionCameraScan;
+    // Longest wait in the present for a game thread camera newer than the rendered one, ms. auto = a share of the
+    // interval between the game thread's cameras (at most 6 ms), 0 = no waiting
+    CustomOptional<float, NoDefault> ReprojectionCameraWaitMs;
 
     // As per
     // https://github.com/artur-graniszewski/dlss-enabler-main/blob/a92464d468eb0d91ae17befa66c6bf6229f20b9f/Utils/DlssgProxy.cpp#L1033

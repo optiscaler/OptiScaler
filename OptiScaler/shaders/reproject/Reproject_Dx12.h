@@ -18,9 +18,16 @@ class Reproject_Dx12 : public Shader_Dx12, public Reproject
 
     // Late latching
     ID3D12PipelineState* _latchPipeline = nullptr;
-    ID3D12Resource* _liveInput = nullptr; // upload heap, persistently mapped, written by the input thread
+    // Upload heap, persistently mapped, written by the input thread and by CameraLatch
+    ID3D12Resource* _liveInput = nullptr;
     void* _liveInputMapped = nullptr;
-    ID3D12Resource* _latchedOutput = nullptr; // rotation rows + used mouse delta, written by the latch pass
+    ID3D12Resource* _latchedOutput = nullptr; // warp transform + debugging, written by the latch pass
+
+    // Depth warp, see reproject_splat.hlsl, R32_UINT of the depth size
+    // Kept in D3D12_RESOURCE_STATE_UNORDERED_ACCESS, only created once the depth warp is used
+    ID3D12PipelineState* _clearPipeline = nullptr;
+    ID3D12PipelineState* _splatPipeline = nullptr;
+    ID3D12Resource* _warpDepth = nullptr;
 
     ID3D12Resource* _buffer[Reproject_NUM_OF_HEAPS] = {};
     ID3D12Resource* _constantBuffers[Reproject_NUM_OF_HEAPS] = {};
@@ -49,7 +56,8 @@ class Reproject_Dx12 : public Shader_Dx12, public Reproject
     uint32_t InNumThreadsX = 16;
     uint32_t InNumThreadsY = 16;
 
-    bool CreateMaskResource(ID3D12Resource** resource, uint32_t width, uint32_t height, const wchar_t* name);
+    bool CreateMaskResource(ID3D12Resource** resource, uint32_t width, uint32_t height, const wchar_t* name,
+                            DXGI_FORMAT format = DXGI_FORMAT_R8_UNORM);
     bool CreateCacheResources(uint32_t size, DXGI_FORMAT colorFormat);
     bool CreateStatsResources();
     void ReleaseCacheResources();

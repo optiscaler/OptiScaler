@@ -24,6 +24,7 @@ cbuffer Params : register(b0)
     float InvTanHalfFovX;
     float InvTanHalfFovY;
 
+    // Rendered camera, with the flips found by the motion vector statistics applied
     float4 CameraRight;
     float4 CameraUp;
     float4 CameraForward;
@@ -60,8 +61,26 @@ cbuffer Params : register(b0)
     uint MvWidth;
     uint MvHeight;
 
-    float OrbitPivotDepth; // distance to the pivot of an orbiting camera in depth units, 0 when there is none
-    float3 _Pad1;
+    float _Pad2;
+    uint LatchSource;       // 0 = mouse, 1 = newest game camera, see reproject_latch.hlsl
+    uint CameraTranslation; // 0 = none, 1 = full, 2 = only the movement the rotation around the orbit pivot causes
+    uint DepthWarp;         // 1 = forward splat of the depth and gather with infill, 0 = rotation only homography
+
+    float4 CameraPosition; // xyz = rendered camera position, world units
+                           // w = world units -> depth units (1 / parallax scale), 0 when not known
+    float4 OrbitOffset;    // xyz = camera position relative to the orbit pivot in (right, up, forward)
+                           // w = xyz units -> depth units, 0 when not known
+
+    float LiveRightSign; // the cameras in LiveInput are raw, these turn them around like the rendered one
+    float LiveUpSign;
+    float LivePositionSign;
+    uint RenderedCameraSeq; // CameraLatch sequence number of the rendered camera
+
+    float MaxCameraMove; // world units, a newer camera further away than this is ignored, 0 = no limit
+    uint TargetCameraSeq; // the camera after the rendered one, 0 = it was not there when the frame was presented
+    float2 _Pad1;
+
+    float4 PivotView; // pivot the 3rd person detection checks, current view space, depth units, w = 1 when there is one
 };
 
 Texture2D<float3> Hudless : register(t0);
@@ -73,10 +92,13 @@ TextureCube<float2> PrevCacheGeo : register(t7);
 // Direction cache, a world space cubemap centered on the camera of the newest rendered frame
 // Color and distance are premultiplied by the confidence stored in Geo.y,
 // so bilinear filtering ignores texels that were never written
+// Vulkan needs all the components of the format written, the alpha is 1
 #ifdef VK_MODE
 [[vk::image_format("rgba16f")]]
-#endif
+RWTexture2DArray<float4> CacheColorOut : register(u4);
+#else
 RWTexture2DArray<float3> CacheColorOut : register(u4);
+#endif
 #ifdef VK_MODE
 [[vk::image_format("rg16f")]]
 #endif
@@ -87,7 +109,7 @@ SamplerState BilinearClampSampler : register(s1);
 // Same as reproject.hlsl
 bool IsDepthCutout(float2 uv)
 {
-    int2 maskPixel = int2(uv * float2(DepthWidth - 1, DepthHeight - 1));
+    int2 maskPixel = clamp(int2(uv * float2(DepthWidth, DepthHeight)), 0, int2(DepthWidth - 1, DepthHeight - 1));
     return DepthMask.Load(int3(maskPixel, 0)) > 0.5f;
 }
 
@@ -156,7 +178,11 @@ void WriteCache(uint3 id, float3 color, float dist, float weight)
     // Also catches NaN and inf from the depth linearization
     dist = (dist >= 0.0f && dist < CacheMaxDistance) ? dist : CacheMaxDistance;
 
+#ifdef VK_MODE
+    CacheColorOut[id] = float4(color * weight, 1.0f);
+#else
     CacheColorOut[id] = color * weight;
+#endif
     CacheGeoOut[id] = float2(dist * weight, weight);
 }
 
@@ -180,7 +206,10 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         float2 uv = ndc * float2(0.5f, -0.5f) + 0.5f;
 
         // Hands and guns stay out of the cache, the area under them is what we need it for
-        if (all(uv > 0.0f) && all(uv < 1.0f) && !IsDepthCutout(uv))
+        // Nor do the outermost pixels of the frame, see FrameBorderPx of reproject.hlsl
+        const float2 border = 2.0f * float2(InvScreenWidth, InvScreenHeight);
+
+        if (all(uv > border) && all(uv < 1.0f - border) && !IsDepthCutout(uv))
         {
             float3 color = Hudless.SampleLevel(BilinearClampSampler, uv, 0.0f);
             WriteCache(id, color, LinearViewZ(uv) / view.z, 1.0f);

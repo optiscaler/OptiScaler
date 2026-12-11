@@ -167,8 +167,14 @@ class Context : public std::enable_shared_from_this<Context>
     // The next frame and the time it should start, not before not_before (the frame rate limit)
     std::pair<FramePtr, Timestamp> prepare_frame(Timestamp not_before);
 
+    // Frames start this much earlier than pacing alone would have them, so they wait that long in the queue. For
+    // something that needs a frame's early results (its camera) before the frame ahead of it is presented
+    static void set_queue_lead(Interval lead_ns) { queue_lead.store((int64_t) lead_ns, std::memory_order_relaxed); }
+
   private:
     friend class Frame;
+
+    static inline std::atomic<int64_t> queue_lead = 0;
 
     struct FrameImpl
     {

@@ -9,6 +9,9 @@
 #include "precompile/reproject_latch_Shader.h"
 #include "precompile/reproject_cache_Shader.h"
 #include "precompile/reproject_stats_Shader.h"
+#include "precompile/reproject_splat_Shader.h"
+#include "precompile/reproject_clear_Shader.h"
+#include "CameraLatch.h"
 
 #include <magic_enum.hpp>
 #include "mouseInputs/RawInputHook.h"
@@ -217,7 +220,8 @@ void Reproject_Dx12::ResourceBarrier(ID3D12GraphicsCommandList* cmdList, ID3D12R
     cmdList->ResourceBarrier(1, &barrier);
 }
 
-bool Reproject_Dx12::CreateMaskResource(ID3D12Resource** resource, uint32_t width, uint32_t height, const wchar_t* name)
+bool Reproject_Dx12::CreateMaskResource(ID3D12Resource** resource, uint32_t width, uint32_t height, const wchar_t* name,
+                                        DXGI_FORMAT format)
 {
     if (*resource != nullptr)
     {
@@ -231,8 +235,8 @@ bool Reproject_Dx12::CreateMaskResource(ID3D12Resource** resource, uint32_t widt
     }
 
     auto heapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
-    auto desc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R8_UNORM, width, height, 1, 1, 1, 0,
-                                             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    auto desc =
+        CD3DX12_RESOURCE_DESC::Tex2D(format, width, height, 1, 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 
     auto result =
         _device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -270,9 +274,9 @@ Reproject_Dx12::Reproject_Dx12(std::string InName, ID3D12Device* InDevice) : Sha
 
     // SRV: Hudless, PresentCopy, Depth, FakePresent, DepthMask, DepthMaskTemp,
     //      PrevCacheColor, PrevCacheGeo, CacheColor, CacheGeo, Velocity
-    // UAV: Present, DepthMaskTemp, DepthMask, Latched, CacheColorOut, CacheGeoOut, Stats
+    // UAV: Present, DepthMaskTemp, DepthMask, Latched, CacheColorOut, CacheGeoOut, Stats, WarpDepth
     // CBV: Params, LiveInput
-    if (!SetupRootSignature(InDevice, 11, 7, 2, 0, 0, 2, samplers))
+    if (!SetupRootSignature(InDevice, 11, 8, 2, 0, 0, 2, samplers))
     {
         LOG_ERROR("Failed to setup root signature");
         return;
@@ -335,10 +339,24 @@ Reproject_Dx12::Reproject_Dx12(std::string InName, ID3D12Device* InDevice) : Sha
         return;
     }
 
+    if (!CreateComputePipeline(InDevice, &_clearPipeline, reproject_clear_cso, sizeof(reproject_clear_cso),
+                               clearShaderCode.c_str()))
+    {
+        LOG_ERROR("[{0}] Failed to create clear compute pipeline", _name);
+        return;
+    }
+
+    if (!CreateComputePipeline(InDevice, &_splatPipeline, reproject_splat_cso, sizeof(reproject_splat_cso),
+                               splatShaderCode.c_str()))
+    {
+        LOG_ERROR("[{0}] Failed to create splat compute pipeline", _name);
+        return;
+    }
+
     if (!CreateStatsResources())
         return;
 
-    // Live mouse input, stays mapped for the whole lifetime so the input thread can write into it at any time
+    // Live mouse input and game camera, stays mapped for the whole lifetime so that they can be written at any time
     auto liveDesc = CD3DX12_RESOURCE_DESC::Buffer(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
     auto result =
         InDevice->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &liveDesc,
@@ -362,8 +380,9 @@ Reproject_Dx12::Reproject_Dx12(std::string InName, ID3D12Device* InDevice) : Sha
 
     std::memset(_liveInputMapped, 0, sizeof(ReprojectionLiveInput));
 
-    // Result of the latch pass, 3 rotation rows + used mouse delta
-    auto latchedDesc = CD3DX12_RESOURCE_DESC::Buffer(4 * sizeof(XMFLOAT4), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    // Result of the latch pass, see reproject_latch.hlsl
+    auto latchedDesc =
+        CD3DX12_RESOURCE_DESC::Buffer(LatchedCount * sizeof(XMFLOAT4), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     auto defaultHeapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_DEFAULT);
     result = InDevice->CreateCommittedResource(&defaultHeapProps, D3D12_HEAP_FLAG_NONE, &latchedDesc,
                                                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&_latchedOutput));
@@ -379,7 +398,11 @@ Reproject_Dx12::Reproject_Dx12(std::string InName, ID3D12Device* InDevice) : Sha
     _init = InitHeaps(InDevice, _frameHeaps, Reproject_NUM_OF_HEAPS);
 
     if (_init)
+    {
         InputCollection::getInstance().registerLiveSink(_liveInputMapped);
+        CameraLatch::getInstance().registerSink(_liveInputMapped);
+        _depthWarpSupported = true;
+    }
 
     // TODO: make this owned or something, so that hooks stay in place if there are
     // two instances of this shader and one gets destroyed
@@ -453,6 +476,14 @@ bool Reproject_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ReprojectionPa
     if (!Config::Instance()->ReprojectionDirectionCache.value_or_default() && _cacheColor[0] != nullptr)
         ReleaseCacheResources();
     auto plan = PlanDispatch(params, cacheReady, velocity != nullptr);
+
+    // Without it the newer camera is still followed, by rotation only
+    if (params.DepthWarp != 0 && !CreateMaskResource(&_warpDepth, params.DepthWidth, params.DepthHeight,
+                                                     L"Reproject_WarpDepth", DXGI_FORMAT_R32_UINT))
+    {
+        params.DepthWarp = 0;
+        params.CameraTranslation = TranslationNone;
+    }
 
     ResourceBarrier(cmdList, currentBuffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     ResourceBarrier(cmdList, realPresent, realPresentState, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -540,10 +571,15 @@ bool Reproject_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ReprojectionPa
                    currentHeap.GetUavCPU(4));
     createArrayUav(plan.cacheUpdate ? _cacheGeo[plan.newestCache] : nullptr, cacheGeoFormat, currentHeap.GetUavCPU(5));
 
+    D3D12_UNORDERED_ACCESS_VIEW_DESC warpDepthUavDesc {};
+    warpDepthUavDesc.Format = DXGI_FORMAT_R32_UINT;
+    warpDepthUavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    _device->CreateUnorderedAccessView(_warpDepth, nullptr, &warpDepthUavDesc, currentHeap.GetUavCPU(7));
+
     D3D12_UNORDERED_ACCESS_VIEW_DESC latchedUavDesc {};
     latchedUavDesc.Format = DXGI_FORMAT_UNKNOWN;
     latchedUavDesc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-    latchedUavDesc.Buffer.NumElements = 4;
+    latchedUavDesc.Buffer.NumElements = LatchedCount;
     latchedUavDesc.Buffer.StructureByteStride = sizeof(XMFLOAT4);
     _device->CreateUnorderedAccessView(_latchedOutput, nullptr, &latchedUavDesc, currentHeap.GetUavCPU(3));
 
@@ -623,8 +659,28 @@ bool Reproject_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ReprojectionPa
     cmdList->SetPipelineState(_latchPipeline);
     cmdList->Dispatch(1, 1, 1);
 
-    auto latchBarrier = CD3DX12_RESOURCE_BARRIER::UAV(_latchedOutput);
-    cmdList->ResourceBarrier(1, &latchBarrier);
+    if (params.DepthWarp != 0)
+    {
+        // Doesn't depend on the latch, one barrier after both
+        cmdList->SetPipelineState(_clearPipeline);
+        cmdList->Dispatch(maskDispatchWidth, maskDispatchHeight, 1);
+
+        D3D12_RESOURCE_BARRIER barriers[] = { CD3DX12_RESOURCE_BARRIER::UAV(_latchedOutput),
+                                              CD3DX12_RESOURCE_BARRIER::UAV(_warpDepth) };
+        cmdList->ResourceBarrier(_countof(barriers), barriers);
+
+        // Forward splat over the depth, reads the latched transform
+        cmdList->SetPipelineState(_splatPipeline);
+        cmdList->Dispatch(maskDispatchWidth, maskDispatchHeight, 1);
+
+        auto splatBarrier = CD3DX12_RESOURCE_BARRIER::UAV(_warpDepth);
+        cmdList->ResourceBarrier(1, &splatBarrier);
+    }
+    else
+    {
+        auto latchBarrier = CD3DX12_RESOURCE_BARRIER::UAV(_latchedOutput);
+        cmdList->ResourceBarrier(1, &latchBarrier);
+    }
 
     cmdList->SetPipelineState(_pipelineState);
 
@@ -695,8 +751,9 @@ ID3D12Resource* Reproject_Dx12::GetCurrentBuffer() { return _buffer[_counter]; }
 
 Reproject_Dx12::~Reproject_Dx12()
 {
-    // Always stop the input thread from writing into the mapped memory
+    // Always stop the input thread and the game from writing into the mapped memory
     InputCollection::getInstance().unregisterLiveSink(_liveInputMapped);
+    CameraLatch::getInstance().unregisterSink(_liveInputMapped);
 
     if (State::Instance().isShuttingDown)
         return;
@@ -708,6 +765,8 @@ Reproject_Dx12::~Reproject_Dx12()
     DeferredRelease::Release(_latchPipeline);
     DeferredRelease::Release(_cachePipeline);
     DeferredRelease::Release(_statsPipeline);
+    DeferredRelease::Release(_clearPipeline);
+    DeferredRelease::Release(_splatPipeline);
     DeferredRelease::Release(_statsOutput);
 
     for (uint32_t i = 0; i < StatsLatency; i++)
@@ -723,6 +782,7 @@ Reproject_Dx12::~Reproject_Dx12()
     DeferredRelease::Release(_latchedOutput);
     DeferredRelease::Release(_depthMaskTemp);
     DeferredRelease::Release(_depthMask);
+    DeferredRelease::Release(_warpDepth);
 
     for (int i = 0; i < Reproject_NUM_OF_HEAPS; i++)
     {

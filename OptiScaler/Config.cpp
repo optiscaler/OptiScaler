@@ -279,6 +279,16 @@ bool Config::Reload(std::filesystem::path iniPath)
             ReprojectionParallaxAuto.set_from_config(readBool("Reprojection", "ParallaxAuto"));
             ReprojectionParallaxScale.set_from_config(readFloat("Reprojection", "ParallaxScale"));
             ReprojectionThirdPersonDetection.set_from_config(readBool("Reprojection", "ThirdPersonDetection"));
+
+            ReprojectionSourceMode.set_from_config(
+                readString("Reprojection", "Source", true).transform(CodeToEnum<ReprojectionSource>));
+
+            ReprojectionTranslationMode.set_from_config(readString("Reprojection", "CameraTranslation", true)
+                                                            .transform(CodeToEnum<ReprojectionCameraTranslation>));
+
+            ReprojectionUeGameThreadCamera.set_from_config(readBool("Reprojection", "UeGameThreadCamera"));
+            ReprojectionCameraScan.set_from_config(readBool("Reprojection", "CameraScan"));
+            ReprojectionCameraWaitMs.set_from_config(readFloat("Reprojection", "CameraWaitMs"));
         }
 
         // FSR FG Inputs
@@ -1550,6 +1560,21 @@ bool Config::SaveIni()
                      GetFloatValue(Instance()->ReprojectionParallaxScale.value_for_config()).c_str());
         ini.SetValue("Reprojection", "ThirdPersonDetection",
                      GetBoolValue(Instance()->ReprojectionThirdPersonDetection.value_for_config()).c_str());
+
+        std::string source =
+            ReprojectionSourceMode.value_for_config().transform(EnumToCode<ReprojectionSource>).value_or("auto");
+        ini.SetValue("Reprojection", "Source", source.c_str());
+
+        std::string translation = ReprojectionTranslationMode.value_for_config()
+                                      .transform(EnumToCode<ReprojectionCameraTranslation>)
+                                      .value_or("auto");
+        ini.SetValue("Reprojection", "CameraTranslation", translation.c_str());
+        ini.SetValue("Reprojection", "UeGameThreadCamera",
+                     GetBoolValue(Instance()->ReprojectionUeGameThreadCamera.value_for_config()).c_str());
+        ini.SetValue("Reprojection", "CameraScan",
+                     GetBoolValue(Instance()->ReprojectionCameraScan.value_for_config()).c_str());
+        ini.SetValue("Reprojection", "CameraWaitMs",
+                     GetFloatValue(Instance()->ReprojectionCameraWaitMs.value_for_config()).c_str());
     }
 
     // OptiFG
