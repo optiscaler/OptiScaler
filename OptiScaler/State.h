@@ -365,6 +365,9 @@ class State
     // the output rate divided by the FG ratio, that would be wrong whenever FG doesn't generate what it's set to
     PresentRateMeter gameFrameRate { 500.0 };
 
+    // When the game's DLSSG evaluated the first generated frame of its latest real frame, Util::GetTimestamp()
+    uint64_t dlssgBatchStartNs = 0;
+
     // What the game requested from DLSSG when it's used as FG Input
     // This might need to get moved to Sl_Inputs
     bool dlssgInputGameEnabled = false;

@@ -1029,7 +1029,10 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_EvaluateFeature(VkCommandBuffer 
             InParameters->Get("DLSSG.MultiFrameIndex", &frameIndex);
 
         if (state.activeFgInput == FGInput::NvngxFG && frameIndex <= 1)
+        {
             state.gameFrameRate.Present(Util::MillisecondsNow());
+            state.dlssgBatchStartNs = Util::GetTimestamp();
+        }
         fgEvalSeen = true;
     }
     else if (fgEvalSeen && ++evalWithoutFG == 6)

@@ -927,6 +927,37 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     return result;
 }
 
+// The game's DLSSG presents its generated frames and then the real one back to back and leaves the spacing to the
+// driver, which doesn't space a custom replacement's on every GPU. Holds the n-th present of a real frame n FPS limit
+// intervals (the limit counts presented frames) after the evaluate of its first generated frame. Measured from there
+// and not from the last present: the presents of a real frame fill its whole period, one that started late would
+// never catch up
+static void PaceDlssgPresent()
+{
+    static uint64_t batchStartNs = 0;
+    static uint32_t index = 0;
+
+    const float fpsLimit = FrameLimit::targetFps();
+    const uint64_t startNs = State::Instance().dlssgBatchStartNs;
+
+    if (fpsLimit <= 0.0f || startNs == 0)
+        return;
+
+    if (startNs != batchStartNs)
+    {
+        batchStartNs = startNs;
+        index = 0;
+    }
+
+    const uint64_t intervalNs = (uint64_t) (1'000'000'000.0 / fpsLimit);
+    const uint64_t deadlineNs = startNs + index++ * intervalNs;
+    const uint64_t nowNs = Util::GetTimestamp();
+
+    // Never longer than an interval, a present that isn't part of the batch mustn't stall the thread
+    if (deadlineNs > nowNs)
+        eepy((int64_t) std::min(deadlineNs - nowNs, intervalNs));
+}
+
 VALIDATE_HOOK(hkvkQueuePresentKHR, PFN_vkQueuePresentKHR)
 static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
 {
@@ -1024,6 +1055,14 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
             fg->Present();
     }
 
+    const bool paceDlssg = !dxgiBacked && !fgPresent && State::Instance().activeFgInput == FGInput::NvngxFG &&
+                           State::Instance().DlssgDetectedInterpolationCount() > 0 &&
+                           Nvngx_FG::ActiveType() == FGNvngxReplacement::Custom;
+
+    // Before the present, after it the first generated frame would still go out right behind the one before it
+    if (paceDlssg)
+        PaceDlssgPresent();
+
     // original call
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     VkResult result;
@@ -1043,7 +1082,7 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
         DeferredRelease::Process();
 
     // The limit counts presented frames, the FG output presents its generated frames from the game's present
-    if (!State::Instance().reflexLimitsFps && !InputCommon::can_limit_fps())
+    if (!paceDlssg && !State::Instance().reflexLimitsFps && !InputCommon::can_limit_fps())
         FrameLimit::sleep(fgPresent && fg->IsActive() && !fg->IsPaused());
 
     // A changed present mode override needs a new swapchain. Out of date from acquire crashes Enshrouded,
