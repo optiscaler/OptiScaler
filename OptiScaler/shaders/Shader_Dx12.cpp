@@ -35,7 +35,7 @@ DXGI_FORMAT Shader_Dx12::TranslateTypelessFormats(DXGI_FORMAT format)
         return DXGI_FORMAT_R16G16B16A16_FLOAT;
 
     case DXGI_FORMAT_R10G10B10A2_TYPELESS:
-        return DXGI_FORMAT_R10G10B10A2_UINT;
+        return DXGI_FORMAT_R10G10B10A2_UNORM;
 
     case DXGI_FORMAT_R8G8B8A8_TYPELESS:
         return DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -99,9 +99,17 @@ bool Shader_Dx12::CreateComputePipeline(ID3D12Device* device, ID3D12PipelineStat
 {
     ComPtr<ID3DBlob> shaderBlob;
 
-    // Compile if not using precompiled
-    if (!Config::Instance()->UsePrecompiledShaders.value_or_default() && source)
-        shaderBlob = CompileShader(source, "CSMain", "cs_5_0");
+    // Compile if not using precompiled or when there is no precompiled version
+    const bool hasPrecompiled = bytecode != nullptr && bytecodeSize > 0;
+
+    if ((!hasPrecompiled || !Config::Instance()->UsePrecompiledShaders.value_or_default()) && source)
+        shaderBlob.Attach(CompileShader(source, "CSMain", "cs_5_0"));
+
+    if (!hasPrecompiled && shaderBlob.Get() == nullptr)
+    {
+        LOG_ERROR("[{0}] No precompiled shader and the compilation failed", _name);
+        return false;
+    }
 
     return CreateComputeShader(device, _rootSignature, pipelineState, shaderBlob.Get(),
                                CD3DX12_SHADER_BYTECODE(bytecode, bytecodeSize));

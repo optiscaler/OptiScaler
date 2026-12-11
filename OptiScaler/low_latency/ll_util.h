@@ -57,20 +57,34 @@ void tonvss(NvAPI_ShortString nvss, std::string str);
         return fakenvapi::idToFuncMapping.insert({ id, (void*) nvapi_calls::method }).first->second;
 
 // https://learn.microsoft.com/en-us/windows/win32/sync/using-waitable-timer-objects
+// The timer is per thread. A shared auto-reset timer wakes only one of the threads waiting on it and the others
+// block in the INFINITE wait forever, a second thread's SetWaitableTimerEx also moves the first one's due time.
+
 inline int timer_sleep(int64_t hundred_ns)
 {
-    static HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    struct ThreadTimer
+    {
+        HANDLE handle = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+
+        ~ThreadTimer()
+        {
+            if (handle)
+                CloseHandle(handle);
+        }
+    };
+
+    static thread_local ThreadTimer timer;
     LARGE_INTEGER due_time;
 
     due_time.QuadPart = -hundred_ns;
 
-    if (!timer)
+    if (!timer.handle)
         return 1;
 
-    if (!SetWaitableTimerEx(timer, &due_time, 0, NULL, NULL, NULL, 0))
+    if (!SetWaitableTimerEx(timer.handle, &due_time, 0, NULL, NULL, NULL, 0))
         return 2;
 
-    if (WaitForSingleObject(timer, INFINITE) != WAIT_OBJECT_0)
+    if (WaitForSingleObject(timer.handle, INFINITE) != WAIT_OBJECT_0)
         return 3;
 
     return 0;

@@ -7,6 +7,7 @@
 #include <ankerl/unordered_dense.h>
 #include <misc/IdentifyGpu.h>
 #include <framegen/nvngx/Nvngx_FG.h>
+#include <upscalers/nvngx/Nvngx_RR.h>
 
 /// @brief Calculates the resolution scaling ratio override based on the provided quality level and current
 /// configuration.
@@ -336,16 +337,17 @@ NVSDK_NGX_Result NVNGX_Parameters::Get(const char* key, ID3D12Resource** value) 
 
 void NVNGX_Parameters::Reset()
 {
-    if (!m_values.empty())
-    {
-        // Preserve usage type if set
-        uint32_t allocType = NGX_AllocTypes::Unknown;
-        NVSDK_NGX_Result result = Get(NGX_AllocTypes::AllocKey.data(), &allocType);
-        m_values.clear();
+    // Preserve usage type if set
+    uint32_t allocType = NGX_AllocTypes::Unknown;
+    NVSDK_NGX_Result result = Get(NGX_AllocTypes::AllocKey.data(), &allocType);
 
-        if (result != NVSDK_NGX_Result_Fail)
-            Set(NGX_AllocTypes::AllocKey.data(), allocType);
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_values.clear();
     }
+
+    if (result != NVSDK_NGX_Result_Fail)
+        Set(NGX_AllocTypes::AllocKey.data(), allocType);
 
     LOG_DEBUG("Start");
 
@@ -355,8 +357,42 @@ void NVNGX_Parameters::Reset()
     LOG_DEBUG("End");
 }
 
+void NVNGX_Parameters::CopyTo(NVSDK_NGX_Parameter* target) const
+{
+    if (target == nullptr || target == this)
+        return;
+
+    // Copied out first, the target's Set runs without this table's lock held
+    std::vector<std::pair<std::string, Parameter>> values;
+
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        values.assign(m_values.begin(), m_values.end());
+    }
+
+    for (const auto& [key, value] : values)
+    {
+        if (key == NGX_AllocTypes::AllocKey || key == "OptiScaler")
+            continue;
+
+        if (value.key == typeid(float).hash_code())
+            target->Set(key.c_str(), value.values.f);
+        else if (value.key == typeid(double).hash_code())
+            target->Set(key.c_str(), value.values.d);
+        else if (value.key == typeid(int).hash_code())
+            target->Set(key.c_str(), value.values.i);
+        else if (value.key == typeid(unsigned int).hash_code())
+            target->Set(key.c_str(), value.values.ui);
+        else if (value.key == typeid(unsigned long long).hash_code())
+            target->Set(key.c_str(), value.values.ull);
+        else if (value.key == typeid(void*).hash_code())
+            target->Set(key.c_str(), value.values.vp);
+    }
+}
+
 std::vector<std::string> NVNGX_Parameters::enumerate() const
 {
+    const std::lock_guard<std::mutex> lock(m_mutex);
     std::vector<std::string> keys;
     for (auto& value : m_values)
     {
@@ -814,7 +850,7 @@ void InitNGXParameters(NVSDK_NGX_Parameter* InParams, API api)
         int countMax = 1;
 
         if (State::Instance().activeFgNvngx != FGNvngxReplacement::None)
-            countMax = std::max(1, Nvngx_FG::getMaxFakeFramesCount());
+            countMax = Nvngx_FG::streamlineMaxFakeFramesCount(api);
         else
             InParams->Get("DLSSG.MultiFrameCountMax", &countMax);
 
@@ -833,6 +869,9 @@ void InitNGXParameters(NVSDK_NGX_Parameter* InParams, API api)
             InParams->Set("FrameGeneration.MinDriverVersionMajor", 0);
         }
     }
+
+    // Ray reconstruction is available when it doesn't run on NVIDIA's DLSSD
+    Nvngx_RR::PopulateParameters(InParams, api);
 }
 
 NVNGX_Parameters* GetNGXParameters(API api, bool isPersistent)

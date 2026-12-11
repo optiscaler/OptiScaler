@@ -82,6 +82,8 @@ class InputCommon
     // it last marked
     inline static std::atomic<ID3D12CommandQueue*> xefg_present_queue = nullptr;
     inline static std::atomic_uint64_t xefg_frame_id = 0;
+    // The present any XeFG (also one OptiScaler doesn't own) last sent its XeLL markers on, 0 = never
+    inline static std::atomic_uint64_t xefg_marker_present = 0;
     // Time the output's last sleep took, for XeFG's Dynamic MFG (the frame time it doesn't need)
     inline static std::atomic<double> last_sleep_ms = 0.0;
 
@@ -112,6 +114,7 @@ class InputCommon
     static bool update_low_latency_tech(IUnknown* pDevice, API api, std::optional<LowLatencyMode> mode = std::nullopt);
     static void add_marker_to_report(const MarkerParams& marker_params);
     static bool copy_frame_reports(FrameReport* reports); // NVAPI_BUFFER_SIZE reports, oldest first
+    static bool output_latency(NV_LATENCY_RESULT_PARAMS* latency_params);
 
     // The API of the call's device
     static API device_api(const InputContext& inputContext, IUnknown* pDevice);
@@ -162,6 +165,9 @@ class InputCommon
     // Called on every present: Force State and OptiScaler's FPS limit for the active output. The Reflex output is
     // limited through the Reflex hooks.
     static void update();
+
+    // Vulkan outputs work on the game's device, they go before it
+    static void vk_device_destroyed(void* device);
     static bool can_limit_fps() { return limits_fps; }
 
     // OptiScaler's own frame generation presenter (FSR-FG, XeFG) gives the Reflex output the async calls DLSSG makes,
@@ -171,6 +177,8 @@ class InputCommon
     // The game's DLSSG presents through the wrapped swapchain, AntiLag 2 gets the frame type of each present there
     static bool dlssg_types_presents();
     static void dlssg_present();
+    // The flip meter output presents its frames itself and knows the type of each one, for AntiLag 2
+    static void fg_frame_type(bool interpolated);
 
     // The Reflex output reports that frame multiplier to the driver (Reflex Sync), which then applies the FPS limit
     // to the output frames itself

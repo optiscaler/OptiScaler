@@ -5,9 +5,10 @@
 
 #include "NVNGX_DLSS.h"
 #include <framegen/nvngx/Nvngx_FG.h>
+#include <upscalers/nvngx/Nvngx_RR.h>
 #include <inputs/FG/Upscaler_Inputs_Vk.h>
 #include "NVNGX_Parameter.h"
-#include "proxies/NVNGX_Proxy.h"
+#include "proxies/Nvngx_Proxy.h"
 
 #include "upscalers/FeatureProvider_Vk.h"
 
@@ -19,14 +20,15 @@
 VkInstance vkInstance;
 VkPhysicalDevice vkPD;
 VkDevice vkDevice;
+static std::atomic<bool> _vkDeviceDestroyed { false };
 PFN_vkGetInstanceProcAddr vkGIPA;
 PFN_vkGetDeviceProcAddr vkGDPA;
 
 static ankerl::unordered_dense::map<unsigned int, ContextData<IFeature_Vk>> VkContexts;
 static int evalCounter = 0;
 static bool shutdown = false;
-static bool _skipInit = false;
-static wchar_t const** paths;
+static thread_local bool _skipInit = false;
+static NVNGXClients _clients;
 
 class ScopedInitVk
 {
@@ -43,104 +45,19 @@ class ScopedInitVk
     ~ScopedInitVk() { _skipInit = previousState; }
 };
 
+// A DLSSG replacement for Vulkan is active, NVIDIA's DLSSG answers its queries itself
+static bool ReplacementOnVulkan()
+{
+    // Availability first, it picks the provider and can fall back to NVIDIA's
+    return Nvngx_FG::isVulkanAvailable() && Nvngx_FG::ActiveType() != FGNvngxReplacement::None;
+}
+
 static void UpdateInitPaths(NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
 {
-    State::Instance().NVNGX_FeatureInfo_Paths.clear();
-
-    if (InFeatureInfo != nullptr)
-    {
-        auto exePath = Util::ExePath().remove_filename();
-
-        std::optional<std::filesystem::path> nvngxDlssPath = std::nullopt;
-        std::optional<std::filesystem::path> nvngxDlssDPath = std::nullopt;
-        std::optional<std::filesystem::path> nvngxDlssGPath = std::nullopt;
-
-        // Check DLSS path
-        if (State::Instance().NVNGX_DLSS_Path.has_value())
-        {
-            nvngxDlssPath = std::filesystem::path(State::Instance().NVNGX_DLSS_Path.value());
-        }
-        else
-        {
-            auto path = Util::FindFilePath(exePath, "nvngx_dlss.dll");
-
-            if (path.has_value())
-                nvngxDlssPath = path.value();
-        }
-
-        // Check DLSS-D path
-        if (State::Instance().NVNGX_DLSSD_Path.has_value())
-        {
-            nvngxDlssDPath = std::filesystem::path(State::Instance().NVNGX_DLSSD_Path.value());
-        }
-        else
-        {
-            auto path = Util::FindFilePath(exePath, "nvngx_dlssd.dll");
-
-            if (path.has_value())
-                nvngxDlssDPath = path.value();
-        }
-
-        // Check DLSS-G path
-        if (State::Instance().NVNGX_DLSSG_Path.has_value())
-        {
-            nvngxDlssGPath = std::filesystem::path(State::Instance().NVNGX_DLSSG_Path.value());
-        }
-        else
-        {
-            auto path = Util::FindFilePath(exePath, "nvngx_dlssg.dll");
-
-            if (path.has_value())
-                nvngxDlssGPath = path.value();
-        }
-
-        // Override locations
-        if (Config::Instance()->DLSSFeaturePath.has_value())
-            State::Instance().NVNGX_FeatureInfo_Paths.push_back(Config::Instance()->DLSSFeaturePath.value());
-
-        // If DLSS path is overriden
-        if (Config::Instance()->NVNGX_DLSS_Library.has_value() && nvngxDlssPath.has_value())
-            State::Instance().NVNGX_FeatureInfo_Paths.push_back(nvngxDlssPath.value().parent_path().wstring());
-
-        // OptiDll Path
-        State::Instance().NVNGX_FeatureInfo_Paths.push_back(Config::Instance()->MainDllPath.value());
-
-        // WAR: Doom Ethernal is sending junk data
-        if (InFeatureInfo->PathListInfo.Length < 10)
-        {
-            // Original paths from NVNGX
-            for (size_t i = 0; i < InFeatureInfo->PathListInfo.Length; i++)
-            {
-                const wchar_t* path = InFeatureInfo->PathListInfo.Path[i];
-                State::Instance().NVNGX_FeatureInfo_Paths.push_back(std::wstring(path));
-            }
-        }
-
-        // Exe path
-        State::Instance().NVNGX_FeatureInfo_Paths.push_back(exePath.wstring());
-
-        // If DLSS path is not overriden
-        if (!Config::Instance()->NVNGX_DLSS_Library.has_value() && nvngxDlssPath.has_value())
-            State::Instance().NVNGX_FeatureInfo_Paths.push_back(nvngxDlssPath.value().parent_path().wstring());
-
-        // Add found locations
-        if (nvngxDlssDPath.has_value())
-            State::Instance().NVNGX_FeatureInfo_Paths.push_back(nvngxDlssDPath.value().parent_path().wstring());
-
-        if (nvngxDlssGPath.has_value())
-            State::Instance().NVNGX_FeatureInfo_Paths.push_back(nvngxDlssGPath.value().parent_path().wstring());
-
-        // Build pointer array
-        paths = new const wchar_t*[State::Instance().NVNGX_FeatureInfo_Paths.size()];
-        for (size_t i = 0; i < State::Instance().NVNGX_FeatureInfo_Paths.size(); ++i)
-        {
-            paths[i] = State::Instance().NVNGX_FeatureInfo_Paths[i].c_str();
-            LOG_DEBUG("Feature Path [{}]: {}", i, wstring_to_string(State::Instance().NVNGX_FeatureInfo_Paths[i]));
-        }
-
-        InFeatureInfo->PathListInfo.Path = paths;
-        InFeatureInfo->PathListInfo.Length = (int) State::Instance().NVNGX_FeatureInfo_Paths.size();
-    }
+    // WAR: Doom Ethernal is sending junk data
+    NVSDK_NGX_PathListInfo noPaths {};
+    NVNGXProxy::SetFeaturePaths(InFeatureInfo,
+                                InFeatureInfo->PathListInfo.Length < 10 ? &InFeatureInfo->PathListInfo : &noPaths);
 }
 
 NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_Ext2(
@@ -149,6 +66,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_Ext2(
     NVSDK_NGX_Version InSDKVersion, const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
 {
     LOG_FUNC();
+    _clients.Add(_ReturnAddress());
 
     NVSDK_NGX_FeatureCommonInfo localFeatureInfo = {};
 
@@ -161,7 +79,6 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_Ext2(
     State::Instance().NVNGX_ApplicationId = InApplicationId;
     State::Instance().NVNGX_ApplicationDataPath = std::wstring(InApplicationDataPath);
     State::Instance().NVNGX_Version = InSDKVersion;
-    State::Instance().NVNGX_FeatureInfo = &localFeatureInfo;
     State::Instance().NVNGX_Version = InSDKVersion;
 
     if (Config::Instance()->DLSSEnabled.value_or_default() && !_skipInit)
@@ -187,18 +104,24 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_Ext2(
     if (InFeatureInfo != nullptr && InSDKVersion > 0x0000013)
         State::Instance().NVNGX_Logger = InFeatureInfo->LoggingInfo;
 
-    // Streamline initializes NGX for DLSSG with the device the game's DLSS already did
-    if (State::Instance().activeFgNvngx != FGNvngxReplacement::None)
+    // Streamline initializes NGX for DLSSG with the device the game's DLSS already did. Recorded for providers
+    // picked later, NVIDIA's DLSSG included.
+    if (Nvngx_FG::Managed())
     {
         Nvngx_FG::VULKAN_Init_Ext2(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InGIPA, InGDPA,
                                    InSDKVersion, &localFeatureInfo);
     }
 
-    if (State::Instance().nvngxVkInited && InInstance == vkInstance && InDevice == vkDevice && InPD == vkPD)
+    if (State::Instance().nvngxVkInited && InInstance == vkInstance && InDevice == vkDevice && InPD == vkPD &&
+        !_vkDeviceDestroyed)
     {
         LOG_WARN("NVNGX already inited");
         return NVSDK_NGX_Result_Success;
     }
+
+    // Before the parameter maps, they report what the custom DLSSD gives
+    if (auto customRR = Nvngx_RR::Selected(API::Vulkan); customRR != nullptr)
+        customRR->InitVulkan(InInstance, InPD, InDevice, InGIPA, InGDPA);
 
     LOG_INFO("AppId: {0}", InApplicationId);
     LOG_INFO("SDK: {0:x}", (unsigned int) InSDKVersion);
@@ -220,6 +143,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_Ext2(
     {
         LOG_INFO("InDevice exist!");
         vkDevice = InDevice;
+        _vkDeviceDestroyed = false;
     }
 
     if (InGDPA)
@@ -258,6 +182,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_Ext(unsigned long long InAp
                                                          const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
 {
     LOG_FUNC();
+    _clients.Add(_ReturnAddress());
 
     NVSDK_NGX_FeatureCommonInfo localFeatureInfo = {};
 
@@ -302,6 +227,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_ProjectID_Ext(
     const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
 {
     LOG_FUNC();
+    _clients.Add(_ReturnAddress());
 
     NVSDK_NGX_FeatureCommonInfo localFeatureInfo = {};
 
@@ -344,19 +270,26 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_ProjectID_Ext(
     return result;
 }
 
+NVSDK_NGX_Result NVNGXVkInputInit(const char* InProjectId, NVSDK_NGX_EngineType InEngineType,
+                                  const char* InEngineVersion, const wchar_t* InApplicationDataPath,
+                                  VkInstance InInstance, VkPhysicalDevice InPD, VkDevice InDevice,
+                                  PFN_vkGetInstanceProcAddr InGIPA, PFN_vkGetDeviceProcAddr InGDPA,
+                                  NVSDK_NGX_Version InSDKVersion, const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
+{
+    ScopedInitVk scopedInit {};
+    return NVSDK_NGX_VULKAN_Init_ProjectID_Ext(InProjectId, InEngineType, InEngineVersion, InApplicationDataPath,
+                                               InInstance, InPD, InDevice, InGIPA, InGDPA, InSDKVersion, InFeatureInfo);
+}
+
 NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init(unsigned long long InApplicationId,
                                                      const wchar_t* InApplicationDataPath, VkInstance InInstance,
                                                      VkPhysicalDevice InPD, VkDevice InDevice,
-                                                     PFN_vkGetInstanceProcAddr InGIPA, PFN_vkGetDeviceProcAddr InGDPA,
-                                                     const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo,
                                                      NVSDK_NGX_Version InSDKVersion)
 {
     LOG_FUNC();
+    _clients.Add(_ReturnAddress());
 
     NVSDK_NGX_FeatureCommonInfo localFeatureInfo = {};
-
-    if (InFeatureInfo != nullptr)
-        std::memcpy(&localFeatureInfo, InFeatureInfo, sizeof(NVSDK_NGX_FeatureCommonInfo));
 
     if (!_skipInit)
         UpdateInitPaths(&localFeatureInfo);
@@ -369,11 +302,21 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init(unsigned long long InApplic
         if (NVNGXProxy::NVNGXModule() == nullptr)
             NVNGXProxy::InitNVNGX();
 
-        if (NVNGXProxy::NVNGXModule() != nullptr && NVNGXProxy::VULKAN_Init() != nullptr)
+        if (NVNGXProxy::NVNGXModule() != nullptr && NVNGXProxy::VULKAN_Init_Ext() != nullptr)
+        {
+            LOG_INFO("calling NVNGXProxy::VULKAN_Init_Ext");
+            auto result = NVNGXProxy::VULKAN_Init_Ext()(InApplicationId, InApplicationDataPath, InInstance, InPD,
+                                                        InDevice, InSDKVersion, &localFeatureInfo);
+            LOG_INFO("NVNGXProxy::VULKAN_Init_Ext result: {0:X}", (UINT) result);
+
+            if (result == NVSDK_NGX_Result_Success)
+                NVNGXProxy::SetVulkanInited(true);
+        }
+        else if (NVNGXProxy::NVNGXModule() != nullptr && NVNGXProxy::VULKAN_Init() != nullptr)
         {
             LOG_INFO("calling NVNGXProxy::VULKAN_Init");
             auto result = NVNGXProxy::VULKAN_Init()(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice,
-                                                    InGIPA, InGDPA, &localFeatureInfo, InSDKVersion);
+                                                    InSDKVersion);
             LOG_INFO("NVNGXProxy::VULKAN_Init result: {0:X}", (UINT) result);
 
             if (result == NVSDK_NGX_Result_Success)
@@ -381,21 +324,21 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init(unsigned long long InApplic
         }
     }
 
-    Nvngx_FG::VULKAN_Init(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InGIPA, InGDPA,
-                          &localFeatureInfo, InSDKVersion);
+    Nvngx_FG::VULKAN_Init_Ext(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InSDKVersion,
+                              &localFeatureInfo);
 
     ScopedInitVk scopedInit {};
-    return NVSDK_NGX_VULKAN_Init_Ext2(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice, InGIPA,
-                                      InGDPA, InSDKVersion, InFeatureInfo);
+    return NVSDK_NGX_VULKAN_Init_Ext2(InApplicationId, InApplicationDataPath, InInstance, InPD, InDevice,
+                                      vkGetInstanceProcAddr, vkGetDeviceProcAddr, InSDKVersion, &localFeatureInfo);
 }
 
-NVSDK_NGX_API NVSDK_NGX_Result
-NVSDK_NGX_VULKAN_Init_ProjectID(const char* InProjectId, NVSDK_NGX_EngineType InEngineType, const char* InEngineVersion,
-                                const wchar_t* InApplicationDataPath, VkInstance InInstance, VkPhysicalDevice InPD,
-                                VkDevice InDevice, PFN_vkGetInstanceProcAddr InGIPA, PFN_vkGetDeviceProcAddr InGDPA,
-                                NVSDK_NGX_Version InSDKVersion, const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
+NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Init_ProjectID(
+    const char* InProjectId, NVSDK_NGX_EngineType InEngineType, const char* InEngineVersion,
+    const wchar_t* InApplicationDataPath, VkInstance InInstance, VkPhysicalDevice InPD, VkDevice InDevice,
+    NVSDK_NGX_Version InSDKVersion, const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
 {
     LOG_FUNC();
+    _clients.Add(_ReturnAddress());
 
     NVSDK_NGX_FeatureCommonInfo localFeatureInfo = {};
 
@@ -416,9 +359,9 @@ NVSDK_NGX_VULKAN_Init_ProjectID(const char* InProjectId, NVSDK_NGX_EngineType In
         if (NVNGXProxy::NVNGXModule() != nullptr && NVNGXProxy::VULKAN_Init_ProjectID() != nullptr)
         {
             LOG_INFO("calling NVNGXProxy::VULKAN_Init_ProjectID");
-            auto result = NVNGXProxy::VULKAN_Init_ProjectID()(InProjectId, InEngineType, InEngineVersion,
-                                                              InApplicationDataPath, InInstance, InPD, InDevice, InGIPA,
-                                                              InGDPA, InSDKVersion, &localFeatureInfo);
+            auto result =
+                NVNGXProxy::VULKAN_Init_ProjectID()(InProjectId, InEngineType, InEngineVersion, InApplicationDataPath,
+                                                    InInstance, InPD, InDevice, InSDKVersion, &localFeatureInfo);
             LOG_INFO("NVNGXProxy::VULKAN_Init_ProjectID result: {0:X}", (UINT) result);
 
             if (result == NVSDK_NGX_Result_Success)
@@ -428,8 +371,8 @@ NVSDK_NGX_VULKAN_Init_ProjectID(const char* InProjectId, NVSDK_NGX_EngineType In
 
     ScopedInitVk scopedInit {};
     return NVSDK_NGX_VULKAN_Init_ProjectID_Ext(InProjectId, InEngineType, InEngineVersion, InApplicationDataPath,
-                                               InInstance, InPD, InDevice, InGIPA, InGDPA, InSDKVersion,
-                                               &localFeatureInfo);
+                                               InInstance, InPD, InDevice, vkGetInstanceProcAddr, vkGetDeviceProcAddr,
+                                               InSDKVersion, &localFeatureInfo);
 }
 
 /**
@@ -446,7 +389,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetParameters(NVSDK_NGX_Paramete
         return NVSDK_NGX_Result_FAIL_InvalidParameter;
 
     if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::NVNGXModule() != nullptr &&
-        NVNGXProxy::VULKAN_GetParameters() != nullptr)
+        NVNGXProxy::IsVulkanInited() && NVNGXProxy::VULKAN_GetParameters() != nullptr)
     {
         LOG_INFO("calling NVNGXProxy::VULKAN_GetParameters");
         auto result = NVNGXProxy::VULKAN_GetParameters()(OutParameters);
@@ -454,6 +397,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetParameters(NVSDK_NGX_Paramete
 
         if (result == NVSDK_NGX_Result_Success)
         {
+            Nvngx_FG::CaptureNativeParameters(*OutParameters, API::Vulkan);
             InitNGXParameters(*OutParameters, API::Vulkan);
             SetNGXParamAllocType(*(*OutParameters), NGX_AllocTypes::NVPersistent);
             return result;
@@ -470,15 +414,67 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetParameters(NVSDK_NGX_Paramete
     return NVSDK_NGX_Result_Success;
 }
 
+// Deprecated, but games that load _nvngx.dll themselves look for it among the Vulkan entry points
+NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_RequiredExtensions(unsigned int* OutInstanceExtCount,
+                                                                   const char*** OutInstanceExts,
+                                                                   unsigned int* OutDeviceExtCount,
+                                                                   const char*** OutDeviceExts)
+{
+    if (NVNGXProxy::NVNGXModule() != nullptr && NVNGXProxy::VULKAN_RequiredExtensions() != nullptr)
+    {
+        LOG_INFO("returning original needed extensions");
+        return NVNGXProxy::VULKAN_RequiredExtensions()(OutInstanceExtCount, OutInstanceExts, OutDeviceExtCount,
+                                                       OutDeviceExts);
+    }
+
+    // The same as GetFeatureInstanceExtensionRequirements and GetFeatureDeviceExtensionRequirements for DLSS
+    static const char* instanceExtensions[] = {
+        VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME,
+    };
+
+    static const char* deviceExtensions[] = {
+        VK_NVX_BINARY_IMPORT_EXTENSION_NAME,
+        VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME,
+        VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
+    };
+
+    const bool spoof = Config::Instance()->VulkanExtensionSpoofing.value_or_default();
+
+    if (OutInstanceExtCount != nullptr)
+        *OutInstanceExtCount = spoof ? static_cast<unsigned int>(std::size(instanceExtensions)) : 0;
+
+    if (OutInstanceExts != nullptr)
+        *OutInstanceExts = spoof ? instanceExtensions : nullptr;
+
+    if (OutDeviceExtCount != nullptr)
+        *OutDeviceExtCount = spoof ? static_cast<unsigned int>(std::size(deviceExtensions)) : 0;
+
+    if (OutDeviceExts != nullptr)
+        *OutDeviceExts = spoof ? deviceExtensions : nullptr;
+
+    LOG_INFO("returning {} instance and {} device extensions", spoof ? std::size(instanceExtensions) : 0,
+             spoof ? std::size(deviceExtensions) : 0);
+
+    return NVSDK_NGX_Result_Success;
+}
+
 NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(
     const NVSDK_NGX_FeatureDiscoveryInfo* FeatureDiscoveryInfo, uint32_t* OutExtensionCount,
     VkExtensionProperties** OutExtensionProperties)
 {
     LOG_DEBUG("FeatureID: {0}", (UINT) FeatureDiscoveryInfo->FeatureID);
 
-    if (State::Instance().activeFgInput == FGInput::NvngxFG && Nvngx_FG::isVulkanAvailable() &&
+    if (State::Instance().activeFgInput == FGInput::NvngxFG && ReplacementOnVulkan() &&
         FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_FrameGeneration)
     {
+        if (OutExtensionCount != nullptr)
+            *OutExtensionCount = 0;
+
+        if (OutExtensionProperties != nullptr)
+            *OutExtensionProperties = nullptr;
+
         return NVSDK_NGX_Result_Success;
     }
 
@@ -514,42 +510,23 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequi
 
         if (FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_SuperSampling && OutExtensionCount != nullptr)
         {
-            if (OutExtensionProperties == nullptr)
-            {
-                if (Config::Instance()->VulkanExtensionSpoofing.value_or_default())
-                {
-                    LOG_INFO("returning 3 extensions are needed");
-                    *OutExtensionCount = 3;
-                }
-                else
-                {
-                    LOG_INFO("returning no extensions are needed");
-                    *OutExtensionCount = 0;
-                }
-            }
-            else if (*OutExtensionCount == 3 && Config::Instance()->VulkanExtensionSpoofing.value_or_default())
-            {
-                LOG_INFO("returning extension infos");
+            // Returned as a pointer, not copied to the caller like vkEnumerate* does
+            static VkExtensionProperties extensions[] = {
+                { VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
+                  VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_SPEC_VERSION },
+                { VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME,
+                  VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_SPEC_VERSION },
+                { VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME,
+                  VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_SPEC_VERSION },
+            };
 
-                std::memset((*OutExtensionProperties)[0].extensionName, 0,
-                            sizeof(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME));
-                std::strcpy((*OutExtensionProperties)[0].extensionName,
-                            VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
-                (*OutExtensionProperties)[0].specVersion = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_SPEC_VERSION;
+            const bool spoof = Config::Instance()->VulkanExtensionSpoofing.value_or_default();
+            *OutExtensionCount = spoof ? static_cast<uint32_t>(std::size(extensions)) : 0;
 
-                std::memset((*OutExtensionProperties)[1].extensionName, 0,
-                            sizeof(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME));
-                std::strcpy((*OutExtensionProperties)[1].extensionName,
-                            VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
-                (*OutExtensionProperties)[1].specVersion = VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_SPEC_VERSION;
+            if (OutExtensionProperties != nullptr)
+                *OutExtensionProperties = spoof ? extensions : nullptr;
 
-                std::memset((*OutExtensionProperties)[2].extensionName, 0,
-                            sizeof(VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME));
-                std::strcpy((*OutExtensionProperties)[2].extensionName,
-                            VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME);
-                (*OutExtensionProperties)[2].specVersion = VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_SPEC_VERSION;
-            }
-
+            LOG_INFO("returning {} instance extensions", *OutExtensionCount);
             return NVSDK_NGX_Result_Success;
         }
     }
@@ -568,7 +545,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequire
 {
     LOG_DEBUG("FeatureID: {0}", (UINT) FeatureDiscoveryInfo->FeatureID);
 
-    if (State::Instance().activeFgInput == FGInput::NvngxFG && Nvngx_FG::isVulkanAvailable() &&
+    if (State::Instance().activeFgInput == FGInput::NvngxFG && ReplacementOnVulkan() &&
         FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_FrameGeneration)
     {
         return NVSDK_NGX_Result_Success;
@@ -606,43 +583,20 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequire
 
         if (FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_SuperSampling && OutExtensionCount != nullptr)
         {
-            if (OutExtensionProperties == nullptr)
-            {
-                if (Config::Instance()->VulkanExtensionSpoofing.value_or_default())
-                {
-                    LOG_INFO("returning 4 extensions are needed!");
-                    *OutExtensionCount = 4;
-                }
-                else
-                {
-                    LOG_INFO("returning no extensions are needed!");
-                    *OutExtensionCount = 0;
-                }
-            }
-            else if (*OutExtensionCount == 4 && Config::Instance()->VulkanExtensionSpoofing.value_or_default())
-            {
-                LOG_INFO("returning extension infos");
+            // Returned as a pointer, not copied to the caller like vkEnumerate* does
+            static VkExtensionProperties extensions[] = {
+                { VK_NVX_BINARY_IMPORT_EXTENSION_NAME, VK_NVX_BINARY_IMPORT_SPEC_VERSION },
+                { VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME, VK_NVX_IMAGE_VIEW_HANDLE_SPEC_VERSION },
+                { VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_SPEC_VERSION },
+            };
 
-                std::memset((*OutExtensionProperties)[0].extensionName, 0, sizeof(VK_NVX_BINARY_IMPORT_EXTENSION_NAME));
-                std::strcpy((*OutExtensionProperties)[0].extensionName, VK_NVX_BINARY_IMPORT_EXTENSION_NAME);
-                (*OutExtensionProperties)[0].specVersion = VK_NVX_BINARY_IMPORT_SPEC_VERSION;
+            const bool spoof = Config::Instance()->VulkanExtensionSpoofing.value_or_default();
+            *OutExtensionCount = spoof ? static_cast<uint32_t>(std::size(extensions)) : 0;
 
-                std::memset((*OutExtensionProperties)[1].extensionName, 0,
-                            sizeof(VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME));
-                std::strcpy((*OutExtensionProperties)[1].extensionName, VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME);
-                (*OutExtensionProperties)[1].specVersion = VK_NVX_IMAGE_VIEW_HANDLE_SPEC_VERSION;
+            if (OutExtensionProperties != nullptr)
+                *OutExtensionProperties = spoof ? extensions : nullptr;
 
-                std::memset((*OutExtensionProperties)[2].extensionName, 0,
-                            sizeof(VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME));
-                std::strcpy((*OutExtensionProperties)[2].extensionName, VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
-                (*OutExtensionProperties)[2].specVersion = VK_EXT_BUFFER_DEVICE_ADDRESS_SPEC_VERSION;
-
-                std::memset((*OutExtensionProperties)[3].extensionName, 0,
-                            sizeof(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME));
-                std::strcpy((*OutExtensionProperties)[3].extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
-                (*OutExtensionProperties)[3].specVersion = VK_KHR_PUSH_DESCRIPTOR_SPEC_VERSION;
-            }
-
+            LOG_INFO("returning {} device extensions", *OutExtensionCount);
             return NVSDK_NGX_Result_Success;
         }
     }
@@ -663,8 +617,11 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_AllocateParameters(NVSDK_NGX_Par
 {
     LOG_FUNC();
 
+    if (OutParameters == nullptr)
+        return NVSDK_NGX_Result_FAIL_InvalidParameter;
+
     if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::NVNGXModule() != nullptr &&
-        NVNGXProxy::VULKAN_AllocateParameters() != nullptr)
+        NVNGXProxy::IsVulkanInited() && NVNGXProxy::VULKAN_AllocateParameters() != nullptr)
     {
         LOG_INFO("calling NVNGXProxy::VULKAN_AllocateParameters");
         auto result = NVNGXProxy::VULKAN_AllocateParameters()(OutParameters);
@@ -687,15 +644,34 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetFeatureRequirements(
     VkInstance VulkanInstance, VkPhysicalDevice PhysicalDevice,
     const NVSDK_NGX_FeatureDiscoveryInfo* FeatureDiscoveryInfo, NVSDK_NGX_FeatureRequirement* OutSupported)
 {
+    if (FeatureDiscoveryInfo == nullptr || OutSupported == nullptr)
+        return NVSDK_NGX_Result_FAIL_InvalidParameter;
+
     LOG_DEBUG("for FeatureID: {0}", (int) FeatureDiscoveryInfo->FeatureID);
 
+    if (FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_RayReconstruction)
+        State::Instance().rrRequested = true;
+
+    if (auto customRR = FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_RayReconstruction
+                            ? Nvngx_RR::Selected(API::Vulkan)
+                            : nullptr;
+        customRR != nullptr)
+    {
+        if (customRR->ngx.VULKAN_GetFeatureRequirements != nullptr)
+            return customRR->ngx.VULKAN_GetFeatureRequirements(VulkanInstance, PhysicalDevice, FeatureDiscoveryInfo,
+                                                               OutSupported);
+
+        return Nvngx_RR::ReportSupported(OutSupported);
+    }
+
+    // A regular upscaler picked for ray reconstruction
+    if (FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_RayReconstruction && Nvngx_RR::Offered(API::Vulkan))
+        return Nvngx_RR::ReportSupported(OutSupported);
+
     if (FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_SuperSampling ||
-        (State::Instance().activeFgInput == FGInput::NvngxFG && Nvngx_FG::isVulkanAvailable() &&
+        (State::Instance().activeFgInput == FGInput::NvngxFG && ReplacementOnVulkan() &&
          FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_FrameGeneration))
     {
-        if (OutSupported == nullptr)
-            OutSupported = new NVSDK_NGX_FeatureRequirement();
-
         OutSupported->FeatureSupported = NVSDK_NGX_FeatureSupportResult_Supported;
         OutSupported->MinHWArchitecture = 0;
 
@@ -707,7 +683,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetFeatureRequirements(
     if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::NVNGXModule() == nullptr)
         NVNGXProxy::InitNVNGX();
 
-    if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::D3D12_GetFeatureRequirements() != nullptr)
+    if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::VULKAN_GetFeatureRequirements() != nullptr)
     {
         LOG_DEBUG("calling NVNGXProxy::VULKAN_GetFeatureRequirements");
         auto result = NVNGXProxy::VULKAN_GetFeatureRequirements()(VulkanInstance, PhysicalDevice, FeatureDiscoveryInfo,
@@ -750,6 +726,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetCapabilityParameters(NVSDK_NG
 
         if (result == NVSDK_NGX_Result_Success)
         {
+            Nvngx_FG::CaptureNativeParameters(*OutParameters, API::Vulkan);
+
             // Init external NGX table with current configuration and mark as dynamic+external
             InitNGXParameters(*OutParameters, API::Vulkan);
             SetNGXParamAllocType(*(*OutParameters), NGX_AllocTypes::NVDynamic);
@@ -799,7 +777,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_GetScratchBufferSize(NVSDK_NGX_F
                                                                      const NVSDK_NGX_Parameter* InParameters,
                                                                      size_t* OutSizeInBytes)
 {
-    if (Nvngx_FG::isVulkanAvailable() && InFeatureId == NVSDK_NGX_Feature_FrameGeneration)
+    if (ReplacementOnVulkan() && InFeatureId == NVSDK_NGX_Feature_FrameGeneration)
     {
         return Nvngx_FG::VULKAN_GetScratchBufferSize(InFeatureId, InParameters, OutSizeInBytes);
     }
@@ -815,10 +793,16 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_CreateFeature1(VkDevice InDevice
                                                                NVSDK_NGX_Parameter* InParameters,
                                                                NVSDK_NGX_Handle** OutHandle)
 {
-    if (Nvngx_FG::isVulkanAvailable() && InFeatureID == NVSDK_NGX_Feature_FrameGeneration)
+    // DLSSG replacements and, when managed, NVIDIA's DLSSG behind a handle that can switch providers
+    if (InFeatureID == NVSDK_NGX_Feature_FrameGeneration && Nvngx_FG::RoutesFrameGeneration(API::Vulkan))
     {
         auto result = Nvngx_FG::VULKAN_CreateFeature1(InDevice, InCmdList, InFeatureID, InParameters, OutHandle);
-        LOG_INFO("Creating new modded DLSSG feature with HandleId: {0}", (*OutHandle)->Id);
+        // A failed create gives no handle
+        if (result == NVSDK_NGX_Result_Success && OutHandle != nullptr && *OutHandle != nullptr)
+            LOG_INFO("Creating new Nvngx_FG DLSSG feature with HandleId: {0}", (*OutHandle)->Id);
+        else
+            LOG_ERROR("Creating Nvngx_FG DLSSG feature failed: {:X}", (UINT) result);
+
         return result;
     }
     else if (InFeatureID != NVSDK_NGX_Feature_SuperSampling && InFeatureID != NVSDK_NGX_Feature_RayReconstruction)
@@ -847,12 +831,12 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_CreateFeature1(VkDevice InDevice
     {
         Upscaler upscalerChoice = Upscaler::FSR22; // Default FSR 2.2.1
 
-        // If original NVNGX available use DLSS as base upscaler
-        if (IdentifyGpu::getPrimaryGpu().dlssCapable && NVNGXProxy::IsVulkanInited())
-            upscalerChoice = Upscaler::DLSS;
-
+        // If original NVNGX starts use DLSS as base upscaler, Opti's own inputs don't start it
         if (Config::Instance()->VulkanUpscaler.has_value())
             upscalerChoice = Config::Instance()->VulkanUpscaler.value();
+        else if (IdentifyGpu::getPrimaryGpu().dlssCapable && Config::Instance()->DLSSEnabled.value_or_default() &&
+                 NVNGXProxy::InitVulkan(vkInstance, vkPD, InDevice, vkGIPA, vkGDPA))
+            upscalerChoice = Upscaler::DLSS;
 
         LOG_INFO("Creating new {} upscaler", UpscalerDisplayName(upscalerChoice));
 
@@ -866,13 +850,16 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_CreateFeature1(VkDevice InDevice
     }
     else if (InFeatureID == NVSDK_NGX_Feature_RayReconstruction)
     {
-        LOG_INFO("creating new DLSSD feature");
+        auto rrBackend = Nvngx_RR::Backend(API::Vulkan);
+        LOG_INFO("Creating new {} feature for Ray Reconstruction", UpscalerDisplayName(rrBackend));
 
         VkContexts[handleId] = {};
+        State::Instance().rrHandles.insert(handleId);
 
-        if (!FeatureProvider_Vk::GetFeature(Upscaler::DLSSD, handleId, InParameters, &VkContexts[handleId].feature))
+        if (!FeatureProvider_Vk::GetFeature(rrBackend, handleId, InParameters, &VkContexts[handleId].feature, true))
         {
-            LOG_ERROR("DLSSD can't created");
+            LOG_ERROR("Ray Reconstruction feature can't created");
+            State::Instance().rrHandles.erase(handleId);
             return NVSDK_NGX_Result_Fail;
         }
     }
@@ -880,10 +867,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_CreateFeature1(VkDevice InDevice
     State::Instance().api = Vulkan;
     auto deviceContext = VkContexts[handleId].feature.get();
 
-    if (*OutHandle == nullptr)
-        *OutHandle = new NVSDK_NGX_Handle { handleId };
-    else
-        (*OutHandle)->Id = handleId;
+    *OutHandle = new NVSDK_NGX_Handle { handleId };
 
     State::Instance().autoExposure.reset();
 
@@ -899,6 +883,13 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_CreateFeature1(VkDevice InDevice
         }
     }
 
+    // Like Dx12, the next evaluate changes to another DLSSD or FSR
+    if (State::Instance().rrHandles.contains(handleId) && Nvngx_RR::InitFailed(deviceContext))
+    {
+        State::Instance().changeBackend[handleId] = true;
+        return NVSDK_NGX_Result_Success;
+    }
+
     LOG_ERROR("CreateFeature failed");
     return NVSDK_NGX_Result_FAIL_PlatformError;
 }
@@ -910,10 +901,15 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_CreateFeature(VkCommandBuffer In
 {
     LOG_FUNC();
 
-    if (Nvngx_FG::isVulkanAvailable() && InFeatureID == NVSDK_NGX_Feature_FrameGeneration)
+    if (InFeatureID == NVSDK_NGX_Feature_FrameGeneration && Nvngx_FG::RoutesFrameGeneration(API::Vulkan))
     {
         auto result = Nvngx_FG::VULKAN_CreateFeature(InCmdBuffer, InFeatureID, InParameters, OutHandle);
-        LOG_INFO("Creating new modded DLSSG feature with HandleId: {0}", (*OutHandle)->Id);
+        // A failed create gives no handle
+        if (result == NVSDK_NGX_Result_Success && OutHandle != nullptr && *OutHandle != nullptr)
+            LOG_INFO("Creating new Nvngx_FG DLSSG feature with HandleId: {0}", (*OutHandle)->Id);
+        else
+            LOG_ERROR("Creating Nvngx_FG DLSSG feature failed: {:X}", (UINT) result);
+
         return result;
     }
     else if (InFeatureID != NVSDK_NGX_Feature_SuperSampling && InFeatureID != NVSDK_NGX_Feature_RayReconstruction)
@@ -937,6 +933,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_ReleaseFeature(NVSDK_NGX_Handle*
         return NVSDK_NGX_Result_Success;
 
     auto handleId = InHandle->Id;
+
     if (handleId < DLSS_MOD_ID_OFFSET)
     {
         if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::VULKAN_ReleaseFeature() != nullptr)
@@ -967,7 +964,9 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_ReleaseFeature(NVSDK_NGX_Handle*
         if (deviceContext == State::Instance().currentFeature)
             State::Instance().currentFeature = nullptr;
 
-        vkDeviceWaitIdle(vkDevice);
+        if (auto device = deviceContext->GetDevice(); device != VK_NULL_HANDLE)
+            vkDeviceWaitIdle(device);
+
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
         VkContexts[handleId].feature.reset();
@@ -975,6 +974,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_ReleaseFeature(NVSDK_NGX_Handle*
                                [&handleId](const auto& p) { return p.first == handleId; });
         VkContexts.erase(it);
     }
+
+    State::Instance().rrHandles.erase(handleId);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
@@ -1019,21 +1020,31 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_EvaluateFeature(VkCommandBuffer 
         {
             frameCount = 1;
         }
-        state.dlssgDetectedInterpolationCount = frameCount;
+        state.SetDlssgDetectedInterpolationCount(frameCount);
         evalWithoutFG = 0;
+
+        // MFG can evaluate once per generated frame, only the first one is a new game frame
+        uint32_t frameIndex = 1;
+        if (InParameters != nullptr)
+            InParameters->Get("DLSSG.MultiFrameIndex", &frameIndex);
+
+        if (state.activeFgInput == FGInput::NvngxFG && frameIndex <= 1)
+            state.gameFrameRate.Present(Util::MillisecondsNow());
         fgEvalSeen = true;
     }
     else if (fgEvalSeen && ++evalWithoutFG == 6)
     {
         // Game stopped evaluating FG, report it as disabled
-        state.dlssgDetectedInterpolationCount = 0;
+        state.SetDlssgDetectedInterpolationCount(0);
     }
 
     if (VkContexts[handleId].feature == nullptr) // prevent source api name flicker when dlssg is active
         state.setInputApiName = state.currentInputApiName;
 
     const auto targetApiName =
-        !state.setInputApiName.has_value() ? ApiUpscalerInput::DLSS_VK : state.setInputApiName.value();
+        !state.setInputApiName.has_value()
+            ? (state.rrHandles.contains(handleId) ? ApiUpscalerInput::DLSSD_VK : ApiUpscalerInput::DLSS_VK)
+            : state.setInputApiName.value();
 
     if (state.currentInputApiName != targetApiName)
         state.currentInputApiName = targetApiName;
@@ -1083,6 +1094,13 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_EvaluateFeature(VkCommandBuffer 
     }
 
     deviceContext = VkContexts[handleId].feature.get();
+
+    if (deviceContext == nullptr)
+    {
+        LOG_DEBUG("trying to use released handle, returning NVSDK_NGX_Result_Success");
+        return NVSDK_NGX_Result_Success;
+    }
+
     state.currentFeature = deviceContext;
 
     UpscalerInputsVk::UpscaleStart(InCmdList, InParameters, deviceContext);
@@ -1097,10 +1115,17 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_EvaluateFeature(VkCommandBuffer 
     else
         ImGui::InsertNotification({ ImGuiToastType::Error, 10000, "Upscaler failed to run!" });
 
-    if ((!upscaleResult || !deviceContext->IsInited()) &&
-        Config::Instance()->VulkanUpscaler.value_or_default() != Upscaler::FSR22)
+    const bool rayReconstruction = state.rrHandles.contains(handleId);
+    const auto configuredBackend =
+        rayReconstruction ? Nvngx_RR::Backend(API::Vulkan) : Config::Instance()->VulkanUpscaler.value_or_default();
+
+    if ((!upscaleResult || !deviceContext->IsInited()) && configuredBackend != Upscaler::FSR22)
     {
-        state.newBackend = Upscaler::FSR22;
+        if (rayReconstruction)
+            Nvngx_RR::InitFailed(deviceContext);
+        else
+            state.newBackend = Upscaler::FSR22;
+
         state.changeBackend[handleId] = true;
         return NVSDK_NGX_Result_Success;
     }
@@ -1110,7 +1135,14 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_EvaluateFeature(VkCommandBuffer 
 
 NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Shutdown(void)
 {
+    if (!_clients.Remove(_ReturnAddress()))
+        return NVSDK_NGX_Result_Success;
+
     shutdown = true;
+
+    // Replaced DLSSG features may belong to the runtime shut down below
+    if (Nvngx_FG::Managed())
+        Nvngx_FG::ReleaseRetired(API::Vulkan);
 
     // for (auto const& [key, val] : VkContexts) {
     //     if (val.feature)
@@ -1137,6 +1169,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Shutdown(void)
     // MenuOverlayVk::UnHookVk();
 
     Nvngx_FG::VULKAN_Shutdown();
+    Nvngx_RR::ShutdownVulkan(VK_NULL_HANDLE);
 
     shutdown = false;
     State::Instance().nvngxVkInited = false;
@@ -1146,18 +1179,35 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Shutdown(void)
 
 NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Shutdown1(VkDevice InDevice)
 {
+    if (!_clients.Remove(_ReturnAddress()))
+        return NVSDK_NGX_Result_Success;
+
     shutdown = true;
+
+    // Replaced DLSSG features may belong to the runtime shut down below
+    if (Nvngx_FG::Managed())
+        Nvngx_FG::ReleaseRetired(API::Vulkan);
 
     if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::IsVulkanInited() &&
         NVNGXProxy::VULKAN_Shutdown1() != nullptr)
     {
-        auto result = NVNGXProxy::VULKAN_Shutdown1()(InDevice);
+        unsigned int remaining = 0;
+        auto result = NVNGXProxy::VULKAN_Shutdown1()(InDevice, &remaining);
         NVNGXProxy::SetVulkanInited(false);
     }
 
     Nvngx_FG::VULKAN_Shutdown1(InDevice);
+    Nvngx_RR::ShutdownVulkan(InDevice);
 
     shutdown = false;
 
     return NVSDK_NGX_VULKAN_Shutdown();
+}
+
+void NVNGXVkDeviceDestroyed(VkDevice device)
+{
+    if (vkDevice == device)
+        _vkDeviceDestroyed = true;
+
+    Nvngx_FG::VkDeviceDestroyed(device);
 }

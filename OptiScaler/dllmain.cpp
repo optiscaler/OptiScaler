@@ -8,6 +8,7 @@
 #include "DllNames.h"
 #include "BuildInfo.h"
 #include "misc/GameConfigs.h"
+#include "plugins/PluginApi.h"
 
 #include "proxies/Dxgi_Proxy.h"
 #include "proxies/Kernel32_Proxy.h"
@@ -18,7 +19,7 @@
 #include <proxies/XeSS_Proxy.h>
 #include <proxies/XeFG_Proxy.h>
 #include <proxies/XeLL_Proxy.h>
-#include <proxies/NVNGX_Proxy.h>
+#include <proxies/Nvngx_Proxy.h>
 #include <proxies/FfxApi_Proxy.h>
 
 #include "inputs/FSR2_Dx11.h"
@@ -43,61 +44,27 @@
 
 #include <nvapi/NvApiHooks.h>
 
+#include <low_latency/input/camera_scan.h>
+#include <low_latency/input/ue_camera.h>
+
+#include <shaders/reproject/CameraGate_Dx12.h>
 #include "spoofing/User32_Spoofing.h"
 
 #include <cwctype>
 #include <magic_enum.hpp>
 #include <version_check.h>
 #include <misc/IdentifyGpu.h>
+#include <misc/CrashDumps.h>
 #include <sha1/sha1.hpp>
 
 static std::vector<HMODULE> _asiHandles;
 static std::vector<std::filesystem::directory_entry> _lateLoadingEntries;
 static bool _passThruMode = false;
+static bool _staticLoad = false;
 
 typedef const char*(CDECL* PFN_wine_get_version)(void);
 typedef void (*PFN_InitializeASI)(void);
 typedef bool (*PFN_PatchResult)(void);
-
-static inline void* ManualGetProcAddress(HMODULE hModule, const char* functionName)
-{
-    if (!hModule)
-        return nullptr;
-
-    // Verify the alignment
-    auto dosHeader = (IMAGE_DOS_HEADER*) hModule;
-    if (dosHeader->e_magic != IMAGE_DOS_SIGNATURE)
-        return nullptr;
-
-    auto ntHeaders = (IMAGE_NT_HEADERS*) ((BYTE*) hModule + dosHeader->e_lfanew);
-    if (ntHeaders->Signature != IMAGE_NT_SIGNATURE)
-        return nullptr;
-
-    // Look at the export directory
-    IMAGE_DATA_DIRECTORY exportData = ntHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-    if (!exportData.VirtualAddress)
-        return nullptr;
-
-    auto exportDir = (IMAGE_EXPORT_DIRECTORY*) ((BYTE*) hModule + exportData.VirtualAddress);
-
-    DWORD* nameRvas = (DWORD*) ((BYTE*) hModule + exportDir->AddressOfNames);
-    WORD* ordinalTable = (WORD*) ((BYTE*) hModule + exportDir->AddressOfNameOrdinals);
-    DWORD* functionTable = (DWORD*) ((BYTE*) hModule + exportDir->AddressOfFunctions);
-
-    // Iterate over exported names
-    for (DWORD i = 0; i < exportDir->NumberOfNames; ++i)
-    {
-        const char* name = (const char*) hModule + nameRvas[i];
-        if (_stricmp(name, functionName) == 0)
-        {
-            WORD ordinal = ordinalTable[i];
-            DWORD funcRva = functionTable[ordinal];
-            return (BYTE*) hModule + funcRva;
-        }
-    }
-
-    return nullptr; // Not found
-}
 
 static bool IsRunningOnWine()
 {
@@ -146,7 +113,45 @@ uint32_t CheckAgilitySDK(HMODULE exe)
     return 0;
 }
 
-UINT customD3D12SDKVersion = 615;
+constexpr UINT minCustomD3D12SDKVersion = 615;
+
+static std::filesystem::path CustomD3D12CorePath()
+{
+    return std::filesystem::path(Config::Instance()->MainDllPath.value()) / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+}
+
+// SDK version of the provided D3D12Core.dll (file version 1.<sdk>.x.x), 0 if missing or older than the minimum
+static UINT CustomD3D12SDKVersion()
+{
+    static UINT sdkVersion = []() -> UINT
+    {
+        auto corePath = CustomD3D12CorePath();
+
+        if (std::error_code ec; !std::filesystem::exists(corePath, ec))
+        {
+            LOG_INFO("Custom Agility SDK {} is missing", wstring_to_string(corePath.wstring()));
+            return 0;
+        }
+
+        version_t fileVersion {};
+        if (!Util::GetFileVersion(corePath.wstring(), &fileVersion, nullptr))
+        {
+            LOG_ERROR("Can't read version of {}", wstring_to_string(corePath.wstring()));
+            return 0;
+        }
+
+        if (fileVersion.minor < minCustomD3D12SDKVersion)
+        {
+            LOG_WARN("Custom Agility SDK {} is too old, minimum is {}", fileVersion.minor, minCustomD3D12SDKVersion);
+            return 0;
+        }
+
+        LOG_INFO("Custom Agility SDK Version: {}", fileVersion.minor);
+        return fileVersion.minor;
+    }();
+
+    return sdkVersion;
+}
 
 static void RunAgilityUpgrade(HMODULE dx12Module)
 {
@@ -189,26 +194,45 @@ static void RunAgilityUpgrade(HMODULE dx12Module)
 
             if (!pathSet)
             {
-                std::wstring widePath = Config::Instance()->MainDllPath.value();
-                widePath = std::filesystem::relative(widePath, Util::ExePath().parent_path());
-                widePath = widePath + L"\\D3D12_OptiScaler\\";
+                std::error_code ec;
+                std::wstring widePath = std::filesystem::relative(Config::Instance()->MainDllPath.value(),
+                                                                  Util::ExePath().parent_path(), ec);
 
-                // Properly convert wstring → string
-                int size = WideCharToMultiByte(CP_UTF8, 0, widePath.c_str(), -1, nullptr, 0, nullptr, nullptr);
-                path.resize(size - 1);
-                WideCharToMultiByte(CP_UTF8, 0, widePath.c_str(), -1, path.data(), size, nullptr, nullptr);
+                // SDK path must be relative to the exe, not possible across drives
+                if (!widePath.empty())
+                {
+                    widePath = widePath + L"\\D3D12_OptiScaler\\";
+
+                    // Properly convert wstring → string
+                    int size = WideCharToMultiByte(CP_UTF8, 0, widePath.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                    path.resize(size - 1);
+                    WideCharToMultiByte(CP_UTF8, 0, widePath.c_str(), -1, path.data(), size, nullptr, nullptr);
+                }
 
                 pathSet = true;
             }
 
-            hr = sdkConfig->SetSDKVersion(customD3D12SDKVersion, reinterpret_cast<LPCSTR>(path.c_str()));
-            if (FAILED(hr))
+            auto sdkVersion = CustomD3D12SDKVersion();
+
+            if (path.empty())
             {
-                LOG_ERROR("Failed to upgrade Agility SDK: {0}", hr);
+                LOG_ERROR("Can't upgrade Agility SDK, Opti folder isn't reachable from the exe folder");
+            }
+            else if (sdkVersion == 0)
+            {
+                LOG_ERROR("Can't upgrade Agility SDK, no usable D3D12Core.dll in D3D12_OptiScaler");
             }
             else
             {
-                LOG_INFO("Agility SDK upgraded successfully");
+                hr = sdkConfig->SetSDKVersion(sdkVersion, reinterpret_cast<LPCSTR>(path.c_str()));
+                if (FAILED(hr))
+                {
+                    LOG_ERROR("Failed to upgrade Agility SDK: {0}", hr);
+                }
+                else
+                {
+                    LOG_INFO("Agility SDK upgraded successfully to {}", sdkVersion);
+                }
             }
         }
         else
@@ -227,6 +251,14 @@ static void RunAgilityUpgrade(HMODULE dx12Module)
         LOG_ERROR("Failed to detach detour: {:X}", detourResult);
         return;
     }
+}
+
+void RunAgilityUpgradeOnce()
+{
+    static std::once_flag once;
+
+    if (Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+        std::call_once(once, [] { RunAgilityUpgrade(GetDllNameWModule(&dx12NamesW)); });
 }
 
 // Remembers the plugin for the menu
@@ -269,12 +301,13 @@ void LoadAsiPlugins()
             std::transform(fileName.begin(), fileName.end(), fileName.begin(),
                            [](wchar_t c) { return std::towlower(c); });
 
-            HMODULE hMod = nullptr;
-
             if (fileName.rfind(L"-loadlate") != std::wstring::npos)
+            {
                 _lateLoadingEntries.push_back(entry);
-            else
-                hMod = NtdllProxy::LoadLibraryExW_Ldr(entry.path().c_str(), NULL, 0);
+                continue;
+            }
+
+            HMODULE hMod = NtdllProxy::LoadLibraryExW_Ldr(entry.path().c_str(), NULL, 0);
 
             if (hMod != nullptr)
             {
@@ -288,6 +321,10 @@ void LoadAsiPlugins()
 
                 if (init != nullptr)
                     init();
+
+                PluginApi::InitPlugin(
+                    hMod, (PFN_OptiPluginInit) KernelBaseProxy::GetProcAddress_()(hMod, OPTI_PLUGIN_INIT_NAME),
+                    entry.path());
 
                 if (patchResult != nullptr)
                 {
@@ -319,78 +356,238 @@ void LoadAsiPlugins()
                 DWORD err = GetLastError();
                 LOG_ERROR(L"Failed to load: {}, error {:X}", entry.path().wstring(), err);
             }
+        }
+    }
 
-            if (_lateLoadingEntries.size() > 0)
+    if (_lateLoadingEntries.size() > 0)
+    {
+        std::thread(
+            []()
             {
-                std::thread(
-                    []()
+                try
+                {
+
+                    auto delay = Config::Instance()->LateAsiPluginsDelay.value_or_default();
+                    LOG_INFO("Waiting {} seconds before loading late-load plugins...", delay);
+                    std::this_thread::sleep_for(std::chrono::seconds(delay));
+
+                    for (const auto& entry : _lateLoadingEntries)
                     {
-                        try
+                        HMODULE hMod = NtdllProxy::LoadLibraryExW_Ldr(entry.path().c_str(), NULL, 0);
+
+                        if (hMod != nullptr)
                         {
+                            LOG_INFO(L"Loaded late: {}", entry.path().wstring());
+                            _asiHandles.push_back(hMod);
 
-                            auto delay = Config::Instance()->LateAsiPluginsDelay.value_or_default();
-                            LOG_INFO("Waiting {} seconds before loading late-load plugins...", delay);
-                            std::this_thread::sleep_for(std::chrono::seconds(delay));
+                            auto init = (PFN_InitializeASI) KernelBaseProxy::GetProcAddress_()(hMod, "InitializeASI");
 
-                            for (const auto& entry : _lateLoadingEntries)
+                            auto patchResult =
+                                (PFN_PatchResult) KernelBaseProxy::GetProcAddress_()(hMod, "PatchResult");
+
+                            RegisterLoadedAsi(entry.path());
+
+                            if (init != nullptr)
+                                init();
+
+                            PluginApi::InitPlugin(
+                                hMod,
+                                (PFN_OptiPluginInit) KernelBaseProxy::GetProcAddress_()(hMod, OPTI_PLUGIN_INIT_NAME),
+                                entry.path());
+
+                            if (patchResult != nullptr)
                             {
-                                HMODULE hMod = NtdllProxy::LoadLibraryExW_Ldr(entry.path().c_str(), NULL, 0);
-
-                                if (hMod != nullptr)
+                                auto pr = patchResult();
+                                if (pr)
                                 {
-                                    LOG_INFO(L"Loaded late: {}", entry.path().wstring());
-                                    _asiHandles.push_back(hMod);
+                                    LOG_INFO("Game patching is successful");
+                                    State::Instance().isOptiPatcherSucceed = true;
+                                    LOG_INFO("Disabling spoofing");
 
-                                    auto init =
-                                        (PFN_InitializeASI) KernelBaseProxy::GetProcAddress_()(hMod, "InitializeASI");
+                                    if (!Config::Instance()->DxgiSpoofing.has_value())
+                                        Config::Instance()->DxgiSpoofing.set_volatile_value(false);
 
-                                    auto patchResult =
-                                        (PFN_PatchResult) KernelBaseProxy::GetProcAddress_()(hMod, "PatchResult");
-
-                                    RegisterLoadedAsi(entry.path());
-
-                                    if (init != nullptr)
-                                        init();
-
-                                    if (patchResult != nullptr)
+                                    if (!Config::Instance()->VulkanSpoofing.has_value() ||
+                                        !Config::Instance()->VulkanSpoofing.value_for_config())
                                     {
-                                        auto pr = patchResult();
-                                        if (pr)
-                                        {
-                                            LOG_INFO("Game patching is successful");
-                                            State::Instance().isOptiPatcherSucceed = true;
-                                            LOG_INFO("Disabling spoofing");
-
-                                            if (!Config::Instance()->DxgiSpoofing.has_value())
-                                                Config::Instance()->DxgiSpoofing.set_volatile_value(false);
-
-                                            if (!Config::Instance()->VulkanSpoofing.has_value() ||
-                                                !Config::Instance()->VulkanSpoofing.value_for_config())
-                                            {
-                                                Config::Instance()->VulkanSpoofing.set_volatile_value(false);
-                                            }
-
-                                            if (!Config::Instance()->VulkanExtensionSpoofing.has_value())
-                                                Config::Instance()->VulkanExtensionSpoofing.set_volatile_value(false);
-                                        }
+                                        Config::Instance()->VulkanSpoofing.set_volatile_value(false);
                                     }
-                                }
-                                else
-                                {
-                                    DWORD err = GetLastError();
-                                    LOG_ERROR(L"Failed to load: {}, error {:X}", entry.path().wstring(), err);
+
+                                    if (!Config::Instance()->VulkanExtensionSpoofing.has_value())
+                                        Config::Instance()->VulkanExtensionSpoofing.set_volatile_value(false);
                                 }
                             }
                         }
-                        catch (...)
+                        else
                         {
-                            LOG_ERROR("Exception occurred while loading late-load plugins");
+                            DWORD err = GetLastError();
+                            LOG_ERROR(L"Failed to load: {}, error {:X}", entry.path().wstring(), err);
                         }
-                    })
-                    .detach();
-            }
-        }
+                    }
+                }
+                catch (...)
+                {
+                    LOG_ERROR("Exception occurred while loading late-load plugins");
+                }
+            })
+            .detach();
     }
+}
+
+// With Luma, both are loaded after its D3D12 device creation, Special K loads ReShade too
+static bool ShouldLoadSpecialK()
+{
+    return skModule == nullptr && Config::Instance()->LoadSpecialK.value_or_default() &&
+           !Config::Instance()->CreateD3D12DeviceForLuma.value_or_default();
+}
+
+static bool ShouldLoadReShade()
+{
+    return reshadeModule == nullptr && Config::Instance()->LoadReShade.value_or_default() &&
+           !Config::Instance()->CreateD3D12DeviceForLuma.value_or_default();
+}
+
+static bool ShouldLoadForLuma()
+{
+    return Config::Instance()->CreateD3D12DeviceForLuma.value_or_default() &&
+           ((skModule == nullptr && Config::Instance()->LoadSpecialK.value_or_default()) ||
+            (reshadeModule == nullptr && Config::Instance()->LoadReShade.value_or_default()));
+}
+
+static void LoadInjectedDlls()
+{
+    // No RESHADE_DISABLE_GRAPHICS_HOOK, Special K sets it itself when it wants ReShade without hooks
+    if (ShouldLoadSpecialK())
+    {
+        auto skFile = Util::ExePath().parent_path() / L"SpecialK64.dll";
+
+        State::EnableServeOriginal(200);
+        skModule = NtdllProxy::LoadLibraryExW_Ldr(skFile.c_str(), NULL, 0);
+        State::DisableServeOriginal(200);
+
+        LOG_INFO("Loading SpecialK64.dll, result: {0:X}", (UINT64) skModule);
+    }
+
+    // Special K loads ReShade itself
+    if (ShouldLoadReShade() && skModule != nullptr)
+    {
+        LOG_WARN("Special K is loaded, skipping ReShade");
+    }
+    else if (ShouldLoadReShade())
+    {
+        auto rsFile = Util::ReShadePath();
+        SetEnvironmentVariableW(L"RESHADE_DISABLE_LOADING_CHECK", L"1");
+
+        State::EnableServeOriginal(201);
+        reshadeModule = NtdllProxy::LoadLibraryExW_Ldr(rsFile.c_str(), NULL, 0);
+        State::DisableServeOriginal(201);
+
+        LOG_INFO("Loading {}, result: {:X}", rsFile.filename().string(), (size_t) reshadeModule);
+    }
+}
+
+DWORD WINAPI getGpuInfo(LPVOID hModuleVoid);
+
+typedef int(WINAPI* PFN_ExeEntry)(PVOID);
+static PFN_ExeEntry o_ExeEntry = nullptr;
+static std::atomic<bool> _entryLoadsStarted = false;
+static std::atomic<bool> _entryLoadsDone = false;
+
+// Not call_once, an asi creating a factory while loading would call this again
+static void RunEntryLoads()
+{
+    if (_entryLoadsStarted.exchange(true))
+        return;
+
+    // hkExeEntry waits for it, also when a load throws on another thread
+    struct DoneGuard
+    {
+        ~DoneGuard()
+        {
+            _entryLoadsDone = true;
+            _entryLoadsDone.notify_all();
+        }
+    } doneGuard;
+
+    LOG_INFO("Loading injected dlls");
+
+    // So ReShade hooks the factory methods after us, Special K should hook before us
+    if (skModule != nullptr || !Config::Instance()->LoadSpecialK.value_or_default())
+        DxgiHooks::HookFactoryMethods();
+
+    // Detection fails under the loader lock, nvapi loaded by an injected dll's DllMain would pick fakenvapi
+    IdentifyGpu::getAllGpus();
+
+    DxgiHooks::LoadForLuma();
+    LoadInjectedDlls();
+
+    // Started here to not create a factory together with the one above
+    CreateThread(nullptr, 0, getGpuInfo, GetDllNameWModule(&dx12NamesW), 0, nullptr);
+}
+
+static int WINAPI hkExeEntry(PVOID param)
+{
+    // Restores the entry for anything checking the exe code
+    DetourTransactionBegin();
+    DetourUpdateThread(GetCurrentThread());
+    DetourDetach(&(PVOID&) o_ExeEntry, hkExeEntry);
+    DetourTransactionCommit();
+
+    RunEntryLoads();
+
+    // Another thread's factory creation can run the loads, game code shouldn't start before they finish
+    _entryLoadsDone.wait(false);
+
+    return o_ExeEntry(param);
+}
+
+// TLS callbacks run before the entry, protectors (Denuvo, VMProtect) use them to check the exe code
+static bool ExeHasTlsCallbacks()
+{
+    auto base = (BYTE*) exeModule;
+    auto dosHeader = (IMAGE_DOS_HEADER*) base;
+    auto ntHeaders = (IMAGE_NT_HEADERS*) (base + dosHeader->e_lfanew);
+    auto tlsData = ntHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
+
+    if (tlsData.VirtualAddress == 0)
+        return false;
+
+    auto tlsDir = (IMAGE_TLS_DIRECTORY*) (base + tlsData.VirtualAddress);
+    auto callbacks = (PIMAGE_TLS_CALLBACK*) tlsDir->AddressOfCallBacks;
+
+    return callbacks != nullptr && *callbacks != nullptr;
+}
+
+// Runs after the loader lock is released and before any game code
+static bool HookExeEntry()
+{
+    if (o_ExeEntry != nullptr)
+        return true;
+
+    if (ExeHasTlsCallbacks())
+    {
+        LOG_INFO("Exe has TLS callbacks, not hooking the entry");
+        return false;
+    }
+
+    o_ExeEntry = (PFN_ExeEntry) DetourGetEntryPoint(nullptr);
+
+    if (o_ExeEntry == nullptr)
+        return false;
+
+    DetourTransactionBegin();
+    DetourUpdateThread(GetCurrentThread());
+    DetourAttach(&(PVOID&) o_ExeEntry, hkExeEntry);
+
+    if (DetourTransactionCommit() != NO_ERROR)
+    {
+        LOG_ERROR("Can't hook the exe entry, loading now");
+        o_ExeEntry = nullptr;
+        return false;
+    }
+
+    DxgiHooks::PendingLoads = RunEntryLoads;
+    return true;
 }
 
 static void CheckWorkingMode()
@@ -1035,6 +1232,14 @@ static void CheckWorkingMode()
         StreamlineHooks::hookDlss(slDlss);
     }
 
+    HMODULE slDlssd = GetDllNameWModule(&slDlssdNamesW);
+    if (slDlssd != nullptr)
+    {
+        State::Instance().postCodes |= PostCode::SlPluginsAlreadyInMemory;
+        LOG_WARN("sl.dlss_d.dll already in memory");
+        StreamlineHooks::hookDlssd(slDlssd);
+    }
+
     HMODULE slDlssg = nullptr;
     slDlssg = GetDllNameWModule(&slDlssgNamesW);
     if (slDlssg != nullptr)
@@ -1174,50 +1379,30 @@ static void CheckWorkingMode()
     if (State::Instance().isWindows10 && !State::Instance().isRunningOnLinux &&
         !Config::Instance()->FsrAgilitySDKUpgrade.has_value())
     {
-        if (gameAgilityVersion < customD3D12SDKVersion)
+        auto sdkVersion = CustomD3D12SDKVersion();
+
+        if (sdkVersion == 0)
+        {
+            if (gameAgilityVersion < minCustomD3D12SDKVersion)
+                LOG_WARN("Game's Agility SDK is older than {}, but AgilitySDKUpgrade can't be enabled",
+                         minCustomD3D12SDKVersion);
+        }
+        else if (gameAgilityVersion < sdkVersion)
         {
             LOG_INFO("Enabling AgilitySDKUpgrade");
             Config::Instance()->FsrAgilitySDKUpgrade.set_volatile_value(true);
         }
     }
 
-    // For Agility SDK Upgrade
-    if (Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
-    {
-        RunAgilityUpgrade(GetDllNameWModule(&dx12NamesW));
-    }
+    if (!_staticLoad)
+        RunAgilityUpgradeOnce();
 
-    // SpecialK
-    if (skModule == nullptr && Config::Instance()->LoadSpecialK.value_or_default())
-    {
-        auto skFile = Util::ExePath().parent_path() / L"SpecialK64.dll";
-        SetEnvironmentVariableW(L"RESHADE_DISABLE_GRAPHICS_HOOK", L"1");
+    if ((ShouldLoadSpecialK() || ShouldLoadReShade()) && (!_staticLoad || !HookExeEntry()))
+        LoadInjectedDlls();
 
-        State::EnableServeOriginal(200);
-        skModule = NtdllProxy::LoadLibraryExW_Ldr(skFile.c_str(), NULL, 0);
-        State::DisableServeOriginal(200);
-
-        LOG_INFO("Loading SpecialK64.dll, result: {0:X}", (UINT64) skModule);
-    }
-
-    // ReShade
-    // Do not load Reshade here is Luma is active and we will create D3D12 device for it
-    // We will load Reshade after D3D12 device creation in that case
-    if (reshadeModule == nullptr && Config::Instance()->LoadReShade.value_or_default() &&
-        !Config::Instance()->CreateD3D12DeviceForLuma.value_or_default())
-    {
-        auto rsFile = Util::ReShadePath();
-        SetEnvironmentVariableW(L"RESHADE_DISABLE_LOADING_CHECK", L"1");
-
-        if (skModule != nullptr)
-            SetEnvironmentVariableW(L"RESHADE_DISABLE_GRAPHICS_HOOK", L"1");
-
-        State::EnableServeOriginal(201);
-        reshadeModule = NtdllProxy::LoadLibraryExW_Ldr(rsFile.c_str(), NULL, 0);
-        State::DisableServeOriginal(201);
-
-        LOG_INFO("Loading {}, result: {:X}", rsFile.filename().string(), (size_t) reshadeModule);
-    }
+    // Luma's device can't be created under the loader lock, without the entry hook the first factory does it
+    if (_staticLoad && ShouldLoadForLuma())
+        HookExeEntry();
 
     // Version check
     if (Config::Instance()->CheckForUpdate.value_or_default())
@@ -1291,6 +1476,9 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
     if (quirks & GameQuirk::CreateSLOnThe2ndDevice)
         stringQuirks.push_back("Create SL on the 2nd device");
 
+    if (quirks & GameQuirk::DeferStreamlineUntilRenderApi)
+        stringQuirks.push_back("Defer Streamline until the rendering API is known (RDR2)");
+
     if (quirks & GameQuirk::XeFGCameraMotionFill)
         stringQuirks.push_back("Fill XeFG input motion vectors with camera motion");
 
@@ -1302,6 +1490,9 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
 
     if (quirks & GameQuirk::ExtendedSearch)
         stringQuirks.push_back("Extended DLL search");
+
+    if (quirks & GameQuirk::PadToMaxUpscaleSize)
+        stringQuirks.push_back("Keep DLSS/XeSS at the max FFX upscale size");
 
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
@@ -1499,7 +1690,11 @@ void CheckMemoryForProxies()
 
     XeSSProxy::InitXeSS();
     XeSSProxy::InitXeSSDx11();
-    XeFGProxy::InitXeFG();
+
+    // Preloaded, the game shares Opti's XeFG and may enable it, taking the swapchain from Streamline's DLSSG
+    if (State::Instance().activeFgOutput == FGOutput::XeFG || State::Instance().activeFgInput == FGInput::XeFG)
+        XeFGProxy::InitXeFG();
+
     XeLLProxy::InitXeLL();
     XeFGInputs::Hook(gameXeFG);
 
@@ -1508,6 +1703,8 @@ void CheckMemoryForProxies()
 
 DWORD WINAPI getGpuInfo(LPVOID hModuleVoid)
 {
+    RunAgilityUpgradeOnce();
+
     // TODO: dxvk deadlocks when the game and identify gpu calls create at the same time
     // Sleep(1000);
 
@@ -1546,6 +1743,9 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
     {
         DisableThreadLibraryCalls(hModule);
 
+        // Only a static load runs before the exe entry
+        _staticLoad = lpReserved != nullptr;
+
         HMODULE handle = nullptr;
         OSVERSIONINFOW winVer { 0 };
 
@@ -1563,14 +1763,14 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
         if (std::filesystem::path mainDllPath(Config::Instance()->MainDllPath.value()); mainDllPath.is_relative())
         {
-            Config::Instance()->MainDllPath.set_volatile_value(Util::ExePath().parent_path() / mainDllPath);
+            Config::Instance()->MainDllPath.set_volatile_value(Util::DllPath().parent_path() / mainDllPath);
         }
 
-        // If path is invalid or doesn't exist, use the exe folder as main
+        // If path is invalid or doesn't exist, use Opti's folder as main
         if (!std::filesystem::exists(Config::Instance()->MainDllPath.value()) ||
             !std::filesystem::is_directory(Config::Instance()->MainDllPath.value()))
         {
-            Config::Instance()->MainDllPath.set_volatile_value(Util::ExePath().parent_path());
+            Config::Instance()->MainDllPath.set_volatile_value(Util::DllPath().parent_path());
         }
 
         // Clean up path
@@ -1598,6 +1798,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             return true;
         }
 
+        // Our hooks would point into unloaded code if a loader frees us (Diablo IV's diablo_iv_loader does)
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR) hModule,
+                           &pinned);
+
 #ifdef _DEBUG // VER_PRE_RELEASE
         // Enable file logging for pre builds
         Config::Instance()->LogToFile.set_volatile_value(true);
@@ -1619,9 +1824,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         spdlog::info("");
         spdlog::info("LogLevel: {}", Config::Instance()->LogLevel.value_or_default());
 
-        CustomProviders::ResolveDx12Upscaler();
-        CustomProviders::ResolveVulkanUpscaler();
-        CustomProviders::ResolveFGNvngx();
+        CustomProviders::ResolveAll();
 
         spdlog::info("");
         if (Util::GetRealWindowsVersion(winVer))
@@ -1652,6 +1855,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         State::Instance().activeFgOutput = Config::Instance()->FGOutput.value_or_default();
         State::Instance().activeFgNvngx = Config::Instance()->FGNvngxReplacement.value_or_default();
         State::Instance().activeFgNvngxCustom = State::Instance().fgNvngxCustom;
+        State::Instance().activeFsrFgProvider = Config::Instance()->FSRFGProvider.value_or("");
 
         // Ensure valid FG configuration
         if (State::Instance().activeFgOutput == FGOutput::NoFG && State::Instance().activeFgInput != FGInput::NoFG &&
@@ -1663,8 +1867,12 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             State::Instance().activeFgInput = FGInput::NoFG;
         }
 
-        if (State::Instance().activeFgInput != FGInput::NvngxFG && State::Instance().activeFgOutput != FGOutput::DLSSG)
+        if (State::Instance().activeFgInput != FGInput::NvngxFG &&
+            State::Instance().activeFgOutput != FGOutput::DLSSG &&
+            State::Instance().activeFgOutput != FGOutput::FlipMeter)
+        {
             State::Instance().activeFgNvngx = FGNvngxReplacement::None;
+        }
 
         if (State::Instance().activeFgInput == FGInput::NvngxFG)
             State::Instance().activeFgOutput = FGOutput::NoFG;
@@ -1677,6 +1885,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         NtdllProxy::Init();
         KernelBaseProxy::Init();
         Kernel32Proxy::Init();
+
+        CrashDumps::Init();
 
         // Check for Wine
         spdlog::info("");
@@ -1709,6 +1919,9 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
                      std::string_view(desc) == std::string_view("DXVK_NVAPI")))
                 {
                     spdlog::debug("Using dxvk-nvapi");
+
+                    // Display devices only list GPUs with a display attached, which misses PRIME offload GPUs,
+                    // but the call also makes Wine refresh the GPU list in the registry
                     DISPLAY_DEVICEA dd = {};
                     dd.cb = sizeof(dd);
                     int deviceIndex = 0;
@@ -1721,6 +1934,60 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
                             nvidiaDetected = true;
                         }
                         deviceIndex++;
+                    }
+
+                    // Wine registers every GPU here and removes the ones that are gone
+                    // Windows keeps removed GPUs here too, so it's only used on Wine
+                    HKEY pciKey = nullptr;
+                    if (!nvidiaDetected && State::Instance().isRunningOnLinux &&
+                        RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Enum\\PCI", 0, KEY_READ,
+                                      &pciKey) == ERROR_SUCCESS)
+                    {
+                        wchar_t deviceName[256];
+
+                        for (DWORD i = 0; !nvidiaDetected; i++)
+                        {
+                            DWORD deviceNameLength = std::size(deviceName);
+                            if (RegEnumKeyExW(pciKey, i, deviceName, &deviceNameLength, nullptr, nullptr, nullptr,
+                                              nullptr) != ERROR_SUCCESS)
+                            {
+                                break;
+                            }
+
+                            if (!std::wstring_view(deviceName).starts_with(L"VEN_10DE"))
+                                continue;
+
+                            HKEY deviceKey = nullptr;
+                            if (RegOpenKeyExW(pciKey, deviceName, 0, KEY_READ, &deviceKey) != ERROR_SUCCESS)
+                                continue;
+
+                            wchar_t instanceName[256];
+
+                            for (DWORD j = 0; !nvidiaDetected; j++)
+                            {
+                                DWORD instanceNameLength = std::size(instanceName);
+                                if (RegEnumKeyExW(deviceKey, j, instanceName, &instanceNameLength, nullptr, nullptr,
+                                                  nullptr, nullptr) != ERROR_SUCCESS)
+                                {
+                                    break;
+                                }
+
+                                // Skip non display devices like the HDMI audio
+                                wchar_t classGuid[64];
+                                DWORD classGuidSize = sizeof(classGuid);
+                                if (RegGetValueW(deviceKey, instanceName, L"ClassGUID", RRF_RT_REG_SZ, nullptr,
+                                                 classGuid, &classGuidSize) == ERROR_SUCCESS &&
+                                    _wcsicmp(classGuid, L"{4d36e968-e325-11ce-bfc1-08002be10318}") == 0)
+                                {
+                                    spdlog::debug("Nvidia GPU found: {}", wstring_to_string(deviceName));
+                                    nvidiaDetected = true;
+                                }
+                            }
+
+                            RegCloseKey(deviceKey);
+                        }
+
+                        RegCloseKey(pciKey);
                     }
                 }
                 else if (o_NvAPI_QueryInterface(0x21382138))
@@ -1750,6 +2017,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         };
 
         bool possibleNvidia = isNvidiaViaNvapi();
+        IdentifyGpu::setNvidiaHint(possibleNvidia);
+
+        // Quirks can extend the DLL search
+        spdlog::info("");
+        CheckQuirks(possibleNvidia);
 
         spdlog::info("");
         spdlog::info("Check for DLSS files");
@@ -1757,30 +2029,59 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         auto exePath = Util::ExePath().remove_filename();
         auto optiDllPath = std::filesystem::path(Config::Instance()->MainDllPath.value());
 
+        // Same order as the NGX feature path list
+        std::vector<std::filesystem::path> dllFolders;
+
+        if (Config::Instance()->DLSSFeaturePath.has_value())
+            dllFolders.push_back(Config::Instance()->DLSSFeaturePath.value());
+
+        // Only the game folder is searched recursively
+        auto findDll = [&](const wchar_t* name) -> std::optional<std::filesystem::path>
+        {
+            for (const auto& folder : dllFolders)
+            {
+                std::error_code ec;
+
+                if (auto path = folder / name; std::filesystem::is_regular_file(path, ec))
+                {
+                    LOG_INFO(L"{} found at {}", name, folder.wstring());
+                    return path;
+                }
+            }
+
+            return Util::FindFilePath(exePath, name);
+        };
+
         if (Config::Instance()->NVNGX_DLSS_Library.has_value())
         {
             std::filesystem::path dlssPath(Config::Instance()->NVNGX_DLSS_Library.value());
+            std::error_code ec;
 
-            if (std::filesystem::is_directory(dlssPath) && std::filesystem::exists(dlssPath))
+            // Accepts the dll or its folder
+            if (std::filesystem::is_directory(dlssPath, ec))
+                dlssPath /= L"nvngx_dlss.dll";
+
+            if (std::filesystem::is_regular_file(dlssPath, ec))
             {
-                State::Instance().NVNGX_DLSS_Path = dlssPath;
-                LOG_DEBUG("nvngx_dlss.dll found at {}", dlssPath.string());
+                Config::Instance()->NVNGX_DLSS_Library.set_volatile_value(dlssPath.wstring());
+                State::Instance().NVNGX_DLSS_Path = dlssPath.wstring();
+                dllFolders.push_back(dlssPath.parent_path());
+                LOG_INFO("nvngx_dlss.dll override found at {}", wstring_to_string(dlssPath.wstring()));
+            }
+            else
+            {
+                LOG_WARN("nvngx_dlss.dll override not found at {}, ignoring it", wstring_to_string(dlssPath.wstring()));
+                Config::Instance()->NVNGX_DLSS_Library.reset_volatile();
             }
         }
 
-        if (!State::Instance().NVNGX_DLSS_Path.has_value())
-            State::Instance().NVNGX_DLSS_Path = Util::FindFilePath(optiDllPath, "nvngx_dlss.dll");
+        dllFolders.push_back(optiDllPath);
 
         if (!State::Instance().NVNGX_DLSS_Path.has_value())
-            State::Instance().NVNGX_DLSS_Path = Util::FindFilePath(exePath, "nvngx_dlss.dll");
+            State::Instance().NVNGX_DLSS_Path = findDll(L"nvngx_dlss.dll");
 
-        State::Instance().NVNGX_DLSSD_Path = Util::FindFilePath(optiDllPath, "nvngx_dlssd.dll");
-        if (!State::Instance().NVNGX_DLSSD_Path.has_value())
-            State::Instance().NVNGX_DLSSD_Path = Util::FindFilePath(exePath, "nvngx_dlssd.dll");
-
-        State::Instance().NVNGX_DLSSG_Path = Util::FindFilePath(optiDllPath, "nvngx_dlssg.dll");
-        if (!State::Instance().NVNGX_DLSSG_Path.has_value())
-            State::Instance().NVNGX_DLSSG_Path = Util::FindFilePath(exePath, "nvngx_dlssg.dll");
+        State::Instance().NVNGX_DLSSD_Path = findDll(L"nvngx_dlssd.dll");
+        State::Instance().NVNGX_DLSSG_Path = findDll(L"nvngx_dlssg.dll");
 
         // Not 100% accurate for Nvidia cards without DLSS
         if (Config::Instance()->DLSSEnabled.value_or_default() && possibleNvidia)
@@ -1807,9 +2108,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         {
             Config::Instance()->DLSSEnabled.set_volatile_value(false);
         }
-
-        spdlog::info("");
-        CheckQuirks(possibleNvidia);
 
         // Check for working mode and attach hooks
         spdlog::info("");
@@ -1845,7 +2143,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
                 Config::Instance()->FpsOverlayPosition.set_volatile_value(FpsOverlayPos_TopRight);
         }
 
-        // Asi plugins
+        // Asi plugins stay in DllMain, some expect to run before other dlls and the exe's TLS callbacks
         if (Config::Instance()->LoadAsiPlugins.value_or_default())
         {
             spdlog::info("");
@@ -1923,7 +2221,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         spdlog::info("---------------------------------------------");
         spdlog::info("");
 
-        CreateThread(nullptr, 0, getGpuInfo, GetDllNameWModule(&dx12NamesW), 0, nullptr);
+        if (o_ExeEntry == nullptr)
+            CreateThread(nullptr, 0, getGpuInfo, GetDllNameWModule(&dx12NamesW), 0, nullptr);
 
 #ifndef _DEBUG
         if (Config::Instance()->LogLevel.value_or_default() == 0 && Config::Instance()->LogToFile.value_or_default())
@@ -1955,6 +2254,14 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
     case DLL_PROCESS_DETACH:
         State::Instance().isShuttingDown = true;
+
+        // Not null: the process is exiting, not just unloading the DLL
+        if (lpReserved != nullptr)
+            CameraGate_Dx12::OnProcessExit();
+
+        // Its threads log, they end before the logger
+        UeCamera::Shutdown();
+        CameraScan::Shutdown();
 
         // Unhooking and cleaning stuff causing issues during shutdown.
         // Disabled for now to check if it cause any issues

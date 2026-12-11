@@ -3,6 +3,8 @@
 #include <framegen/IFGFeature_Vk.h>
 #include <framegen/dlssg/DLSSG_Common.h>
 
+#include <unordered_set>
+
 // DLSSG_Common overriding IFGFeature next to the API base is intended (C4250)
 #pragma warning(push)
 #pragma warning(disable : 4250)
@@ -23,6 +25,7 @@ class DLSSG_Vk : public virtual IFGFeature_Vk, public DLSSG_Common
 
     // Streamline is set up on the first device that creates a swapchain
     VkDevice _slDevice = VK_NULL_HANDLE;
+    std::unordered_set<VkSwapchainKHR> _slSwapchains;
 
     // What Streamline needs from the game's device, the extra queues are graphics ones first, then compute ones
     uint32_t _graphicsQueueCount = 0;
@@ -36,6 +39,16 @@ class DLSSG_Vk : public virtual IFGFeature_Vk, public DLSSG_Common
     void ShowSurface(VkSurfaceKHR surface);
     void AddExtensions(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo);
     void EnableFeatures(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo);
+
+    // The menu changes the count without an FG restart, one that Streamline refuses gets one restart and is
+    // dropped when that doesn't help either
+    enum class CountRestart
+    {
+        None,
+        Requested,
+        Done
+    };
+    CountRestart _countRestart = CountRestart::None;
 
     bool Dispatch();
     bool TagResources(int fIndex);
@@ -52,6 +65,9 @@ class DLSSG_Vk : public virtual IFGFeature_Vk, public DLSSG_Common
 
     // Streamline's sl.reflex sets the sleep mode on it
     bool HasDriverSwapchain() const override final { return true; }
+
+    // Streamline hands the tagged copies to the DLSSG replacement as they are, without a barrier
+    VkImageLayout InputCopyLayout() const override final;
 
     bool CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo,
                          const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain) override final;

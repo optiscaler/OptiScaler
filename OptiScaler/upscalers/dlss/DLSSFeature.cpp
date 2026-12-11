@@ -8,15 +8,13 @@ void DLSSFeature::ProcessEvaluateParams(NVSDK_NGX_Parameter* InParameters)
 {
     LOG_FUNC();
 
-    // override sharpness
+    // override sharpness, _sharpness is zeroed by the base when RCAS runs this frame
     if (Config::Instance()->OverrideSharpness.value_or_default() && !Config::Instance()->RcasEnabled.value_or_default())
     {
-        auto sharpness = Config::Instance()->Sharpness.value_or_default();
-        sharpness = std::min(sharpness, 1.0f);
-        InParameters->Set(NVSDK_NGX_Parameter_Sharpness, sharpness);
+        InParameters->Set(NVSDK_NGX_Parameter_Sharpness, _sharpness);
     }
     // rcas enabled
-    else
+    else if (Config::Instance()->RcasEnabled.value_or_default())
     {
         InParameters->Set(NVSDK_NGX_Parameter_Sharpness, 0.0f);
     }
@@ -56,6 +54,14 @@ void DLSSFeature::ProcessInitParams(NVSDK_NGX_Parameter* InParameters)
         featureFlags |= NVSDK_NGX_DLSS_Feature_Flags_DoSharpening;
 
     InParameters->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, featureFlags);
+
+    // Streamline's allocator callbacks die with its sl.common, DLSS calls them on unload, it can outlive sl.common
+    for (auto name : { NVSDK_NGX_Parameter_ResourceAllocCallback, NVSDK_NGX_Parameter_BufferAllocCallback,
+                       NVSDK_NGX_Parameter_Tex2DAllocCallback, NVSDK_NGX_Parameter_ResourceReleaseCallback })
+        InParameters->Set(name, (void*) nullptr);
+
+    // Otherwise NGX keeps the memory of released features, it piles up with every recreation (preset apply)
+    InParameters->Set(NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
 
     // Resolution -----------------------------
     if (Config::Instance()->OutputScalingEnabled.value_or_default() && (LowResMV() || RenderWidth() == DisplayWidth()))
@@ -323,8 +329,7 @@ void DLSSFeature::Shutdown()
 {
     LOG_FUNC();
 
-    if (NVNGXProxy::NVNGXModule() != nullptr)
-        UnhookApis();
+    // NGX requirement hooks are shared by all features and stay for the session
 
     LOG_FUNC_RESULT(0);
 }

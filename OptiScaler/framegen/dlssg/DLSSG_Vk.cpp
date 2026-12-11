@@ -4,6 +4,7 @@
 #include <State.h>
 #include <hooks/Reflex_Hooks.h>
 #include <hooks/Vulkan_Hooks.h>
+#include <framegen/nvngx/Nvngx_FG.h>
 
 #include <magic_enum.hpp>
 
@@ -317,6 +318,21 @@ bool DLSSG_Vk::CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* 
 
     QueryState();
 
+    // Streamline knows only the images it asked for, numFramesToGenerateMax + 1, an acquired one past them crashes
+    // its present
+    uint32_t imageCount = 0;
+    auto getImages = (PFN_vkGetSwapchainImagesKHR) VulkanHooks::OriginalSwapchainFunction("vkGetSwapchainImagesKHR");
+    const uint32_t streamlineImageCount = (uint32_t) _streamlineMaxInterpolationCount + 1;
+
+    if (getImages != nullptr && getImages(device, *pSwapchain, &imageCount, nullptr) == VK_SUCCESS &&
+        imageCount > streamlineImageCount)
+    {
+        LOG_ERROR("The driver or a Vulkan layer made {} swapchain images, Streamline expects {}, DLSSG will likely "
+                  "crash",
+                  imageCount, streamlineImageCount);
+    }
+
+    _slSwapchains.insert(*pSwapchain);
     _swapchain = *pSwapchain;
     _swapchainFormat = pCreateInfo->imageFormat;
     _swapchainExtent = pCreateInfo->imageExtent;
@@ -327,7 +343,7 @@ bool DLSSG_Vk::CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* 
 bool DLSSG_Vk::DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks* pAllocator)
 {
     // Streamline keeps data for all the swapchains it created, the replaced ones included
-    if (device != _slDevice || _sl.destroySwapchain == nullptr)
+    if (device != _slDevice || _sl.destroySwapchain == nullptr || _slSwapchains.erase(swapchain) == 0)
         return false;
 
     if (swapchain == _swapchain)
@@ -357,7 +373,7 @@ VkResult DLSSG_Vk::QueuePresent(VkQueue queue, const VkPresentInfoKHR* pPresentI
     auto& state = State::Instance();
     const bool active = IsActive() && !IsPaused();
 
-    state.dlssgDetectedInterpolationCount = active ? GetInterpolatedFrameCount() : 0;
+    state.SetDlssgDetectedInterpolationCount(active ? GetInterpolatedFrameCount() : 0);
 
     // The game's Vulkan Reflex markers don't reach this Streamline, DLSSG paces the generated frames with these
     sl::FrameToken* token = nullptr;
@@ -403,6 +419,9 @@ void DLSSG_Vk::EvaluateState(FG_Constants& fgConstants)
     {
         state.fgChanged = false;
         UpdateTarget();
+
+        // Any other restart starts the fallback over
+        _countRestart = _countRestart == CountRestart::Requested ? CountRestart::Done : CountRestart::None;
     }
 
     state.scChanged = false;
@@ -442,7 +461,39 @@ bool DLSSG_Vk::Dispatch()
         return false;
     }
 
-    SetOptions(false);
+    // Refused options leave the previous ones in place, the frame still goes out with the count it had. Only the menu's
+    // live count changes (custom providers) get the fallback, the game's own count isn't ours to restart for or revert.
+    // A count lowered by a provider switch isn't the menu's either, reverting to the applied count would go over the
+    // limit.
+    auto& state = State::Instance();
+    FollowProvider();
+    const int appliedCount = _framesToInterpolate;
+    const int targetCount = TargetCount();
+    const bool countChange = appliedCount > 0 && targetCount != appliedCount &&
+                             appliedCount <= _maxInterpolationCount &&
+                             state.activeFgNvngx == FGNvngxReplacement::Custom && !Nvngx_FG::SwitchPending() &&
+                             !Config::Instance()->FGFollowsGame();
+
+    // Another fgChanged consumer can have restarted FG before EvaluateState saw the request
+    if (_countRestart == CountRestart::Requested && !state.fgChanged)
+        _countRestart = CountRestart::Done;
+
+    if (SetOptions(false))
+    {
+        _countRestart = CountRestart::None;
+    }
+    else if (countChange && _countRestart == CountRestart::None)
+    {
+        LOG_WARN("Interpolation count {} refused, restarting FG", targetCount);
+        _countRestart = CountRestart::Requested;
+        state.fgChanged = true;
+    }
+    else if (countChange && _countRestart == CountRestart::Done)
+    {
+        LOG_WARN("Interpolation count {} refused after a restart, back to {}", targetCount, appliedCount);
+        Config::Instance()->FGDLSSGInterpolationCount = appliedCount;
+        _countRestart = CountRestart::None;
+    }
 
     if (!SetConstants(fIndex, (uint32_t) willDispatchFrame, velocity->width, velocity->height))
         return false;
@@ -497,23 +548,30 @@ bool DLSSG_Vk::TagResources(int fIndex)
             PauseAfterError();
             return false;
         }
+
+        // A provider switch in the evaluate can need them in another layout, it puts them back in this one
+        if (type != FG_ResourceType::UIColor)
+            Nvngx_FG::vkInputTagged(resource->image, resource->layout);
     }
 
     return true;
 }
 
-void DLSSG_Vk::DestroyFGContext() { Deactivate(); }
+// Streamline's feature can still run on the previous provider while a switch is pending
+VkImageLayout DLSSG_Vk::InputCopyLayout() const { return Nvngx_FG::vkHandlesInputLayout(); }
+
+void DLSSG_Vk::DestroyFGContext() { Disable(); }
 
 // The swapchain goes with the game's vkDestroySwapchainKHR
 bool DLSSG_Vk::ReleaseSwapchain(HWND hwnd)
 {
-    Deactivate();
+    Disable();
     return true;
 }
 
 bool DLSSG_Vk::Shutdown()
 {
-    Deactivate();
+    Disable();
 
     if (State::Instance().isShuttingDown && StreamlineProxy::Shutdown() != nullptr)
         StreamlineProxy::Shutdown()();

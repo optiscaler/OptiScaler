@@ -17,6 +17,8 @@ class RawInputHook
 {
   private:
     std::thread pollThread;
+    std::mutex usersMutex;
+    int users = 0;
     std::atomic<bool> isRunning = false;
     HWND hiddenWindow = nullptr;
 
@@ -55,10 +57,14 @@ class RawInputHook
         return *instance;
     }
 
+    // Counted, every reprojection instance holds the hook while it lives
     void start()
     {
-        if (isRunning)
+        std::lock_guard<std::mutex> lock(usersMutex);
+
+        if (users++ > 0)
             return;
+
         isRunning = true;
 
         ReadGameRegistration();
@@ -79,8 +85,11 @@ class RawInputHook
 
     void stop()
     {
-        if (!isRunning)
+        std::lock_guard<std::mutex> lock(usersMutex);
+
+        if (users == 0 || --users > 0)
             return;
+
         isRunning = false;
 
         if (hiddenWindow)

@@ -6,6 +6,7 @@
 #include "nvsdk_ngx_vk.h"
 #include "MathUtils.h"
 #include <fsr4/FSR4DriverProviderVk.h>
+#include <fsr4/FSR4Models.h>
 
 using namespace OptiMath;
 
@@ -159,6 +160,45 @@ FFXFeatureVk::FFXFeatureVk(unsigned int InHandleId, NVSDK_NGX_Parameter* InParam
         _moduleLoaded = true;
 }
 
+NVSDK_NGX_Resource_VK* FFXFeatureVk::ClampColorInput(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Resource_VK* InColor)
+{
+    if (InColor == nullptr || Version().major < 4)
+        return InColor;
+
+    const auto& info = InColor->Resource.ImageViewInfo;
+
+    if (!ColorClamp_Vk::NeedsClamp(info.Format))
+        return InColor;
+
+    // Only FP8 is known to handle +Inf, an unknown model gets the clamp too
+    if (_ffx != nullptr && FSR4Models::ActiveModel(_ffx->dll) == FSR4Model::FP8)
+        return InColor;
+
+    if (_colorClamp == nullptr)
+        _colorClamp = std::make_unique<ColorClamp_Vk>("ColorClamp", Device, PhysicalDevice);
+
+    if (!_colorClamp->IsInit() || !_colorClamp->CreateImage(info.Width, info.Height))
+        return InColor;
+
+    _colorClamp->SetImageLayout(InCmdBuffer, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+
+    if (!_colorClamp->Dispatch(InCmdBuffer, info.ImageView))
+        return InColor;
+
+    _colorClamp->SetImageLayout(InCmdBuffer, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    _clampedColor = *InColor;
+    _clampedColor.ReadWrite = false;
+
+    auto& clampedInfo = _clampedColor.Resource.ImageViewInfo;
+    clampedInfo.ImageView = _colorClamp->GetImageView();
+    clampedInfo.Image = _colorClamp->GetImage();
+    clampedInfo.SubresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    clampedInfo.Format = VK_FORMAT_R16G16B16A16_SFLOAT;
+
+    return &_clampedColor;
+}
+
 bool FFXFeatureVk::InitFFX(const NVSDK_NGX_Parameter* InParameters)
 {
     LOG_DEBUG("FFXFeatureVk::InitFFX");
@@ -298,14 +338,14 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
         params.flags = FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW;
 
     if (Config::Instance()->FsrNonLinearPQ.value_or_default())
-        params.flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_PQ;
+        params.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_PQ;
     else if (Config::Instance()->FsrNonLinearSRGB.value_or_default())
-        params.flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
+        params.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
 
     InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &params.jitterOffset.x);
     InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &params.jitterOffset.y);
 
-    unsigned int reset;
+    unsigned int reset = 0;
     InParameters->Get(NVSDK_NGX_Parameter_Reset, &reset);
     params.reset = (reset == 1);
 
@@ -315,8 +355,10 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
 
     params.commandList = InCmdBuffer;
 
-    NVSDK_NGX_Resource_VK* paramColor;
+    NVSDK_NGX_Resource_VK* paramColor = nullptr;
     InParameters->Get(NVSDK_NGX_Parameter_Color, (void**) &paramColor);
+    paramColor = SubrectInput(InCmdBuffer, paramColor, SubrectSlot::Color);
+    paramColor = ClampColorInput(InCmdBuffer, paramColor);
 
     if (paramColor)
     {
@@ -332,8 +374,9 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
         return false;
     }
 
-    NVSDK_NGX_Resource_VK* paramVelocity;
+    NVSDK_NGX_Resource_VK* paramVelocity = nullptr;
     InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, (void**) &paramVelocity);
+    paramVelocity = SubrectInput(InCmdBuffer, paramVelocity, SubrectSlot::MV);
 
     if (paramVelocity)
     {
@@ -365,7 +408,7 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
         return false;
     }
 
-    NVSDK_NGX_Resource_VK* paramOutput;
+    NVSDK_NGX_Resource_VK* paramOutput = nullptr;
     InParameters->Get(NVSDK_NGX_Parameter_Output, (void**) &paramOutput);
 
     if (paramOutput)
@@ -382,8 +425,9 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
         return false;
     }
 
-    NVSDK_NGX_Resource_VK* paramDepth;
+    NVSDK_NGX_Resource_VK* paramDepth = nullptr;
     InParameters->Get(NVSDK_NGX_Parameter_Depth, (void**) &paramDepth);
+    paramDepth = SubrectInput(InCmdBuffer, paramDepth, SubrectSlot::Depth);
 
     if (paramDepth)
     {
@@ -432,9 +476,15 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
 
     NVSDK_NGX_Resource_VK* paramReactiveMask = nullptr;
     InParameters->Get("FSR.reactive", (void**) &paramReactiveMask);
+    // The DLSS subrect base is for the bias mask, not for the FSR mask
+    paramReactiveMask = MaskInput(paramReactiveMask);
 
     NVSDK_NGX_Resource_VK* paramReactiveMask2 = nullptr;
     InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, (void**) &paramReactiveMask2);
+
+    // Used only without the FSR mask
+    if (paramReactiveMask == nullptr)
+        paramReactiveMask2 = SubrectInput(InCmdBuffer, MaskInput(paramReactiveMask2), SubrectSlot::Mask);
 
     if (!Config::Instance()->DisableReactiveMask.value_or(paramReactiveMask == nullptr &&
                                                           paramReactiveMask2 == nullptr))

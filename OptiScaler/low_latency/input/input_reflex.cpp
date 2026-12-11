@@ -31,15 +31,15 @@ template <typename Fn> static Fn ToDriver(unsigned int id)
 
 static NvAPI_Status ToNvApi(InputResult result, const char* call)
 {
+    // Not errors for the game, the driver returns OK for these too
     if (result == InputResult::Ok || result == InputResult::UsingDifferentInput ||
-        result == InputResult::NotEnoughReports)
+        result == InputResult::NotEnoughReports || result == InputResult::NoReadyOutput)
     {
         return NVAPI_OK;
     }
 
     LOG_ERROR("{} result: {}", call, magic_enum::enum_name(result));
-
-    return result == InputResult::NoReadyOutput ? NVAPI_OK : NVAPI_ERROR;
+    return NVAPI_ERROR;
 }
 
 NvAPI_Status InputReflex::D3D_SetSleepMode(IUnknown* pDev, NV_SET_SLEEP_MODE_PARAMS* pSetSleepModeParams)
@@ -143,6 +143,12 @@ NvAPI_Status InputReflex::D3D_GetLatency(IUnknown* pDev, NV_LATENCY_RESULT_PARAM
     {
         if (auto driver = ToDriver<decltype(&NvAPI_D3D_GetLatency)>(GET_ID(NvAPI_D3D_GetLatency)))
             return driver(pDev, pGetLatencyParams);
+    }
+
+    if (pGetLatencyParams->version != NV_LATENCY_RESULT_PARAMS_VER1)
+    {
+        LOG_ERROR("Unsupported version {}", pGetLatencyParams->version);
+        return NVAPI_INCOMPATIBLE_STRUCT_VERSION;
     }
 
     return ToNvApi(InputCommon::get_latency(own ? optiScalerContext : inputContext, pDev, pGetLatencyParams),
@@ -295,7 +301,13 @@ NvAPI_Status InputReflex::Vulkan_Sleep(HANDLE vkDevice, NvU64 signalValue)
     if (!vkDevice)
         return NVAPI_INVALID_ARGUMENT;
 
-    auto result = InputCommon::sleep(vulkanContext, (IUnknown*) vkDevice);
+    // OptiScaler's Streamline sleeps for its DLSSG output too. Outputs that limit in their sleep call (FPS Limiter,
+    // LatencyFlex) would sleep a second time per frame, the others (AntiLag Vulkan, Reflex) follow it as before.
+    bool own = FromOptiScaler(_ReturnAddress());
+    auto output = InputCommon::active_output();
+    bool sleepLimits = output == LowLatencyMode::FpsLimiter || output == LowLatencyMode::LatencyFlex;
+    auto& context = own && sleepLimits ? optiScalerVulkanContext : vulkanContext;
+    auto result = InputCommon::sleep(context, (IUnknown*) vkDevice);
 
     // The game waits for it whatever the output did
     if (vkSemaphore != VK_NULL_HANDLE)

@@ -3,6 +3,7 @@
 #include "DLSSG_Common.h"
 
 #include <hooks/Reflex_Hooks.h>
+#include <framegen/nvngx/Nvngx_FG.h>
 
 #include <magic_enum.hpp>
 
@@ -24,6 +25,14 @@ void DLSSG_Common::Activate()
 
     if (!_isActive)
     {
+        // Present markers sent while Reflex is off are dropped, the first dispatch comes after the present start
+        sl::ReflexOptions reflexConst = {};
+        reflexConst.mode = sl::ReflexMode::eLowLatency;
+        ScopedOptiScalerReflex optiScalerCall {};
+
+        if (StreamlineProxy::ReflexSetOptions() != nullptr)
+            StreamlineProxy::ReflexSetOptions()(reflexConst);
+
         UpdateTarget();
         _isActive = true;
     }
@@ -67,42 +76,75 @@ void DLSSG_Common::QueryState()
     sl::DLSSGOptions dlssgOptions {};
     if (StreamlineProxy::DLSSGGetState()(_viewport, dlssgState, &dlssgOptions) == sl::Result::eOk)
     {
-        State::Instance().dlssgMfgMax = dlssgState.numFramesToGenerateMax;
-        _maxInterpolationCount = dlssgState.numFramesToGenerateMax;
-        LOG_INFO("Max supported interpolations: {}", dlssgState.numFramesToGenerateMax);
+        _streamlineMaxInterpolationCount = dlssgState.numFramesToGenerateMax;
 
-        _supportsDMFG = dlssgState.bIsDynamicMFGSupported == sl::Boolean::eTrue;
+        // Streamline's own, the menu limits it to the nvngx providers like the count sent is
+        State::Instance().dlssgMfgMax = _streamlineMaxInterpolationCount;
+
+        _streamlineSupportsDMFG = dlssgState.bIsDynamicMFGSupported == sl::Boolean::eTrue;
+
+        LimitToProvider();
+        LOG_INFO("Max supported interpolations: {} (Streamline's: {})", _maxInterpolationCount,
+                 dlssgState.numFramesToGenerateMax);
     }
 }
 
-void DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
+void DLSSG_Common::LimitToProvider()
+{
+    // Read first, a change while limiting gets another pass
+    _providerState = ((uint64_t) Nvngx_FG::Generation() << 1) | (Nvngx_FG::SwitchPending() ? 1 : 0);
+    _maxInterpolationCount = Nvngx_FG::limitToProvider(_streamlineMaxInterpolationCount);
+
+    // Streamline's dynamic mode picks counts up to its own maximum, a lower provider limit doesn't hold with it
+    _supportsDMFG = _streamlineSupportsDMFG && _maxInterpolationCount >= _streamlineMaxInterpolationCount;
+}
+
+void DLSSG_Common::FollowProvider()
+{
+    const uint64_t providerState = ((uint64_t) Nvngx_FG::Generation() << 1) | (Nvngx_FG::SwitchPending() ? 1 : 0);
+
+    if (providerState == _providerState)
+        return;
+
+    const int previous = _maxInterpolationCount;
+    LimitToProvider();
+
+    if (_maxInterpolationCount != previous)
+        LOG_INFO("Nvngx FG provider limit changed max interpolations {} -> {}", previous, _maxInterpolationCount);
+}
+
+int DLSSG_Common::TargetCount() const
+{
+    auto config = Config::Instance();
+    return std::clamp(config->FGInterpolationCount(config->FGDLSSGInterpolationCount.value_or_default()), 1,
+                      std::max(_maxInterpolationCount, 1));
+}
+
+bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
 {
     auto config = Config::Instance();
 
-    if (config->FGDLSSGInterpolationCount.value_or_default() > _maxInterpolationCount)
+    // Sent every frame, a provider limit that changed is in these options
+    FollowProvider();
+
+    // Only Streamline's own limit lowers the setting, TargetCount applies the provider's so the setting stays for a
+    // provider with more
+    if (config->FGDLSSGInterpolationCount.value_or_default() > _streamlineMaxInterpolationCount)
     {
-        config->FGDLSSGInterpolationCount = _maxInterpolationCount;
+        config->FGDLSSGInterpolationCount = _streamlineMaxInterpolationCount;
         LOG_WARN("Requested interpolation count is higher than max supported, setting to max: {}",
-                 _maxInterpolationCount);
+                 _streamlineMaxInterpolationCount);
     }
 
-    const int targetCount =
-        std::clamp(config->FGInterpolationCount(config->FGDLSSGInterpolationCount.value_or_default()), 1,
-                   std::max(_maxInterpolationCount, 1));
-
-    if (_framesToInterpolate != targetCount)
-    {
-        LOG_INFO("Interpolation count changed {} -> {}", _framesToInterpolate, targetCount);
-
-        _framesToInterpolate = targetCount;
-    }
+    const int targetCount = TargetCount();
 
     sl::DLSSGOptions options {};
     options.mode = sl::DLSSGMode::eOn;
-    options.numFramesToGenerate = _framesToInterpolate;
+    options.numFramesToGenerate = targetCount;
     options.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
 
-    if (config->FGDLSSGForceDMFG.value_or_default())
+    // Under a provider limit below Streamline's max the limited count goes with eOn
+    if (config->FGDLSSGForceDMFG.value_or_default() && (_supportsDMFG || !_streamlineSupportsDMFG))
     {
         options.mode = sl::DLSSGMode::eDynamic;
         options.dynamicTargetFrameRate = config->FGDLSSGFramerateTargetDMFG.value_or_default();
@@ -111,7 +153,14 @@ void DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
     auto dlssgSetOptionsResult = StreamlineProxy::DLSSGSetOptions()(_viewport, options);
 
     if (dlssgSetOptionsResult != sl::Result::eOk)
+    {
         LOG_ERROR("Couldn't set DLSSG options, error: {}", magic_enum::enum_name(dlssgSetOptionsResult));
+    }
+    else if (_framesToInterpolate != targetCount)
+    {
+        LOG_INFO("Interpolation count changed {} -> {}", _framesToInterpolate, targetCount);
+        _framesToInterpolate = targetCount;
+    }
 
     sl::ReflexOptions reflexConst = {};
     reflexConst.mode = sl::ReflexMode::eLowLatency;
@@ -122,6 +171,8 @@ void DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
 
     if (reflexSetOptionsResult != sl::Result::eOk)
         LOG_ERROR("Couldn't set Reflex options, error: {}", magic_enum::enum_name(reflexSetOptionsResult));
+
+    return dlssgSetOptionsResult == sl::Result::eOk;
 }
 
 bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, uint32_t mvHeight)

@@ -14,6 +14,7 @@
 #include "detours/detours.h"
 
 #include <filesystem>
+#include <list>
 #include <vulkan/vulkan.h>
 
 inline const char* project_id_override = "24480451-f00d-face-1304-0308dabad187";
@@ -28,9 +29,9 @@ typedef NVSDK_NGX_Result (*PFN_NVSDK_NGX_VULKAN_GetFeatureRequirements)(
     const VkInstance Instance, const VkPhysicalDevice PhysicalDevice,
     const NVSDK_NGX_FeatureDiscoveryInfo* FeatureDiscoveryInfo, NVSDK_NGX_FeatureRequirement* OutSupported);
 
-inline static PFN_NVSDK_NGX_D3D1X_GetFeatureRequirements Original_D3D11_GetFeatureRequirements = nullptr;
-inline static PFN_NVSDK_NGX_D3D1X_GetFeatureRequirements Original_D3D12_GetFeatureRequirements = nullptr;
-inline static PFN_NVSDK_NGX_VULKAN_GetFeatureRequirements Original_Vulkan_GetFeatureRequirements = nullptr;
+inline PFN_NVSDK_NGX_D3D1X_GetFeatureRequirements Original_D3D11_GetFeatureRequirements = nullptr;
+inline PFN_NVSDK_NGX_D3D1X_GetFeatureRequirements Original_D3D12_GetFeatureRequirements = nullptr;
+inline PFN_NVSDK_NGX_VULKAN_GetFeatureRequirements Original_Vulkan_GetFeatureRequirements = nullptr;
 
 typedef NVSDK_NGX_Result (*PFN_NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements)(
     const NVSDK_NGX_FeatureDiscoveryInfo* FeatureDiscoveryInfo, uint32_t* OutExtensionCount,
@@ -39,15 +40,15 @@ typedef NVSDK_NGX_Result (*PFN_NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequire
     VkInstance Instance, VkPhysicalDevice PhysicalDevice, const NVSDK_NGX_FeatureDiscoveryInfo* FeatureDiscoveryInfo,
     uint32_t* OutExtensionCount, VkExtensionProperties** OutExtensionProperties);
 
-inline static PFN_NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements
+inline PFN_NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements
     Original_Vulkan_GetFeatureInstanceExtensionRequirements = nullptr;
-inline static PFN_NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements
+inline PFN_NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements
     Original_Vulkan_GetFeatureDeviceExtensionRequirements = nullptr;
 
 // NGX returns arrays it owns and frees them when its snippets get reloaded (Streamline's NGX init does that),
 // but games keep pointing at the names for vkCreateInstance/vkCreateDevice and their own checks afterwards
-inline static void CopyNgxExtensionProperties(NVSDK_NGX_Result result, const uint32_t* count,
-                                              VkExtensionProperties** properties)
+inline void CopyNgxExtensionProperties(NVSDK_NGX_Result result, const uint32_t* count,
+                                       VkExtensionProperties** properties)
 {
     if (result != NVSDK_NGX_Result_Success || count == nullptr || *count == 0 || properties == nullptr ||
         *properties == nullptr)
@@ -62,7 +63,7 @@ inline static void CopyNgxExtensionProperties(NVSDK_NGX_Result result, const uin
     *properties = copy.data();
 }
 
-inline static NVSDK_NGX_Result __stdcall
+inline NVSDK_NGX_Result __stdcall
 Hooked_Vulkan_GetFeatureInstanceExtensionRequirements(const NVSDK_NGX_FeatureDiscoveryInfo* FeatureDiscoveryInfo,
                                                       uint32_t* OutExtensionCount,
                                                       VkExtensionProperties** OutExtensionProperties)
@@ -75,7 +76,7 @@ Hooked_Vulkan_GetFeatureInstanceExtensionRequirements(const NVSDK_NGX_FeatureDis
     return result;
 }
 
-inline static NVSDK_NGX_Result __stdcall Hooked_Vulkan_GetFeatureDeviceExtensionRequirements(
+inline NVSDK_NGX_Result __stdcall Hooked_Vulkan_GetFeatureDeviceExtensionRequirements(
     VkInstance Instance, VkPhysicalDevice PhysicalDevice, const NVSDK_NGX_FeatureDiscoveryInfo* FeatureDiscoveryInfo,
     uint32_t* OutExtensionCount, VkExtensionProperties** OutExtensionProperties)
 {
@@ -87,7 +88,7 @@ inline static NVSDK_NGX_Result __stdcall Hooked_Vulkan_GetFeatureDeviceExtension
     return result;
 }
 
-inline static NVSDK_NGX_Result __stdcall
+inline NVSDK_NGX_Result __stdcall
 Hooked_Dx12_GetFeatureRequirements(IDXGIAdapter* Adapter, const NVSDK_NGX_FeatureDiscoveryInfo* FeatureDiscoveryInfo,
                                    NVSDK_NGX_FeatureRequirement* OutSupported)
 {
@@ -106,7 +107,7 @@ Hooked_Dx12_GetFeatureRequirements(IDXGIAdapter* Adapter, const NVSDK_NGX_Featur
     return result;
 }
 
-inline static NVSDK_NGX_Result __stdcall
+inline NVSDK_NGX_Result __stdcall
 Hooked_Dx11_GetFeatureRequirements(IDXGIAdapter* Adapter, const NVSDK_NGX_FeatureDiscoveryInfo* FeatureDiscoveryInfo,
                                    NVSDK_NGX_FeatureRequirement* OutSupported)
 {
@@ -125,7 +126,7 @@ Hooked_Dx11_GetFeatureRequirements(IDXGIAdapter* Adapter, const NVSDK_NGX_Featur
     return result;
 }
 
-inline static NVSDK_NGX_Result __stdcall
+inline NVSDK_NGX_Result __stdcall
 Hooked_Vulkan_GetFeatureRequirements(const VkInstance Instance, const VkPhysicalDevice PhysicalDevice,
                                      const NVSDK_NGX_FeatureDiscoveryInfo* FeatureDiscoveryInfo,
                                      NVSDK_NGX_FeatureRequirement* OutSupported)
@@ -145,7 +146,7 @@ Hooked_Vulkan_GetFeatureRequirements(const VkInstance Instance, const VkPhysical
     return result;
 }
 
-inline static void HookNgxApi(HMODULE nvngx)
+inline void HookNgxApi(HMODULE nvngx)
 {
     if (Original_D3D11_GetFeatureRequirements != nullptr || Original_D3D12_GetFeatureRequirements != nullptr)
         return;
@@ -206,10 +207,9 @@ inline static void HookNgxApi(HMODULE nvngx)
     }
 }
 
-inline static void UnhookApis()
+inline void UnhookApis()
 {
-    NvApiHooks::Unhook();
-
+    // NvApi hook stays, it is only installed when nvapi gets loaded
     if (Original_D3D11_GetFeatureRequirements != nullptr || Original_D3D12_GetFeatureRequirements != nullptr)
     {
         DetourTransactionBegin();
@@ -275,32 +275,8 @@ static feature_version GetVersionUsingNGXSnippet(const std::vector<std::string>&
     return version;
 }
 
-typedef NVSDK_NGX_Result (*PFN_CUDA_Init)(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,
-                                          const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo,
-                                          NVSDK_NGX_Version InSDKVersion);
-typedef NVSDK_NGX_Result (*PFN_CUDA_Init_ProjectID)(const char* InProjectId, NVSDK_NGX_EngineType InEngineType,
-                                                    const char* InEngineVersion, const wchar_t* InApplicationDataPath,
-                                                    NVSDK_NGX_Version InSDKVersion,
-                                                    const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo);
-typedef NVSDK_NGX_Result (*PFN_CUDA_Shutdown)(void);
-typedef NVSDK_NGX_Result (*PFN_CUDA_GetParameters)(NVSDK_NGX_Parameter** OutParameters);
-typedef NVSDK_NGX_Result (*PFN_CUDA_AllocateParameters)(NVSDK_NGX_Parameter** OutParameters);
-typedef NVSDK_NGX_Result (*PFN_CUDA_GetCapabilityParameters)(NVSDK_NGX_Parameter** OutParameters);
-typedef NVSDK_NGX_Result (*PFN_CUDA_DestroyParameters)(NVSDK_NGX_Parameter* InParameters);
-typedef NVSDK_NGX_Result (*PFN_CUDA_GetScratchBufferSize)(NVSDK_NGX_Feature InFeatureId,
-                                                          const NVSDK_NGX_Parameter* InParameters,
-                                                          size_t* OutSizeInBytes);
-typedef NVSDK_NGX_Result (*PFN_CUDA_CreateFeature)(NVSDK_NGX_Feature InFeatureID,
-                                                   const NVSDK_NGX_Parameter* InParameters,
-                                                   NVSDK_NGX_Handle** OutHandle);
-typedef NVSDK_NGX_Result (*PFN_CUDA_EvaluateFeature)(const NVSDK_NGX_Handle* InFeatureHandle,
-                                                     const NVSDK_NGX_Parameter* InParameters,
-                                                     PFN_NVSDK_NGX_ProgressCallback InCallback);
-typedef NVSDK_NGX_Result (*PFN_CUDA_ReleaseFeature)(NVSDK_NGX_Handle* InHandle);
-
 typedef NVSDK_NGX_Result (*PFN_D3D11_Init)(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,
-                                           ID3D11Device* InDevice, const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo,
-                                           NVSDK_NGX_Version InSDKVersion);
+                                           ID3D11Device* InDevice, NVSDK_NGX_Version InSDKVersion);
 typedef NVSDK_NGX_Result (*PFN_D3D11_Init_ProjectID)(const char* InProjectId, NVSDK_NGX_EngineType InEngineType,
                                                      const char* InEngineVersion, const wchar_t* InApplicationDataPath,
                                                      ID3D11Device* InDevice, NVSDK_NGX_Version InSDKVersion,
@@ -329,8 +305,7 @@ typedef NVSDK_NGX_Result (*PFN_D3D11_EvaluateFeature)(ID3D11DeviceContext* InDev
                                                       PFN_NVSDK_NGX_ProgressCallback InCallback);
 
 typedef NVSDK_NGX_Result (*PFN_D3D12_Init)(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,
-                                           ID3D12Device* InDevice, const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo,
-                                           NVSDK_NGX_Version InSDKVersion);
+                                           ID3D12Device* InDevice, NVSDK_NGX_Version InSDKVersion);
 typedef NVSDK_NGX_Result (*PFN_D3D12_Init_ProjectID)(const char* InProjectId, NVSDK_NGX_EngineType InEngineType,
                                                      const char* InEngineVersion, const wchar_t* InApplicationDataPath,
                                                      ID3D12Device* InDevice, NVSDK_NGX_Version InSDKVersion,
@@ -367,8 +342,6 @@ typedef NVSDK_NGX_Result (*PFN_VULKAN_RequiredExtensions)(unsigned int* OutInsta
                                                           unsigned int* OutDeviceExtCount, const char*** OutDeviceExts);
 typedef NVSDK_NGX_Result (*PFN_VULKAN_Init)(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,
                                             VkInstance InInstance, VkPhysicalDevice InPD, VkDevice InDevice,
-                                            PFN_vkGetInstanceProcAddr InGIPA, PFN_vkGetDeviceProcAddr InGDPA,
-                                            const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo,
                                             NVSDK_NGX_Version InSDKVersion);
 typedef NVSDK_NGX_Result (*PFN_VULKAN_Init_Ext)(unsigned long long InApplicationId,
                                                 const wchar_t* InApplicationDataPath, VkInstance InInstance,
@@ -389,7 +362,6 @@ typedef NVSDK_NGX_Result (*PFN_VULKAN_Init_ProjectID_Ext)(
 typedef NVSDK_NGX_Result (*PFN_VULKAN_Init_ProjectID)(const char* InProjectId, NVSDK_NGX_EngineType InEngineType,
                                                       const char* InEngineVersion, const wchar_t* InApplicationDataPath,
                                                       VkInstance InInstance, VkPhysicalDevice InPD, VkDevice InDevice,
-                                                      PFN_vkGetInstanceProcAddr InGIPA, PFN_vkGetDeviceProcAddr InGDPA,
                                                       NVSDK_NGX_Version InSDKVersion,
                                                       const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo);
 typedef NVSDK_NGX_Result (*PFN_VULKAN_Shutdown)(void);
@@ -422,28 +394,149 @@ typedef NVSDK_NGX_Result (*PFN_VULKAN_EvaluateFeature)(VkCommandBuffer InCmdList
                                                        PFN_NVSDK_NGX_ProgressCallback InCallback);
 typedef NVSDK_NGX_Result (*PFN_VULKAN_PopulateParameters_Impl)(NVSDK_NGX_Parameter* InParameters);
 
-struct NvngxModule
+// NGX runtime exports, the SDK lib passes a pointer that receives the remaining init count
+typedef NVSDK_NGX_Result (*PFN_Nvngx_D3D11_Shutdown1)(ID3D11Device* InDevice, unsigned int* OutRemaining);
+typedef NVSDK_NGX_Result (*PFN_Nvngx_D3D12_Shutdown1)(ID3D12Device* InDevice, unsigned int* OutRemaining);
+typedef NVSDK_NGX_Result (*PFN_Nvngx_VULKAN_Shutdown1)(VkDevice InDevice, unsigned int* OutRemaining);
+
+typedef NVSDK_NGX_Result (*PFN_Feature_D3D12_Init_Ext)(unsigned long long InApplicationId,
+                                                       const wchar_t* InApplicationDataPath, ID3D12Device* InDevice,
+                                                       NVSDK_NGX_Version InSDKVersion,
+                                                       NVSDK_NGX_Parameter* InParameters);
+typedef NVSDK_NGX_Result (*PFN_Feature_VULKAN_Init_Ext)(unsigned long long InApplicationId,
+                                                        const wchar_t* InApplicationDataPath, VkInstance InInstance,
+                                                        VkPhysicalDevice InPD, VkDevice InDevice,
+                                                        NVSDK_NGX_Version InSDKVersion,
+                                                        NVSDK_NGX_Parameter* InParameters);
+typedef NVSDK_NGX_Result (*PFN_Feature_VULKAN_Init_Ext2)(unsigned long long InApplicationId,
+                                                         const wchar_t* InApplicationDataPath, VkInstance InInstance,
+                                                         VkPhysicalDevice InPD, VkDevice InDevice,
+                                                         PFN_vkGetInstanceProcAddr InGIPA,
+                                                         PFN_vkGetDeviceProcAddr InGDPA, NVSDK_NGX_Version InSDKVersion,
+                                                         NVSDK_NGX_Parameter* InParameters);
+
+inline void SetFeatureInitParameters(NVSDK_NGX_Parameter* InParameters,
+                                     const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo)
+{
+    if (InParameters == nullptr || InFeatureInfo == nullptr)
+        return;
+
+    const auto& logging = InFeatureInfo->LoggingInfo;
+    InParameters->Set("Minimum.Logging.Level", (unsigned int) logging.MinimumLoggingLevel);
+    InParameters->Set("Log.Callback", (void*) logging.LoggingCallback);
+    InParameters->Set("Disable.Other.Logging.Sinks", (unsigned int) logging.DisableOtherLoggingSinks);
+}
+
+// Exports the NGX runtime (nvngx.dll) and the feature dlls (nvngx_dlssg, nvngx_dlssd) share with the same signatures.
+// Init_Ext and Shutdown1 aren't among them: the runtime's Init_Ext takes the NVSDK_NGX_FeatureCommonInfo and its
+// Shutdown1 an extra OutRemaining.
+struct NgxExports
 {
     HMODULE dll = nullptr;
     std::wstring filePath;
 
-    PFN_CUDA_Init CUDA_Init = nullptr;
-    PFN_CUDA_Init_ProjectID CUDA_Init_ProjectID = nullptr;
-    PFN_CUDA_Shutdown CUDA_Shutdown = nullptr;
-    PFN_CUDA_GetParameters CUDA_GetParameters = nullptr;
-    PFN_CUDA_AllocateParameters CUDA_AllocateParameters = nullptr;
-    PFN_CUDA_GetCapabilityParameters CUDA_GetCapabilityParameters = nullptr;
-    PFN_CUDA_DestroyParameters CUDA_DestroyParameters = nullptr;
-    PFN_CUDA_GetScratchBufferSize CUDA_GetScratchBufferSize = nullptr;
-    PFN_CUDA_CreateFeature CUDA_CreateFeature = nullptr;
-    PFN_CUDA_EvaluateFeature CUDA_EvaluateFeature = nullptr;
-    PFN_CUDA_ReleaseFeature CUDA_ReleaseFeature = nullptr;
+    PFN_D3D12_Init D3D12_Init = nullptr;
+    PFN_D3D12_Shutdown D3D12_Shutdown = nullptr;
+    PFN_D3D12_GetScratchBufferSize D3D12_GetScratchBufferSize = nullptr;
+    PFN_D3D12_CreateFeature D3D12_CreateFeature = nullptr;
+    PFN_D3D12_ReleaseFeature D3D12_ReleaseFeature = nullptr;
+    PFN_D3D12_GetFeatureRequirements D3D12_GetFeatureRequirements = nullptr;
+    PFN_D3D12_EvaluateFeature D3D12_EvaluateFeature = nullptr;
 
+    PFN_VULKAN_Init VULKAN_Init = nullptr;
+    PFN_VULKAN_Shutdown VULKAN_Shutdown = nullptr;
+    PFN_VULKAN_GetScratchBufferSize VULKAN_GetScratchBufferSize = nullptr;
+    PFN_VULKAN_CreateFeature VULKAN_CreateFeature = nullptr;
+    PFN_VULKAN_CreateFeature1 VULKAN_CreateFeature1 = nullptr;
+    PFN_VULKAN_ReleaseFeature VULKAN_ReleaseFeature = nullptr;
+    PFN_VULKAN_GetFeatureRequirements VULKAN_GetFeatureRequirements = nullptr;
+    PFN_VULKAN_EvaluateFeature VULKAN_EvaluateFeature = nullptr;
+
+    // Custom provider's dll, or a plugin's resolver that LoadExports takes the exports from
+    void SetSource(const CustomProviders::Exports& exports)
+    {
+        dll = exports.dll;
+        filePath = exports.path.wstring();
+        getProc = exports.getProc;
+        getProcUserData = exports.userData;
+    }
+
+  protected:
+    OptiGetProcFn getProc = nullptr;
+    void* getProcUserData = nullptr;
+
+    // KernelBase's original GetProcAddress, so no hook can hand out something else
+    FARPROC Export(const char* prefix, const char* name) const
+    {
+        auto fullName = std::string(prefix) + name;
+
+        if (getProc != nullptr)
+            return (FARPROC) getProc(getProcUserData, fullName.c_str());
+
+        return KernelBaseProxy::GetProcAddress_()(dll, fullName.c_str());
+    }
+
+    void LoadSharedExports(const char* prefix)
+    {
+        D3D12_Init = (PFN_D3D12_Init) Export(prefix, "D3D12_Init");
+        D3D12_Shutdown = (PFN_D3D12_Shutdown) Export(prefix, "D3D12_Shutdown");
+        D3D12_GetScratchBufferSize = (PFN_D3D12_GetScratchBufferSize) Export(prefix, "D3D12_GetScratchBufferSize");
+        D3D12_CreateFeature = (PFN_D3D12_CreateFeature) Export(prefix, "D3D12_CreateFeature");
+        D3D12_ReleaseFeature = (PFN_D3D12_ReleaseFeature) Export(prefix, "D3D12_ReleaseFeature");
+        D3D12_GetFeatureRequirements =
+            (PFN_D3D12_GetFeatureRequirements) Export(prefix, "D3D12_GetFeatureRequirements");
+        D3D12_EvaluateFeature = (PFN_D3D12_EvaluateFeature) Export(prefix, "D3D12_EvaluateFeature");
+
+        VULKAN_Init = (PFN_VULKAN_Init) Export(prefix, "VULKAN_Init");
+        VULKAN_Shutdown = (PFN_VULKAN_Shutdown) Export(prefix, "VULKAN_Shutdown");
+        VULKAN_GetScratchBufferSize = (PFN_VULKAN_GetScratchBufferSize) Export(prefix, "VULKAN_GetScratchBufferSize");
+        VULKAN_CreateFeature = (PFN_VULKAN_CreateFeature) Export(prefix, "VULKAN_CreateFeature");
+        VULKAN_CreateFeature1 = (PFN_VULKAN_CreateFeature1) Export(prefix, "VULKAN_CreateFeature1");
+        VULKAN_ReleaseFeature = (PFN_VULKAN_ReleaseFeature) Export(prefix, "VULKAN_ReleaseFeature");
+        VULKAN_GetFeatureRequirements =
+            (PFN_VULKAN_GetFeatureRequirements) Export(prefix, "VULKAN_GetFeatureRequirements");
+        VULKAN_EvaluateFeature = (PFN_VULKAN_EvaluateFeature) Export(prefix, "VULKAN_EvaluateFeature");
+    }
+};
+
+// nvngx_dlssg and nvngx_dlssd replacements
+struct NgxFeatureModule : NgxExports
+{
+    PFN_Feature_D3D12_Init_Ext D3D12_Init_Ext = nullptr;
+    PFN_D3D12_Shutdown1 D3D12_Shutdown1 = nullptr;
+    PFN_D3D12_PopulateParameters_Impl D3D12_PopulateParameters_Impl = nullptr;
+
+    PFN_Feature_VULKAN_Init_Ext VULKAN_Init_Ext = nullptr;
+    PFN_Feature_VULKAN_Init_Ext2 VULKAN_Init_Ext2 = nullptr;
+    PFN_VULKAN_Shutdown1 VULKAN_Shutdown1 = nullptr;
+    PFN_VULKAN_PopulateParameters_Impl VULKAN_PopulateParameters_Impl = nullptr;
+
+    // DLSS Enabler's headless dll has them with a DLSSG_ prefix
+    void LoadExports(const char* prefix = "NVSDK_NGX_")
+    {
+        LoadSharedExports(prefix);
+
+        D3D12_Init_Ext = (PFN_Feature_D3D12_Init_Ext) Export(prefix, "D3D12_Init_Ext");
+        D3D12_Shutdown1 = (PFN_D3D12_Shutdown1) Export(prefix, "D3D12_Shutdown1");
+        D3D12_PopulateParameters_Impl =
+            (PFN_D3D12_PopulateParameters_Impl) Export(prefix, "D3D12_PopulateParameters_Impl");
+
+        VULKAN_Init_Ext = (PFN_Feature_VULKAN_Init_Ext) Export(prefix, "VULKAN_Init_Ext");
+        VULKAN_Init_Ext2 = (PFN_Feature_VULKAN_Init_Ext2) Export(prefix, "VULKAN_Init_Ext2");
+        VULKAN_Shutdown1 = (PFN_VULKAN_Shutdown1) Export(prefix, "VULKAN_Shutdown1");
+        VULKAN_PopulateParameters_Impl =
+            (PFN_VULKAN_PopulateParameters_Impl) Export(prefix, "VULKAN_PopulateParameters_Impl");
+    }
+};
+
+// NGX runtime that runs DLSS
+struct NvngxModule : NgxExports
+{
     PFN_D3D11_Init D3D11_Init = nullptr;
     PFN_D3D11_Init_ProjectID D3D11_Init_ProjectID = nullptr;
     PFN_D3D11_Init_Ext D3D11_Init_Ext = nullptr;
     PFN_D3D11_Shutdown D3D11_Shutdown = nullptr;
-    PFN_D3D11_Shutdown1 D3D11_Shutdown1 = nullptr;
+    PFN_Nvngx_D3D11_Shutdown1 D3D11_Shutdown1 = nullptr;
     PFN_D3D11_GetParameters D3D11_GetParameters = nullptr;
     PFN_D3D11_AllocateParameters D3D11_AllocateParameters = nullptr;
     PFN_D3D11_GetCapabilityParameters D3D11_GetCapabilityParameters = nullptr;
@@ -454,50 +547,87 @@ struct NvngxModule
     PFN_D3D11_GetFeatureRequirements D3D11_GetFeatureRequirements = nullptr;
     PFN_D3D11_EvaluateFeature D3D11_EvaluateFeature = nullptr;
 
-    PFN_D3D12_Init D3D12_Init = nullptr;
-    PFN_D3D12_Init_ProjectID D3D12_Init_ProjectID = nullptr;
     PFN_D3D12_Init_Ext D3D12_Init_Ext = nullptr;
-    PFN_D3D12_Shutdown D3D12_Shutdown = nullptr;
-    PFN_D3D12_Shutdown1 D3D12_Shutdown1 = nullptr;
+    PFN_D3D12_Init_ProjectID D3D12_Init_ProjectID = nullptr;
+    PFN_Nvngx_D3D12_Shutdown1 D3D12_Shutdown1 = nullptr;
     PFN_D3D12_GetParameters D3D12_GetParameters = nullptr;
     PFN_D3D12_AllocateParameters D3D12_AllocateParameters = nullptr;
     PFN_D3D12_GetCapabilityParameters D3D12_GetCapabilityParameters = nullptr;
     PFN_D3D12_DestroyParameters D3D12_DestroyParameters = nullptr;
-    PFN_D3D12_GetScratchBufferSize D3D12_GetScratchBufferSize = nullptr;
-    PFN_D3D12_CreateFeature D3D12_CreateFeature = nullptr;
-    PFN_D3D12_ReleaseFeature D3D12_ReleaseFeature = nullptr;
-    PFN_D3D12_GetFeatureRequirements D3D12_GetFeatureRequirements = nullptr;
-    PFN_D3D12_EvaluateFeature D3D12_EvaluateFeature = nullptr;
 
     PFN_VULKAN_RequiredExtensions VULKAN_RequiredExtensions = nullptr;
-    PFN_VULKAN_Init VULKAN_Init = nullptr;
-    PFN_VULKAN_Init_ProjectID VULKAN_Init_ProjectID = nullptr;
     PFN_VULKAN_Init_Ext VULKAN_Init_Ext = nullptr;
     PFN_VULKAN_Init_Ext2 VULKAN_Init_Ext2 = nullptr;
+    PFN_VULKAN_Init_ProjectID VULKAN_Init_ProjectID = nullptr;
     PFN_VULKAN_Init_ProjectID_Ext VULKAN_Init_ProjectID_Ext = nullptr;
-    PFN_VULKAN_Shutdown VULKAN_Shutdown = nullptr;
-    PFN_VULKAN_Shutdown1 VULKAN_Shutdown1 = nullptr;
+    PFN_Nvngx_VULKAN_Shutdown1 VULKAN_Shutdown1 = nullptr;
     PFN_VULKAN_GetParameters VULKAN_GetParameters = nullptr;
     PFN_VULKAN_AllocateParameters VULKAN_AllocateParameters = nullptr;
     PFN_VULKAN_GetCapabilityParameters VULKAN_GetCapabilityParameters = nullptr;
     PFN_VULKAN_DestroyParameters VULKAN_DestroyParameters = nullptr;
-    PFN_VULKAN_GetScratchBufferSize VULKAN_GetScratchBufferSize = nullptr;
-    PFN_VULKAN_CreateFeature VULKAN_CreateFeature = nullptr;
-    PFN_VULKAN_CreateFeature1 VULKAN_CreateFeature1 = nullptr;
-    PFN_VULKAN_ReleaseFeature VULKAN_ReleaseFeature = nullptr;
-    PFN_VULKAN_GetFeatureRequirements VULKAN_GetFeatureRequirements = nullptr;
     PFN_VULKAN_GetFeatureInstanceExtensionRequirements VULKAN_GetFeatureInstanceExtensionRequirements = nullptr;
     PFN_VULKAN_GetFeatureDeviceExtensionRequirements VULKAN_GetFeatureDeviceExtensionRequirements = nullptr;
-    PFN_VULKAN_EvaluateFeature VULKAN_EvaluateFeature = nullptr;
 
     PFN_UpdateFeature UpdateFeature = nullptr;
+
+    void LoadExports()
+    {
+        constexpr auto prefix = "NVSDK_NGX_";
+        LoadSharedExports(prefix);
+
+        D3D11_Init = (PFN_D3D11_Init) Export(prefix, "D3D11_Init");
+        D3D11_Init_ProjectID = (PFN_D3D11_Init_ProjectID) Export(prefix, "D3D11_Init_ProjectID");
+        D3D11_Init_Ext = (PFN_D3D11_Init_Ext) Export(prefix, "D3D11_Init_Ext");
+        D3D11_Shutdown = (PFN_D3D11_Shutdown) Export(prefix, "D3D11_Shutdown");
+        D3D11_Shutdown1 = (PFN_Nvngx_D3D11_Shutdown1) Export(prefix, "D3D11_Shutdown1");
+        D3D11_GetParameters = (PFN_D3D11_GetParameters) Export(prefix, "D3D11_GetParameters");
+        D3D11_AllocateParameters = (PFN_D3D11_AllocateParameters) Export(prefix, "D3D11_AllocateParameters");
+        D3D11_GetCapabilityParameters =
+            (PFN_D3D11_GetCapabilityParameters) Export(prefix, "D3D11_GetCapabilityParameters");
+        D3D11_DestroyParameters = (PFN_D3D11_DestroyParameters) Export(prefix, "D3D11_DestroyParameters");
+        D3D11_GetScratchBufferSize = (PFN_D3D11_GetScratchBufferSize) Export(prefix, "D3D11_GetScratchBufferSize");
+        D3D11_CreateFeature = (PFN_D3D11_CreateFeature) Export(prefix, "D3D11_CreateFeature");
+        D3D11_ReleaseFeature = (PFN_D3D11_ReleaseFeature) Export(prefix, "D3D11_ReleaseFeature");
+        D3D11_GetFeatureRequirements =
+            (PFN_D3D11_GetFeatureRequirements) Export(prefix, "D3D11_GetFeatureRequirements");
+        D3D11_EvaluateFeature = (PFN_D3D11_EvaluateFeature) Export(prefix, "D3D11_EvaluateFeature");
+
+        D3D12_Init_Ext = (PFN_D3D12_Init_Ext) Export(prefix, "D3D12_Init_Ext");
+        D3D12_Init_ProjectID = (PFN_D3D12_Init_ProjectID) Export(prefix, "D3D12_Init_ProjectID");
+        D3D12_Shutdown1 = (PFN_Nvngx_D3D12_Shutdown1) Export(prefix, "D3D12_Shutdown1");
+        D3D12_GetParameters = (PFN_D3D12_GetParameters) Export(prefix, "D3D12_GetParameters");
+        D3D12_AllocateParameters = (PFN_D3D12_AllocateParameters) Export(prefix, "D3D12_AllocateParameters");
+        D3D12_GetCapabilityParameters =
+            (PFN_D3D12_GetCapabilityParameters) Export(prefix, "D3D12_GetCapabilityParameters");
+        D3D12_DestroyParameters = (PFN_D3D12_DestroyParameters) Export(prefix, "D3D12_DestroyParameters");
+
+        VULKAN_RequiredExtensions = (PFN_VULKAN_RequiredExtensions) Export(prefix, "VULKAN_RequiredExtensions");
+        VULKAN_Init_Ext = (PFN_VULKAN_Init_Ext) Export(prefix, "VULKAN_Init_Ext");
+        VULKAN_Init_Ext2 = (PFN_VULKAN_Init_Ext2) Export(prefix, "VULKAN_Init_Ext2");
+        VULKAN_Init_ProjectID = (PFN_VULKAN_Init_ProjectID) Export(prefix, "VULKAN_Init_ProjectID");
+        VULKAN_Init_ProjectID_Ext = (PFN_VULKAN_Init_ProjectID_Ext) Export(prefix, "VULKAN_Init_ProjectID_Ext");
+        VULKAN_Shutdown1 = (PFN_Nvngx_VULKAN_Shutdown1) Export(prefix, "VULKAN_Shutdown1");
+        VULKAN_GetParameters = (PFN_VULKAN_GetParameters) Export(prefix, "VULKAN_GetParameters");
+        VULKAN_AllocateParameters = (PFN_VULKAN_AllocateParameters) Export(prefix, "VULKAN_AllocateParameters");
+        VULKAN_GetCapabilityParameters =
+            (PFN_VULKAN_GetCapabilityParameters) Export(prefix, "VULKAN_GetCapabilityParameters");
+        VULKAN_DestroyParameters = (PFN_VULKAN_DestroyParameters) Export(prefix, "VULKAN_DestroyParameters");
+        VULKAN_GetFeatureInstanceExtensionRequirements = (PFN_VULKAN_GetFeatureInstanceExtensionRequirements) Export(
+            prefix, "VULKAN_GetFeatureInstanceExtensionRequirements");
+        VULKAN_GetFeatureDeviceExtensionRequirements = (PFN_VULKAN_GetFeatureDeviceExtensionRequirements) Export(
+            prefix, "VULKAN_GetFeatureDeviceExtensionRequirements");
+
+        UpdateFeature = (PFN_UpdateFeature) Export(prefix, "UpdateFeature");
+    }
 };
 
-// NGX runtime from custom/<name>/dlss, only used by Opti's DLSS upscaler and never hooked
+// NGX runtime from custom/<name>/dlss or a plugin, only used by Opti's DLSS upscaler and never hooked
 struct CustomNgxModule
 {
     NvngxModule module;
+    bool dx11Inited = false;
     bool dx12Inited = false;
+    bool vulkanInited = false;
 };
 
 class NVNGXProxy
@@ -509,35 +639,80 @@ class NVNGXProxy
     inline static std::map<std::string, CustomNgxModule> _customModules;
     inline static std::mutex _customMutex;
 
-    static void GetDx12Functions(NvngxModule& module)
+    struct FeaturePathList
     {
-        module.D3D12_Init = (PFN_D3D12_Init) KernelBaseProxy::GetProcAddress_()(module.dll, "NVSDK_NGX_D3D12_Init");
-        module.D3D12_Init_ProjectID =
-            (PFN_D3D12_Init_ProjectID) KernelBaseProxy::GetProcAddress_()(module.dll, "NVSDK_NGX_D3D12_Init_ProjectID");
-        module.D3D12_Init_Ext =
-            (PFN_D3D12_Init_Ext) KernelBaseProxy::GetProcAddress_()(module.dll, "NVSDK_NGX_D3D12_Init_Ext");
-        module.D3D12_Shutdown =
-            (PFN_D3D12_Shutdown) KernelBaseProxy::GetProcAddress_()(module.dll, "NVSDK_NGX_D3D12_Shutdown");
-        module.D3D12_Shutdown1 =
-            (PFN_D3D12_Shutdown1) KernelBaseProxy::GetProcAddress_()(module.dll, "NVSDK_NGX_D3D12_Shutdown1");
-        module.D3D12_GetParameters =
-            (PFN_D3D12_GetParameters) KernelBaseProxy::GetProcAddress_()(module.dll, "NVSDK_NGX_D3D12_GetParameters");
-        module.D3D12_AllocateParameters = (PFN_D3D12_AllocateParameters) KernelBaseProxy::GetProcAddress_()(
-            module.dll, "NVSDK_NGX_D3D12_AllocateParameters");
-        module.D3D12_GetCapabilityParameters = (PFN_D3D12_GetCapabilityParameters) KernelBaseProxy::GetProcAddress_()(
-            module.dll, "NVSDK_NGX_D3D12_GetCapabilityParameters");
-        module.D3D12_DestroyParameters = (PFN_D3D12_DestroyParameters) KernelBaseProxy::GetProcAddress_()(
-            module.dll, "NVSDK_NGX_D3D12_DestroyParameters");
-        module.D3D12_GetScratchBufferSize = (PFN_D3D12_GetScratchBufferSize) KernelBaseProxy::GetProcAddress_()(
-            module.dll, "NVSDK_NGX_D3D12_GetScratchBufferSize");
-        module.D3D12_CreateFeature =
-            (PFN_D3D12_CreateFeature) KernelBaseProxy::GetProcAddress_()(module.dll, "NVSDK_NGX_D3D12_CreateFeature");
-        module.D3D12_ReleaseFeature =
-            (PFN_D3D12_ReleaseFeature) KernelBaseProxy::GetProcAddress_()(module.dll, "NVSDK_NGX_D3D12_ReleaseFeature");
-        module.D3D12_GetFeatureRequirements = (PFN_D3D12_GetFeatureRequirements) KernelBaseProxy::GetProcAddress_()(
-            module.dll, "NVSDK_NGX_D3D12_GetFeatureRequirements");
-        module.D3D12_EvaluateFeature = (PFN_D3D12_EvaluateFeature) KernelBaseProxy::GetProcAddress_()(
-            module.dll, "NVSDK_NGX_D3D12_EvaluateFeature");
+        std::vector<std::wstring> paths;
+        std::vector<const wchar_t*> pointers;
+    };
+
+    // NGX might keep the pointers after init, so lists given to it are never freed
+    inline static std::list<FeaturePathList> _featurePathLists;
+    inline static std::vector<std::wstring> _gamePaths;
+    inline static std::mutex _featurePathMutex;
+
+    static void AddFeaturePath(std::vector<std::wstring>& paths, const std::filesystem::path& path)
+    {
+        auto normalize = [](const std::filesystem::path& p)
+        {
+            auto result = p.lexically_normal().wstring();
+
+            if (result.size() > 1 && (result.back() == L'\\' || result.back() == L'/'))
+                result.pop_back();
+
+            to_lower_in_place(result);
+            return result;
+        };
+
+        auto normalized = normalize(path);
+
+        for (const auto& existing : paths)
+        {
+            if (normalize(existing) == normalized)
+                return;
+        }
+
+        paths.push_back(path.wstring());
+    }
+
+    // UseGenericAppIdWithDlss also applies to the runtime started here
+    static const char* ProjectIdForDlss()
+    {
+        return Config::Instance()->UseGenericAppIdWithDlss.value_or_default()
+                   ? project_id_override
+                   : State::Instance().NVNGX_ProjectId.c_str();
+    }
+
+    static unsigned long long AppIdForDlss()
+    {
+        return Config::Instance()->UseGenericAppIdWithDlss.value_or_default() ? app_id_override
+                                                                              : State::Instance().NVNGX_ApplicationId;
+    }
+
+    static NVSDK_NGX_Result InitDx11Module(const NvngxModule& module, ID3D11Device* InDevice)
+    {
+        NVSDK_NGX_FeatureCommonInfo fcInfo {};
+        GetFeatureCommonInfo(&fcInfo);
+        NVSDK_NGX_Result nvResult = NVSDK_NGX_Result_Fail;
+
+        if (State::Instance().NVNGX_ProjectId != "" && module.D3D11_Init_ProjectID != nullptr)
+        {
+            LOG_DEBUG("module.D3D11_Init_ProjectID!");
+
+            nvResult = module.D3D11_Init_ProjectID(ProjectIdForDlss(), State::Instance().NVNGX_Engine,
+                                                   State::Instance().NVNGX_EngineVersion.c_str(),
+                                                   State::Instance().NVNGX_ApplicationDataPath.c_str(), InDevice,
+                                                   State::Instance().NVNGX_Version, &fcInfo);
+        }
+        else if (module.D3D11_Init_Ext != nullptr)
+        {
+            LOG_DEBUG("module.D3D11_Init_Ext!");
+            nvResult = module.D3D11_Init_Ext(AppIdForDlss(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
+                                             InDevice, State::Instance().NVNGX_Version, &fcInfo);
+        }
+
+        LOG_DEBUG("result: {0:X}", (UINT) nvResult);
+
+        return nvResult;
     }
 
     static NVSDK_NGX_Result InitDx12Module(const NvngxModule& module, ID3D12Device* InDevice)
@@ -550,20 +725,55 @@ class NVNGXProxy
         {
             LOG_INFO("module.D3D12_Init_ProjectID!");
 
-            nvResult = module.D3D12_Init_ProjectID(
-                State::Instance().NVNGX_ProjectId.c_str(), State::Instance().NVNGX_Engine,
-                State::Instance().NVNGX_EngineVersion.c_str(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
-                InDevice, State::Instance().NVNGX_Version, &fcInfo);
+            nvResult = module.D3D12_Init_ProjectID(ProjectIdForDlss(), State::Instance().NVNGX_Engine,
+                                                   State::Instance().NVNGX_EngineVersion.c_str(),
+                                                   State::Instance().NVNGX_ApplicationDataPath.c_str(), InDevice,
+                                                   State::Instance().NVNGX_Version, &fcInfo);
         }
         else if (module.D3D12_Init_Ext != nullptr)
         {
             LOG_INFO("module.D3D12_Init_Ext!");
-            nvResult = module.D3D12_Init_Ext(State::Instance().NVNGX_ApplicationId,
-                                             State::Instance().NVNGX_ApplicationDataPath.c_str(), InDevice,
-                                             State::Instance().NVNGX_Version, &fcInfo);
+            nvResult = module.D3D12_Init_Ext(AppIdForDlss(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
+                                             InDevice, State::Instance().NVNGX_Version, &fcInfo);
         }
 
         LOG_INFO("result: {0:X}", (UINT) nvResult);
+
+        return nvResult;
+    }
+
+    static NVSDK_NGX_Result InitVulkanModule(const NvngxModule& module, VkInstance InInstance, VkPhysicalDevice InPD,
+                                             VkDevice InDevice, PFN_vkGetInstanceProcAddr InGIPA,
+                                             PFN_vkGetDeviceProcAddr InGDPA)
+    {
+        NVSDK_NGX_FeatureCommonInfo fcInfo {};
+        GetFeatureCommonInfo(&fcInfo);
+        NVSDK_NGX_Result nvResult = NVSDK_NGX_Result_Fail;
+
+        if (State::Instance().NVNGX_ProjectId != "" && module.VULKAN_Init_ProjectID_Ext != nullptr)
+        {
+            LOG_DEBUG("module.VULKAN_Init_ProjectID_Ext!");
+            nvResult = module.VULKAN_Init_ProjectID_Ext(
+                ProjectIdForDlss(), State::Instance().NVNGX_Engine, State::Instance().NVNGX_EngineVersion.c_str(),
+                State::Instance().NVNGX_ApplicationDataPath.c_str(), InInstance, InPD, InDevice, InGIPA, InGDPA,
+                State::Instance().NVNGX_Version, &fcInfo);
+        }
+        else if (State::Instance().NVNGX_ProjectId != "" && module.VULKAN_Init_ProjectID != nullptr)
+        {
+            LOG_DEBUG("module.VULKAN_Init_ProjectID!");
+            nvResult = module.VULKAN_Init_ProjectID(ProjectIdForDlss(), State::Instance().NVNGX_Engine,
+                                                    State::Instance().NVNGX_EngineVersion.c_str(),
+                                                    State::Instance().NVNGX_ApplicationDataPath.c_str(), InInstance,
+                                                    InPD, InDevice, State::Instance().NVNGX_Version, &fcInfo);
+        }
+        else if (module.VULKAN_Init_Ext != nullptr)
+        {
+            LOG_DEBUG("module.VULKAN_Init_Ext!");
+            nvResult = module.VULKAN_Init_Ext(AppIdForDlss(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
+                                              InInstance, InPD, InDevice, State::Instance().NVNGX_Version, &fcInfo);
+        }
+
+        LOG_DEBUG("result: {0:X}", (UINT) nvResult);
 
         return nvResult;
     }
@@ -654,109 +864,75 @@ class NVNGXProxy
 
             HookNgxApi(_module.dll);
 
-            _module.D3D11_Init =
-                (PFN_D3D11_Init) KernelBaseProxy::GetProcAddress_()(_module.dll, "NVSDK_NGX_D3D11_Init");
-            _module.D3D11_Init_ProjectID = (PFN_D3D11_Init_ProjectID) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_D3D11_Init_ProjectID");
-            _module.D3D11_Init_Ext =
-                (PFN_D3D11_Init_Ext) KernelBaseProxy::GetProcAddress_()(_module.dll, "NVSDK_NGX_D3D11_Init_Ext");
-            _module.D3D11_Shutdown =
-                (PFN_D3D11_Shutdown) KernelBaseProxy::GetProcAddress_()(_module.dll, "NVSDK_NGX_D3D11_Shutdown");
-            _module.D3D11_Shutdown1 =
-                (PFN_D3D11_Shutdown1) KernelBaseProxy::GetProcAddress_()(_module.dll, "NVSDK_NGX_D3D11_Shutdown1");
-            _module.D3D11_GetParameters = (PFN_D3D11_GetParameters) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_D3D11_GetParameters");
-            _module.D3D11_AllocateParameters = (PFN_D3D11_AllocateParameters) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_D3D11_AllocateParameters");
-            _module.D3D11_GetCapabilityParameters =
-                (PFN_D3D11_GetCapabilityParameters) KernelBaseProxy::GetProcAddress_()(
-                    _module.dll, "NVSDK_NGX_D3D11_GetCapabilityParameters");
-            _module.D3D11_DestroyParameters = (PFN_D3D11_DestroyParameters) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_D3D11_DestroyParameters");
-            _module.D3D11_GetScratchBufferSize = (PFN_D3D11_GetScratchBufferSize) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_D3D11_GetScratchBufferSize");
-            _module.D3D11_CreateFeature = (PFN_D3D11_CreateFeature) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_D3D11_CreateFeature");
-            _module.D3D11_ReleaseFeature = (PFN_D3D11_ReleaseFeature) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_D3D11_ReleaseFeature");
-            _module.D3D11_GetFeatureRequirements =
-                (PFN_D3D11_GetFeatureRequirements) KernelBaseProxy::GetProcAddress_()(
-                    _module.dll, "NVSDK_NGX_D3D11_GetFeatureRequirements");
-            _module.D3D11_EvaluateFeature = (PFN_D3D11_EvaluateFeature) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_D3D11_EvaluateFeature");
-
-            GetDx12Functions(_module);
-
-            _module.VULKAN_RequiredExtensions = (PFN_VULKAN_RequiredExtensions) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_VULKAN_RequiredExtensions");
-            _module.VULKAN_Init =
-                (PFN_VULKAN_Init) KernelBaseProxy::GetProcAddress_()(_module.dll, "NVSDK_NGX_VULKAN_Init");
-            _module.VULKAN_Init_Ext =
-                (PFN_VULKAN_Init_Ext) KernelBaseProxy::GetProcAddress_()(_module.dll, "NVSDK_NGX_VULKAN_Init_Ext");
-            _module.VULKAN_Init_Ext2 =
-                (PFN_VULKAN_Init_Ext2) KernelBaseProxy::GetProcAddress_()(_module.dll, "NVSDK_NGX_VULKAN_Init_Ext2");
-            _module.VULKAN_Init_ProjectID_Ext = (PFN_VULKAN_Init_ProjectID_Ext) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_VULKAN_Init_ProjectID_Ext");
-            _module.VULKAN_Init_ProjectID = (PFN_VULKAN_Init_ProjectID) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_VULKAN_Init_ProjectID");
-            _module.VULKAN_Shutdown =
-                (PFN_VULKAN_Shutdown) KernelBaseProxy::GetProcAddress_()(_module.dll, "NVSDK_NGX_VULKAN_Shutdown");
-            _module.VULKAN_Shutdown1 =
-                (PFN_VULKAN_Shutdown1) KernelBaseProxy::GetProcAddress_()(_module.dll, "NVSDK_NGX_VULKAN_Shutdown1");
-            _module.VULKAN_GetParameters = (PFN_VULKAN_GetParameters) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_VULKAN_GetParameters");
-            _module.VULKAN_AllocateParameters = (PFN_VULKAN_AllocateParameters) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_VULKAN_AllocateParameters");
-            _module.VULKAN_GetCapabilityParameters =
-                (PFN_VULKAN_GetCapabilityParameters) KernelBaseProxy::GetProcAddress_()(
-                    _module.dll, "NVSDK_NGX_VULKAN_GetCapabilityParameters");
-            _module.VULKAN_DestroyParameters = (PFN_VULKAN_DestroyParameters) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_VULKAN_DestroyParameters");
-            _module.VULKAN_GetScratchBufferSize = (PFN_VULKAN_GetScratchBufferSize) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_VULKAN_GetScratchBufferSize");
-            _module.VULKAN_CreateFeature = (PFN_VULKAN_CreateFeature) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_VULKAN_CreateFeature");
-            _module.VULKAN_CreateFeature1 = (PFN_VULKAN_CreateFeature1) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_VULKAN_CreateFeature1");
-            _module.VULKAN_ReleaseFeature = (PFN_VULKAN_ReleaseFeature) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_VULKAN_ReleaseFeature");
-            _module.VULKAN_GetFeatureRequirements =
-                (PFN_VULKAN_GetFeatureRequirements) KernelBaseProxy::GetProcAddress_()(
-                    _module.dll, "NVSDK_NGX_VULKAN_GetFeatureRequirements");
-            _module.VULKAN_GetFeatureInstanceExtensionRequirements =
-                (PFN_VULKAN_GetFeatureInstanceExtensionRequirements) KernelBaseProxy::GetProcAddress_()(
-                    _module.dll, "NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements");
-            _module.VULKAN_GetFeatureDeviceExtensionRequirements =
-                (PFN_VULKAN_GetFeatureDeviceExtensionRequirements) KernelBaseProxy::GetProcAddress_()(
-                    _module.dll, "NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements");
-            _module.VULKAN_EvaluateFeature = (PFN_VULKAN_EvaluateFeature) KernelBaseProxy::GetProcAddress_()(
-                _module.dll, "NVSDK_NGX_VULKAN_EvaluateFeature");
-
-            _module.UpdateFeature =
-                (PFN_UpdateFeature) KernelBaseProxy::GetProcAddress_()(_module.dll, "NVSDK_NGX_UpdateFeature");
+            _module.LoadExports();
         }
+    }
+
+    // gamePaths replaces the stored game paths, they are reused by Opti's own inits
+    static void SetFeaturePaths(NVSDK_NGX_FeatureCommonInfo* fcInfo, const NVSDK_NGX_PathListInfo* gamePaths = nullptr)
+    {
+        auto& state = State::Instance();
+        auto config = Config::Instance();
+        const bool dlssOverride = config->NVNGX_DLSS_Library.has_value();
+
+        std::scoped_lock lock(_featurePathMutex);
+
+        if (gamePaths != nullptr)
+        {
+            _gamePaths.clear();
+
+            for (size_t i = 0; i < gamePaths->Length; i++)
+                _gamePaths.push_back(gamePaths->Path[i]);
+        }
+
+        std::vector<std::wstring> paths;
+
+        auto addDllFolder = [&paths](const std::optional<std::wstring>& dllPath)
+        {
+            if (dllPath.has_value())
+                AddFeaturePath(paths, std::filesystem::path(dllPath.value()).parent_path());
+        };
+
+        if (config->DLSSFeaturePath.has_value())
+            AddFeaturePath(paths, config->DLSSFeaturePath.value());
+
+        if (dlssOverride)
+            addDllFolder(state.NVNGX_DLSS_Path);
+
+        AddFeaturePath(paths, config->MainDllPath.value());
+
+        for (const auto& path : _gamePaths)
+            AddFeaturePath(paths, path);
+
+        AddFeaturePath(paths, Util::ExePath().remove_filename());
+
+        if (!dlssOverride)
+            addDllFolder(state.NVNGX_DLSS_Path);
+
+        addDllFolder(state.NVNGX_DLSSD_Path);
+        addDllFolder(state.NVNGX_DLSSG_Path);
+
+        auto list = std::find_if(_featurePathLists.begin(), _featurePathLists.end(),
+                                 [&paths](const FeaturePathList& existing) { return existing.paths == paths; });
+
+        if (list == _featurePathLists.end())
+        {
+            list = _featurePathLists.insert(_featurePathLists.end(), FeaturePathList { std::move(paths) });
+
+            for (const auto& path : list->paths)
+                list->pointers.push_back(path.c_str());
+        }
+
+        for (size_t i = 0; i < list->paths.size(); ++i)
+            LOG_DEBUG("Feature Path [{}]: {}", i, wstring_to_string(list->paths[i]));
+
+        fcInfo->PathListInfo.Path = list->pointers.data();
+        fcInfo->PathListInfo.Length = static_cast<unsigned int>(list->pointers.size());
     }
 
     static void GetFeatureCommonInfo(NVSDK_NGX_FeatureCommonInfo* fcInfo)
     {
-        if (State::Instance().NVNGX_DLSS_Path.has_value())
-        {
-            std::filesystem::path dlssPath(State::Instance().NVNGX_DLSS_Path.value());
-            State::Instance().NVNGX_FeatureInfo_Paths.push_back(dlssPath.remove_filename().wstring());
-        }
-
-        // Allocate memory for the array of const wchar_t*
-        wchar_t const** paths = new const wchar_t*[State::Instance().NVNGX_FeatureInfo_Paths.size()];
-
-        // Copy the strings from the vector to the array
-        for (size_t i = 0; i < State::Instance().NVNGX_FeatureInfo_Paths.size(); ++i)
-        {
-            paths[i] = State::Instance().NVNGX_FeatureInfo_Paths[i].c_str();
-            LOG_DEBUG("paths[{0}]: {1}", i, wstring_to_string(State::Instance().NVNGX_FeatureInfo_Paths[i]));
-        }
-
-        fcInfo->PathListInfo.Path = paths;
-        fcInfo->PathListInfo.Length = static_cast<unsigned int>(State::Instance().NVNGX_FeatureInfo_Paths.size());
+        SetFeaturePaths(fcInfo);
 
         // Config logging
         fcInfo->LoggingInfo.MinimumLoggingLevel =
@@ -785,30 +961,7 @@ class NVNGXProxy
         if (_module.dll == nullptr)
             return false;
 
-        NVSDK_NGX_FeatureCommonInfo fcInfo {};
-        GetFeatureCommonInfo(&fcInfo);
-        NVSDK_NGX_Result nvResult = NVSDK_NGX_Result_Fail;
-
-        if (State::Instance().NVNGX_ProjectId != "" && _module.D3D11_Init_ProjectID != nullptr)
-        {
-            LOG_DEBUG("_module.D3D11_Init_ProjectID!");
-
-            nvResult = _module.D3D11_Init_ProjectID(
-                State::Instance().NVNGX_ProjectId.c_str(), State::Instance().NVNGX_Engine,
-                State::Instance().NVNGX_EngineVersion.c_str(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
-                InDevice, State::Instance().NVNGX_Version, &fcInfo);
-        }
-        else if (_module.D3D11_Init_Ext != nullptr)
-        {
-            LOG_DEBUG("_module.D3D11_Init_Ext!");
-            nvResult = _module.D3D11_Init_Ext(State::Instance().NVNGX_ApplicationId,
-                                              State::Instance().NVNGX_ApplicationDataPath.c_str(), InDevice,
-                                              State::Instance().NVNGX_Version, &fcInfo);
-        }
-
-        LOG_DEBUG("result: {0:X}", (UINT) nvResult);
-
-        _dx11Inited = (nvResult == NVSDK_NGX_Result_Success);
+        _dx11Inited = InitDx11Module(_module, InDevice) == NVSDK_NGX_Result_Success;
         return _dx11Inited;
     }
 
@@ -876,7 +1029,7 @@ class NVNGXProxy
         return _module.D3D11_Shutdown;
     }
 
-    static PFN_D3D11_Shutdown1 D3D11_Shutdown1()
+    static PFN_Nvngx_D3D11_Shutdown1 D3D11_Shutdown1()
     {
         if (!_dx11Inited)
             return nullptr;
@@ -899,8 +1052,8 @@ class NVNGXProxy
         return _dx12Inited;
     }
 
-    // Loading is only tried once per name, nullptr if it failed
-    static CustomNgxModule* LoadCustomDx12(const std::string& name)
+    // Loading is only tried once per name, nullptr if it failed or it can't run DLSS on the API
+    static CustomNgxModule* LoadCustom(const std::string& name, API api)
     {
         std::scoped_lock lock(_customMutex);
 
@@ -910,21 +1063,56 @@ class NVNGXProxy
 
         if (inserted)
         {
-            auto path = CustomProviders::NgxDllPath(name);
-            module.dll = CustomProviders::LoadDll(name, path);
+            auto exports = CustomProviders::Load(name, CustomProviders::Kind::Dlss);
 
-            if (module.dll == nullptr)
+            if (!exports)
                 return nullptr;
 
-            module.filePath = path.wstring();
-            GetDx12Functions(module);
+            module.SetSource(exports);
+            module.LoadExports();
         }
 
-        auto usable = (module.D3D12_Init_ProjectID != nullptr || module.D3D12_Init_Ext != nullptr) &&
-                      module.D3D12_CreateFeature != nullptr && module.D3D12_EvaluateFeature != nullptr &&
-                      module.D3D12_ReleaseFeature != nullptr;
+        bool usable = false;
+
+        if (api == API::Vulkan)
+            usable = (module.VULKAN_Init_ProjectID != nullptr || module.VULKAN_Init_Ext != nullptr) &&
+                     module.VULKAN_CreateFeature != nullptr && module.VULKAN_EvaluateFeature != nullptr &&
+                     module.VULKAN_ReleaseFeature != nullptr;
+        else if (api == API::DX11)
+            usable = (module.D3D11_Init_ProjectID != nullptr || module.D3D11_Init_Ext != nullptr) &&
+                     module.D3D11_CreateFeature != nullptr && module.D3D11_EvaluateFeature != nullptr &&
+                     module.D3D11_ReleaseFeature != nullptr;
+        else
+            usable = (module.D3D12_Init_ProjectID != nullptr || module.D3D12_Init_Ext != nullptr) &&
+                     module.D3D12_CreateFeature != nullptr && module.D3D12_EvaluateFeature != nullptr &&
+                     module.D3D12_ReleaseFeature != nullptr;
 
         return usable ? &custom : nullptr;
+    }
+
+    // Inited once until ShutdownCustomDx11
+    static bool InitCustomDx11(CustomNgxModule& custom, ID3D11Device* InDevice)
+    {
+        if (!custom.dx11Inited)
+            custom.dx11Inited = InitDx11Module(custom.module, InDevice) == NVSDK_NGX_Result_Success;
+
+        return custom.dx11Inited;
+    }
+
+    static void ShutdownCustomDx11(CustomNgxModule& custom, ID3D11Device* InDevice)
+    {
+        if (!custom.dx11Inited)
+            return;
+
+        if (custom.module.D3D11_Shutdown != nullptr)
+            custom.module.D3D11_Shutdown();
+        else if (custom.module.D3D11_Shutdown1 != nullptr)
+        {
+            unsigned int remaining = 0;
+            custom.module.D3D11_Shutdown1(InDevice, &remaining);
+        }
+
+        custom.dx11Inited = false;
     }
 
     // Inited once until ShutdownCustomDx12
@@ -944,9 +1132,23 @@ class NVNGXProxy
         if (custom.module.D3D12_Shutdown != nullptr)
             custom.module.D3D12_Shutdown();
         else if (custom.module.D3D12_Shutdown1 != nullptr)
-            custom.module.D3D12_Shutdown1(InDevice);
+        {
+            unsigned int remaining = 0;
+            custom.module.D3D12_Shutdown1(InDevice, &remaining);
+        }
 
         custom.dx12Inited = false;
+    }
+
+    // Inited once, like NVIDIA's runtime on Vulkan
+    static bool InitCustomVulkan(CustomNgxModule& custom, VkInstance InInstance, VkPhysicalDevice InPD,
+                                 VkDevice InDevice, PFN_vkGetInstanceProcAddr InGIPA, PFN_vkGetDeviceProcAddr InGDPA)
+    {
+        if (!custom.vulkanInited)
+            custom.vulkanInited =
+                InitVulkanModule(custom.module, InInstance, InPD, InDevice, InGIPA, InGDPA) == NVSDK_NGX_Result_Success;
+
+        return custom.vulkanInited;
     }
 
     static void SetDx12Inited(bool value) { _dx12Inited = value; }
@@ -1013,7 +1215,7 @@ class NVNGXProxy
         return _module.D3D12_Shutdown;
     }
 
-    static PFN_D3D12_Shutdown1 D3D12_Shutdown1()
+    static PFN_Nvngx_D3D12_Shutdown1 D3D12_Shutdown1()
     {
         if (!_dx12Inited)
             return nullptr;
@@ -1033,31 +1235,10 @@ class NVNGXProxy
         if (_module.dll == nullptr)
             return false;
 
-        NVSDK_NGX_FeatureCommonInfo fcInfo {};
-        GetFeatureCommonInfo(&fcInfo);
-        NVSDK_NGX_Result nvResult = NVSDK_NGX_Result_Fail;
+        _vulkanInited =
+            InitVulkanModule(_module, InInstance, InPD, InDevice, InGIPA, InGDPA) == NVSDK_NGX_Result_Success;
 
-        if (State::Instance().NVNGX_ProjectId != "" && _module.VULKAN_Init_ProjectID != nullptr)
-        {
-            LOG_DEBUG("_module.VULKAN_Init_ProjectID!");
-            nvResult = _module.VULKAN_Init_ProjectID(
-                State::Instance().NVNGX_ProjectId.c_str(), State::Instance().NVNGX_Engine,
-                State::Instance().NVNGX_EngineVersion.c_str(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
-                InInstance, InPD, InDevice, InGIPA, InGDPA, State::Instance().NVNGX_Version, &fcInfo);
-        }
-        else if (_module.VULKAN_Init_Ext != nullptr)
-        {
-            LOG_DEBUG("_module.VULKAN_Init_Ext!");
-            nvResult = _module.VULKAN_Init_Ext(State::Instance().NVNGX_ApplicationId,
-                                               State::Instance().NVNGX_ApplicationDataPath.c_str(), InInstance, InPD,
-                                               InDevice, State::Instance().NVNGX_Version, &fcInfo);
-        }
-
-        LOG_DEBUG("result: {0:X}", (UINT) nvResult);
-
-        _vulkanInited = (nvResult == NVSDK_NGX_Result_Success);
-
-        return true;
+        return _vulkanInited;
     }
 
     static void SetVulkanInited(bool value) { _vulkanInited = value; }
@@ -1073,6 +1254,8 @@ class NVNGXProxy
     static PFN_VULKAN_Init_Ext2 VULKAN_Init_Ext2() { return _module.VULKAN_Init_Ext2; }
 
     static PFN_VULKAN_Init VULKAN_Init() { return _module.VULKAN_Init; }
+
+    static PFN_VULKAN_RequiredExtensions VULKAN_RequiredExtensions() { return _module.VULKAN_RequiredExtensions; }
 
     static PFN_VULKAN_GetFeatureDeviceExtensionRequirements VULKAN_GetFeatureDeviceExtensionRequirements()
     {
@@ -1146,7 +1329,7 @@ class NVNGXProxy
         return _module.VULKAN_Shutdown;
     }
 
-    static PFN_VULKAN_Shutdown1 VULKAN_Shutdown1()
+    static PFN_Nvngx_VULKAN_Shutdown1 VULKAN_Shutdown1()
     {
         if (!_vulkanInited)
             return nullptr;

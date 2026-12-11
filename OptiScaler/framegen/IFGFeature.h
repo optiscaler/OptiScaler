@@ -62,6 +62,7 @@ class IFGFeature
     float _cameraUp[BUFFER_COUNT][3] {};       ///< The camera up normalized vector in world space.
     float _cameraRight[BUFFER_COUNT][3] {};    ///< The camera right normalized vector in world space.
     float _cameraForward[BUFFER_COUNT][3] {};  ///< The camera forward normalized vector in world space.
+    uint32_t _cameraSeq[BUFFER_COUNT] = {};    ///< CameraLatch sequence number of the camera, 0 = none
     float _meterFactor[BUFFER_COUNT] = {};
     double _ftDelta[BUFFER_COUNT] = {};
     UINT64 _interpolationWidth[BUFFER_COUNT] = {};
@@ -71,7 +72,9 @@ class IFGFeature
     UINT _reset[BUFFER_COUNT] = {};
 
     UINT64 _frameCount = 0;
+    bool _allowLowerFrameId = false;
     UINT64 _lastDispatchedFrame = 0;
+    UINT64 _presentFrame = 0; // The frame the next present shows, from inputs that know it, 0 = unknown
     UINT64 _lastFGFrame = 0;
     bool _waitingNewFrameData = false;
     int _framesToInterpolate = -1;
@@ -97,7 +100,22 @@ class IFGFeature
     bool _reprojectionActive = false;
 
     bool CheckForRealObject(std::string functionName, IUnknown* pObject, IUnknown** ppRealObject);
+
+    // Swaps an owned Streamline proxy for an owned reference to its real object, the proxy is released
+    template <typename T> void ReplaceWithRealObject(std::string functionName, T*& pObject)
+    {
+        IUnknown* real = nullptr;
+        if (!CheckForRealObject(functionName, pObject, &real))
+            return;
+
+        // CheckForRealObject's pointer is borrowed from the proxy
+        real->AddRef();
+        pObject->Release();
+        pObject = (T*) real;
+    }
+
     int GetDispatchIndex(UINT64& willDispatchFrame);
+    UINT64 NextDispatchFrame();
 
     // The frame's camera and the mouse input since its simulation start, for the reprojection of the presented frame
     // Depth and motion vector sizes are left to the caller
@@ -114,6 +132,8 @@ class IFGFeature
     virtual bool Present() = 0;
     virtual void Activate() = 0;
     virtual void Deactivate() = 0;
+    // Deactivate and drop a pending resume, for when the game turns FG off
+    void Disable();
     virtual void DestroyFGContext() = 0;
     virtual bool ReleaseSwapchain(HWND hwnd) = 0;
     virtual bool Shutdown() = 0;
@@ -136,8 +156,11 @@ class IFGFeature
     void SetExecuted(int index = -1);
     bool WaitingExecution(int index = -1);
 
+    // Also true while it waits for the game to send frame data again, like in menus
     bool IsActive();
     bool IsPaused();
+    // Generating frames right now, for showing the FG state
+    bool IsGenerating();
     bool IsDispatched();
     bool IsLowResMV();
     bool IsAsync();
@@ -147,12 +170,20 @@ class IFGFeature
     bool IsInfiniteDepth();
 
     void SetFrameCount(UINT64 frameId);
+    void SetPresentFrame(UINT64 frame);
     void SetJitter(float x, float y, int index = -1);
     void SetMVScale(float x, float y, int index = -1);
     void SetCameraValues(float nearValue, float farValue, float vFov, float aspectRatio, float meterFactor = 0.0f,
                          int index = -1);
+    // live: the game thread's camera of a frame that is still being simulated, it runs ahead of the rendered frames
     void SetCameraData(float cameraPosition[3], float cameraUp[3], float cameraRight[3], float cameraForward[3],
-                       int index = -1);
+                       int index = -1, bool live = false);
+
+    // A rendered frame's camera for the reprojection: the sequence number of the matching game thread camera (UeCamera,
+    // CameraScan) or of the camera published to CameraLatch. CameraLatch::renderedSeq finds it again by the camera
+    static uint32_t PublishRenderedCamera(const float cameraPosition[3], const float cameraUp[3],
+                                          const float cameraRight[3], const float cameraForward[3], bool live = false);
+
     void SetFrameTimeDelta(double delta, int index = -1);
     void SetReset(UINT reset, int index = -1);
     void SetInterpolationRect(UINT64 width, UINT height, int index = -1);
