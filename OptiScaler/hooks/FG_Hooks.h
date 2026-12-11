@@ -31,6 +31,10 @@ class FGHooks
     // Releases a kept FG swapchain the game dropped, when a swapchain is created for another window or queue
     static void ReleaseUnusableFGSwapchain(HWND hwnd, IUnknown* pDevice);
 
+    // Force V-Sync's sync interval and tearing flag for a present. Not on dxvk/vkd3d-proton while V-Sync goes through
+    // their Vulkan swapchain's present mode
+    static void ApplyForcedVsync(IDXGISwapChain* pSwapChain, UINT& SyncInterval, UINT& Flags);
+
   private:
     using PFN_Present = rewrite_signature<decltype(&IDXGISwapChain::Present)>::type;
     using PFN_Present1 = rewrite_signature<decltype(&IDXGISwapChain1::Present1)>::type;

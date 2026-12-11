@@ -1528,6 +1528,47 @@ HRESULT FGHooks::hkResizeBuffers1(IDXGISwapChain3* This, UINT BufferCount, UINT 
     return result;
 }
 
+void FGHooks::ApplyForcedVsync(IDXGISwapChain* pSwapChain, UINT& SyncInterval, UINT& Flags)
+{
+    auto config = Config::Instance();
+    auto& state = State::Instance();
+
+    if (!config->ForceVsync.has_value() || (state.dxgiOnVulkan && config->VsyncThroughVulkan.value_or_default()))
+        return;
+
+    LOG_DEBUG("ForceVsync: {}, VsyncInterval: {}, SCAllowTearing: {}, realExclusiveFullscreen: {}",
+              config->ForceVsync.value(), config->VsyncInterval.value_or_default(), state.SCAllowTearing,
+              state.realExclusiveFullscreen);
+
+    if (!config->ForceVsync.value())
+    {
+        SyncInterval = 0;
+
+        // This swapchain's flags and live windowed state, the global ones can be stale or the game's
+        DXGI_SWAP_CHAIN_DESC scDesc {};
+        const bool allowTearing = pSwapChain->GetDesc(&scDesc) == S_OK &&
+                                  (scDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 && scDesc.Windowed;
+
+        if (allowTearing)
+        {
+            LOG_DEBUG("Adding DXGI_PRESENT_ALLOW_TEARING");
+            Flags |= DXGI_PRESENT_ALLOW_TEARING;
+        }
+    }
+    else
+    {
+        SyncInterval = config->VsyncInterval.value_or_default();
+
+        if (SyncInterval < 1)
+            SyncInterval = 1;
+
+        LOG_DEBUG("Removing DXGI_PRESENT_ALLOW_TEARING");
+        Flags &= ~DXGI_PRESENT_ALLOW_TEARING;
+    }
+
+    LOG_DEBUG("Final SyncInterval: {}", SyncInterval);
+}
+
 HRESULT FGHooks::hkFGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
 {
     // Skip XeFG's internal call
@@ -1759,40 +1800,8 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
         Hudfix_Dx12::PresentStart();
     }
 
-    if (willPresent && config->ForceVsync.has_value())
-    {
-        LOG_DEBUG("ForceVsync: {}, VsyncInterval: {}, SCAllowTearing: {}, realExclusiveFullscreen: {}",
-                  config->ForceVsync.value(), config->VsyncInterval.value_or_default(), state.SCAllowTearing,
-                  state.realExclusiveFullscreen);
-
-        if (!config->ForceVsync.value())
-        {
-            SyncInterval = 0;
-
-            // This swapchain's flags and live windowed state, the global ones can be stale or the game's
-            DXGI_SWAP_CHAIN_DESC scDesc {};
-            const bool allowTearing = This->GetDesc(&scDesc) == S_OK &&
-                                      (scDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 && scDesc.Windowed;
-
-            if (allowTearing)
-            {
-                LOG_DEBUG("Adding DXGI_PRESENT_ALLOW_TEARING");
-                Flags |= DXGI_PRESENT_ALLOW_TEARING;
-            }
-        }
-        else
-        {
-            SyncInterval = config->VsyncInterval.value_or_default();
-
-            if (SyncInterval < 1)
-                SyncInterval = 1;
-
-            LOG_DEBUG("Removing DXGI_PRESENT_ALLOW_TEARING");
-            Flags &= ~DXGI_PRESENT_ALLOW_TEARING;
-        }
-
-        LOG_DEBUG("Final SyncInterval: {}", SyncInterval);
-    }
+    if (willPresent)
+        ApplyForcedVsync(This, SyncInterval, Flags);
 
     // FSR-FG and XeFG with the Reflex output: the game's present as DLSSG reports it
     ID3D12CommandQueue* gameQueue = nullptr;
