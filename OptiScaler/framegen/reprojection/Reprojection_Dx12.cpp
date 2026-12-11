@@ -162,11 +162,7 @@ void Reprojection_Dx12::Activate()
     }
 }
 
-void Reprojection_Dx12::Deactivate()
-{
-    if (_isActive)
-        _isActive = false;
-}
+void Reprojection_Dx12::Deactivate() { _isActive = false; }
 
 void Reprojection_Dx12::DestroyFGContext()
 {
@@ -267,14 +263,6 @@ bool Reprojection_Dx12::Present()
         }
     }
 
-    // if (_reproject && _reproject->IsInit() && _gameCommandQueue)
-    //{
-    //     if (auto result = _reproject->ReadGpuTime(_gameCommandQueue))
-    //     {
-    //         LOG_DEBUG("Reprojection GPU time: {} ms", result.value());
-    //     }
-    // }
-
     if (IsActive() && !IsPaused())
     {
         auto hudless = GetResource(FG_ResourceType::HudlessColor, fIndex);
@@ -309,9 +297,9 @@ bool Reprojection_Dx12::Present()
                 FilloutReprojectionData(data, fIndex);
 
                 // The warp is set up for the camera the GPU waits for, without it the latch pass leaves the frame as
-                // it is. Sequence numbers skip 0
+                // it is
                 if (cameraHeld && !camerawait::Newer(data.newestCameraSeq, data.renderedCameraSeq))
-                    data.newestCameraSeq = data.renderedCameraSeq + 1 != 0 ? data.renderedCameraSeq + 1 : 1;
+                    data.newestCameraSeq = camerawait::Next(data.renderedCameraSeq);
                 data.depthWidth = (uint32_t) depth->width;
                 data.depthHeight = (uint32_t) depth->height;
 

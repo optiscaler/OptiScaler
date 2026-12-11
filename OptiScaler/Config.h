@@ -260,25 +260,46 @@ enum class LowLatencyMode : uint32_t
     _
 };
 
+// What fills the parts of the screen that nothing else covers, the values are the shaders' EdgeMode
 enum class ReprojectionFill : uint32_t
 {
-    StrechEdge,
-    Dithering,
-    Noise,
-    Debug,
-    SoftEdge,
+    Debug = 0,
+    StrechEdge = 1,
+    Image = 2, // the image as it was rendered, not moved
+    SoftEdge = 4,
 };
 
 template <> struct EnumConfig<ReprojectionFill>
 {
-    static constexpr auto default_value = ReprojectionFill::Dithering;
+    static constexpr auto default_value = ReprojectionFill::Image;
 
     static constexpr std::pair<ReprojectionFill, std::string_view> mapping[] = {
         { ReprojectionFill::StrechEdge, "strech" },
-        { ReprojectionFill::Dithering, "dithering" },
-        { ReprojectionFill::Noise, "noise" },
+        { ReprojectionFill::Image, "image" },
         { ReprojectionFill::Debug, "debug" },
         { ReprojectionFill::SoftEdge, "soft" }
+    };
+};
+
+// How the moved image, the frame generation and cache fills and the edge fill meet, the values are the shaders'
+// EdgeBlend
+enum class ReprojectionBlend : uint32_t
+{
+    None,
+    Dithering,
+    Noise,
+    Crossfade,
+};
+
+template <> struct EnumConfig<ReprojectionBlend>
+{
+    static constexpr auto default_value = ReprojectionBlend::Dithering;
+
+    static constexpr std::pair<ReprojectionBlend, std::string_view> mapping[] = {
+        { ReprojectionBlend::None, "none" },
+        { ReprojectionBlend::Dithering, "dithering" },
+        { ReprojectionBlend::Noise, "noise" },
+        { ReprojectionBlend::Crossfade, "crossfade" }
     };
 };
 
@@ -808,7 +829,8 @@ class Config
     CustomOptional<int> FGFlipMeterInterpolationCount { 1 };
     CustomOptional<float> FGFlipMeterTargetFps { 0.0f }; // Constant frame rate output, 0 = off
     // Reprojection
-    CustomOptional<ReprojectionFill> ReprojectionFillMode { ReprojectionFill::Dithering };
+    CustomOptional<ReprojectionFill> ReprojectionFillMode { ReprojectionFill::Image };
+    CustomOptional<ReprojectionBlend> ReprojectionEdgeBlend { ReprojectionBlend::Dithering };
     CustomOptional<float> ReprojectionDepthCutoff { 0.1f };
     CustomOptional<uint32_t> ReprojectionCutoffExpand { 1 };
     CustomOptional<bool> ReprojectionLateLatch { true };

@@ -109,19 +109,10 @@ void Reproject::FilloutStruct(FilloutData data, ReprojectionParams& params)
 
     params.InvertedDepth = data.invertedDepth;
     params.ShowStaticElements = State::Instance().fgHudlessCompare;
-    params.FakeFrame = data.fakeFrame;
+    params.FakeFrame = data.fakeFrame ? FrameFake : FrameRendered;
 
-    auto fillMode = Config::Instance()->ReprojectionFillMode.value_or_default();
-    if (fillMode == ReprojectionFill::Debug)
-        params.EdgeMode = 0;
-    else if (fillMode == ReprojectionFill::StrechEdge)
-        params.EdgeMode = 1;
-    else if (fillMode == ReprojectionFill::Dithering)
-        params.EdgeMode = 2;
-    else if (fillMode == ReprojectionFill::Noise)
-        params.EdgeMode = 3;
-    else if (fillMode == ReprojectionFill::SoftEdge)
-        params.EdgeMode = 4;
+    params.EdgeMode = static_cast<uint32_t>(Config::Instance()->ReprojectionFillMode.value_or_default());
+    params.EdgeBlend = static_cast<uint32_t>(Config::Instance()->ReprojectionEdgeBlend.value_or_default());
 
     const float tanHalfFovY = std::tan(data.cameraVFov * 0.5f);
     const float pixelAngle = 2.0f * std::atan(tanHalfFovY / data.screenHeight);
@@ -309,6 +300,36 @@ void Reproject::FilloutStruct(FilloutData data, ReprojectionParams& params)
         if (parallaxValid && parallaxScale > 0.0f)
             params.CameraDelta = { move.x / parallaxScale, move.y / parallaxScale, move.z / parallaxScale, 0.0f };
 
+        // An orbit camera moves with its rotation, C = pivot + offset in the camera's axes. The cache follows that when
+        // the camera positions can't tell it
+        _pendingCacheOrbitPosition = {};
+        _pendingCacheOrbitOffset = params.OrbitOffset;
+
+        if (params.CameraTranslation == TranslationOrbit)
+        {
+            const auto& offset = params.OrbitOffset;
+            const float scale = offset.w;
+
+            _pendingCacheOrbitPosition = {
+                (offset.x * params.CameraRight.x + offset.y * params.CameraUp.x + offset.z * params.CameraForward.x) *
+                    scale,
+                (offset.x * params.CameraRight.y + offset.y * params.CameraUp.y + offset.z * params.CameraForward.y) *
+                    scale,
+                (offset.x * params.CameraRight.z + offset.y * params.CameraUp.z + offset.z * params.CameraForward.z) *
+                    scale,
+                1.0f
+            };
+
+            const bool sameOffset = std::memcmp(&_cacheOrbitOffset, &params.OrbitOffset, sizeof(XMFLOAT4)) == 0;
+
+            if (_cacheValid && _cacheOrbitPosition.w > 0.0f && sameOffset)
+            {
+                params.CameraDelta = { _pendingCacheOrbitPosition.x - _cacheOrbitPosition.x,
+                                       _pendingCacheOrbitPosition.y - _cacheOrbitPosition.y,
+                                       _pendingCacheOrbitPosition.z - _cacheOrbitPosition.z, 0.0f };
+            }
+        }
+
         params.CacheReset = (data.reset || !_cacheValid || teleport) ? 1 : 0;
 
         LOG_TRACE("Cache update frame: {}, reset: {} (fg reset: {}), delta: {:.3f} {:.3f} {:.3f}, near: {}, far: {}",
@@ -357,7 +378,9 @@ void Reproject::FilloutWarp(const FilloutData& data, ReprojectionParams& params,
     if (!data.fakeFrame && data.renderedCameraSeq != 0)
     {
         // Wraps around like the sequence numbers
-        const bool newer = static_cast<int32_t>(data.newestCameraSeq - data.renderedCameraSeq) > 0;
+        const bool newer = data.newerCameraSeen >= 0
+                               ? data.newerCameraSeen != 0
+                               : static_cast<int32_t>(data.newestCameraSeq - data.renderedCameraSeq) > 0;
         const float share = std::lerp(_newerCameraShare.load(), newer ? 1.0f : 0.0f, 0.05f);
         _newerCameraShare = share;
 
@@ -486,6 +509,11 @@ void Reproject::FilloutWarp(const FilloutData& data, ReprojectionParams& params,
     else if (person.offsetConfidence > 0.5f && person.offsetDepthValid)
         params.OrbitOffset = { person.offsetDepth[0], person.offsetDepth[1], person.offsetDepth[2], 1.0f };
 
+    // What the camera orbits (the character, a car) travels with it, a warp that follows the camera's travel would
+    // move it across the screen with the world. In 3rd person only the orbit is followed
+    if (translation == ReprojectionCameraTranslation::Full && held == Person::Third && params.OrbitOffset.w > 0.0f)
+        translation = ReprojectionCameraTranslation::OrbitOnly;
+
     const bool orbitOnly = translation == ReprojectionCameraTranslation::OrbitOnly && params.OrbitOffset.w > 0.0f;
 
     // The splat needs depth in units of the camera movement, otherwise the camera is followed by rotation only
@@ -508,11 +536,10 @@ void Reproject::FilloutWarp(const FilloutData& data, ReprojectionParams& params,
     params.LiveUpSign = _cameraFlip.up ? -1.0f : 1.0f;
     params.LivePositionSign = _cameraFlip.move ? -1.0f : 1.0f;
     params.RenderedCameraSeq = data.renderedCameraSeq;
-    // The camera of the next frame, also when a later one is there already: every frame is warped one frame ahead.
-    // Sequence numbers skip 0 when they wrap around
-    const uint32_t nextCameraSeq = data.renderedCameraSeq + 1 != 0 ? data.renderedCameraSeq + 1 : 1;
-    params.TargetCameraSeq =
-        static_cast<int32_t>(data.newestCameraSeq - data.renderedCameraSeq) > 0 ? nextCameraSeq : 0;
+    // The camera of the next frame, also when a later one is there already: every frame is warped one frame ahead
+    params.TargetCameraSeq = static_cast<int32_t>(data.newestCameraSeq - data.renderedCameraSeq) > 0
+                                 ? camerawait::Next(data.renderedCameraSeq)
+                                 : 0;
 
     // A cut or teleport between the two cameras would warp the frame somewhere it has nothing to do with
     // _cacheMoveAverage is only kept for credible positions, rotation only doesn't need a limit
@@ -1001,6 +1028,8 @@ void Reproject::PlanRecorded(const DispatchPlan& plan)
         _cacheIndex = plan.newestCache;
         _cacheValid = true;
         _cacheOrigin = _pendingCacheOrigin;
+        _cacheOrbitPosition = _pendingCacheOrbitPosition;
+        _cacheOrbitOffset = _pendingCacheOrbitOffset;
         _cacheFrameId = _pendingCacheFrameId;
         _cacheUpdatePending = false;
     }

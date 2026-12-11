@@ -7,7 +7,8 @@ cbuffer Params : register(b0)
 
     uint DepthWidth;
     uint DepthHeight;
-    float2 _Pad0;
+    float BlendTime; // LatchSource 2: how far the generated frame is from the previous rendered frame, 0..1
+    uint BlendPrev;  // LatchSource 2: first Latched row of the previous rendered frame's transform, 0 = none
 
     float UiDiffThreshold;
     float DepthCutoff;
@@ -17,7 +18,7 @@ cbuffer Params : register(b0)
     uint EdgeMode;
     uint ShowStaticElements;
     uint InvertedDepth;
-    uint FakeFrame; // need to provide fakePresent
+    uint FakeFrame; // 1 = fake frame on its own, 2 = generated frame that comes with its rendered frame, in FakePresent
 
     float TanHalfFovX;
     float TanHalfFovY;
@@ -61,8 +62,8 @@ cbuffer Params : register(b0)
     uint MvWidth;
     uint MvHeight;
 
-    float _Pad2;
-    uint LatchSource;       // 0 = mouse, 1 = newest game camera, see reproject_latch.hlsl
+    uint InfillRow;         // LatchSource 2: first Latched row of the rotation to the rendered frame, 0 = none
+    uint LatchSource;       // 0 = mouse, 1 = newest game camera, 2 = blend, see reproject_latch.hlsl
     uint CameraTranslation; // 0 = none, 1 = full, 2 = only the movement the rotation around the orbit pivot causes
     uint DepthWarp;         // 1 = forward splat of the depth and gather with infill, 0 = rotation only homography
 
@@ -78,7 +79,8 @@ cbuffer Params : register(b0)
 
     float MaxCameraMove; // world units, a newer camera further away than this is ignored, 0 = no limit
     uint TargetCameraSeq; // the camera after the rendered one, 0 = it was not there when the frame was presented
-    float2 _Pad1;
+    uint BlendCur; // LatchSource 2: first Latched row of the rendered frame's transform
+    uint EdgeBlend; // how the sources of the image meet: 0 = hard, 1 = dithering, 2 = noise, 3 = crossfade
 
     float4 PivotView; // pivot the 3rd person detection checks, current view space, depth units, w = 1 when there is one
 };
@@ -102,6 +104,7 @@ cbuffer LiveInput : register(b1)
 };
 
 // Written once per dispatch, read by the splat and the reprojection
+// LatchSource 2 reads the rendered frames' transforms from further rows of the same buffer, see LatchBlend
 // View space is x = right, y = up, z = forward, positions are in depth units
 // [0..2] rows of the backward rotation, w = backward translation: renderedViewPos = Back * newViewPos + tb
 // [3..5] rows of the forward rotation, w = forward translation: newViewPos = Fwd * renderedViewPos + tf
@@ -232,12 +235,75 @@ void LatchCamera()
     WriteTransform(transpose(fwd), tb, fwd, tf, float4(0.0f, 0.0f, 1.0f, float(newer)));
 }
 
+// Rows made orthonormal again after a blend, Gram-Schmidt, keeps their handedness
+float3x3 Orthonormal(float3 r0, float3 r1, float3 r2)
+{
+    r0 = normalize(r0);
+    r1 = normalize(r1 - dot(r1, r0) * r0);
+    r2 = normalize(r2 - dot(r2, r0) * r0 - dot(r2, r1) * r1);
+
+    return float3x3(r0, r1, r2);
+}
+
+// A generated frame shown between two rendered ones: the transform BlendTime of the way from the previous rendered
+// frame's to the rendered frame's, both latched already. Rows 0..6 get it, the reprojection reads those.
+// The rotations are blended and made orthonormal again, the result follows the rendered frame's way of warping:
+// without its depth warp there is no movement
+// The rows from InfillRow get the rotation from the generated frame's new view to the rendered frame's view: the
+// generated frame is taken to be 1 - BlendTime of the turn to the previous rendered view (PrevView) away from it
+void LatchBlend()
+{
+    const float3x3 identity = float3x3(1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+
+    float3x3 fwdCur = float3x3(Latched[BlendCur + 3].xyz, Latched[BlendCur + 4].xyz, Latched[BlendCur + 5].xyz);
+    float3 tbCur = float3(Latched[BlendCur].w, Latched[BlendCur + 1].w, Latched[BlendCur + 2].w);
+    float4 debug = Latched[BlendCur + 6];
+
+    float3x3 fwdPrev = identity;
+    float3 tbPrev = 0.0f;
+
+    if (BlendPrev != 0)
+    {
+        fwdPrev = float3x3(Latched[BlendPrev + 3].xyz, Latched[BlendPrev + 4].xyz, Latched[BlendPrev + 5].xyz);
+        tbPrev = float3(Latched[BlendPrev].w, Latched[BlendPrev + 1].w, Latched[BlendPrev + 2].w);
+    }
+
+    float t = saturate(BlendTime);
+
+    float3 r0 = lerp(fwdPrev[0], fwdCur[0], t);
+    float3 r1 = lerp(fwdPrev[1], fwdCur[1], t);
+    float3 r2 = lerp(fwdPrev[2], fwdCur[2], t);
+
+    // Both are within MAX_CAMERA_ROTATION_COS of the identity or small mouse turns, their blend never degenerates
+    float3x3 fwd = Orthonormal(r0, r1, r2);
+
+    // Both transforms have tf = -Fwd * tb, see LatchCamera
+    float3 tb = DepthWarp != 0 ? lerp(tbPrev, tbCur, t) : 0.0f;
+    float3 tf = -mul(fwd, tb);
+
+    WriteTransform(transpose(fwd), tb, fwd, tf, debug);
+
+    if (InfillRow != 0)
+    {
+        // Takes the rendered view to the generated frame's, fwd takes that to the new view
+        float3x3 toGenerated = Orthonormal(lerp(PrevViewX.xyz, identity[0], t), lerp(PrevViewY.xyz, identity[1], t),
+                                           lerp(PrevViewZ.xyz, identity[2], t));
+        float3x3 toRendered = transpose(mul(fwd, toGenerated));
+
+        Latched[InfillRow] = float4(toRendered[0], 0.0f);
+        Latched[InfillRow + 1] = float4(toRendered[1], 0.0f);
+        Latched[InfillRow + 2] = float4(toRendered[2], 0.0f);
+    }
+}
+
 // Late latch pass, runs right before the reprojection so that it can use the newest mouse movement or camera
 // that has reached the GPU, and builds the transform once so the whole image uses the same one
 [numthreads(1, 1, 1)]
 void CSMain(uint3 dispatchThreadID : SV_DispatchThreadID)
 {
-    if (LatchSource == 1)
+    if (LatchSource == 2)
+        LatchBlend();
+    else if (LatchSource == 1)
         LatchCamera();
     else
         LatchMouse();

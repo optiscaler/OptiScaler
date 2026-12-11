@@ -117,6 +117,8 @@ NvAPI_Status ReflexHooks::processGameMarker(IUnknown* pDev, NV_LATENCY_MARKER_PA
 
     if (pSetLatencyMarkerParams->markerType == SIMULATION_START)
         InputCollection::getInstance().startCollectingForFrame(pSetLatencyMarkerParams->frameID);
+    else if (pSetLatencyMarkerParams->markerType == PRESENT_START)
+        InputCollection::getInstance().markPresentStart(pSetLatencyMarkerParams->frameID);
 
     // Some games don't send SIMULATION_END
     if (pSetLatencyMarkerParams->markerType == SIMULATION_START ||

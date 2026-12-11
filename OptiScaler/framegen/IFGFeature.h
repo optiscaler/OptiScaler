@@ -178,6 +178,12 @@ class IFGFeature
     // live: the game thread's camera of a frame that is still being simulated, it runs ahead of the rendered frames
     void SetCameraData(float cameraPosition[3], float cameraUp[3], float cameraRight[3], float cameraForward[3],
                        int index = -1, bool live = false);
+
+    // A rendered frame's camera for the reprojection: the sequence number of the matching game thread camera (UeCamera,
+    // CameraScan) or of the camera published to CameraLatch. CameraLatch::renderedSeq finds it again by the camera
+    static uint32_t PublishRenderedCamera(const float cameraPosition[3], const float cameraUp[3],
+                                          const float cameraRight[3], const float cameraForward[3], bool live = false);
+
     void SetFrameTimeDelta(double delta, int index = -1);
     void SetReset(UINT reset, int index = -1);
     void SetInterpolationRect(UINT64 width, UINT height, int index = -1);

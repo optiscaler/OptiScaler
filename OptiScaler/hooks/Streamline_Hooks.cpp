@@ -8,6 +8,8 @@
 #include <nvapi/fakenvapi.h>
 #include <misc/IdentifyGpu.h>
 #include <framegen/nvngx/Nvngx_FG.h>
+#include <framegen/nvngx/NvngxReprojection_Dx12.h>
+#include <framegen/IFGFeature.h>
 #include <upscalers/nvngx/Nvngx_RR.h>
 #include <framegen/xefg/XeFG_Dx12.h>
 #include <proxies/KernelBase_Proxy.h>
@@ -1391,6 +1393,19 @@ sl::Result StreamlineHooks::hkslSetConstants(const sl::Constants& values, const 
 
     State::Instance().slFGInputs.setConstants(values, (uint32_t) frame);
 
+    // Without an FG output nothing takes the frame's camera, the reprojection over the Nvngx FG providers finds it
+    // again by its values when Streamline evaluates the frame. Published here it is there before the frames in front of
+    // it are presented
+    if (NvngxReprojection_Dx12::WantsRenderedCameras())
+    {
+        const float position[3] = { values.cameraPos.x, values.cameraPos.y, values.cameraPos.z };
+        const float up[3] = { values.cameraUp.x, values.cameraUp.y, values.cameraUp.z };
+        const float right[3] = { values.cameraRight.x, values.cameraRight.y, values.cameraRight.z };
+        const float forward[3] = { values.cameraFwd.x, values.cameraFwd.y, values.cameraFwd.z };
+
+        IFGFeature::PublishRenderedCamera(position, up, right, forward);
+    }
+
     return o_slSetConstants(values, frame, viewport);
 }
 
@@ -2040,6 +2055,8 @@ sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::Fra
 
     if (marker == sl::PCLMarker::eSimulationStart)
         InputCollection::getInstance().startCollectingForFrame(frame);
+    else if (marker == sl::PCLMarker::ePresentStart)
+        InputCollection::getInstance().markPresentStart(frame);
 
     if (State::Instance().activeFgInput == FGInput::DLSSG)
     {

@@ -7,7 +7,8 @@ cbuffer Params : register(b0)
 
     uint DepthWidth;
     uint DepthHeight;
-    float2 _Pad0;
+    float BlendTime; // LatchSource 2: how far the generated frame is from the previous rendered frame, 0..1
+    uint BlendPrev;  // LatchSource 2: first Latched row of the previous rendered frame's transform, 0 = none
 
     float UiDiffThreshold;
     float DepthCutoff;
@@ -17,7 +18,7 @@ cbuffer Params : register(b0)
     uint EdgeMode;
     uint ShowStaticElements;
     uint InvertedDepth;
-    uint FakeFrame; // need to provide fakePresent
+    uint FakeFrame; // 1 = fake frame on its own, 2 = generated frame that comes with its rendered frame, in FakePresent
 
     float TanHalfFovX;
     float TanHalfFovY;
@@ -61,8 +62,8 @@ cbuffer Params : register(b0)
     uint MvWidth;
     uint MvHeight;
 
-    float _Pad2;
-    uint LatchSource;       // 0 = mouse, 1 = newest game camera, see reproject_latch.hlsl
+    uint InfillRow;         // LatchSource 2: first Latched row of the rotation to the rendered frame, 0 = none
+    uint LatchSource;       // 0 = mouse, 1 = newest game camera, 2 = blend, see reproject_latch.hlsl
     uint CameraTranslation; // 0 = none, 1 = full, 2 = only the movement the rotation around the orbit pivot causes
     uint DepthWarp;         // 1 = forward splat of the depth and gather with infill, 0 = rotation only homography
 
@@ -78,7 +79,8 @@ cbuffer Params : register(b0)
 
     float MaxCameraMove; // world units, a newer camera further away than this is ignored, 0 = no limit
     uint TargetCameraSeq; // the camera after the rendered one, 0 = it was not there when the frame was presented
-    float2 _Pad1;
+    uint BlendCur; // LatchSource 2: first Latched row of the rendered frame's transform
+    uint EdgeBlend; // how the sources of the image meet: 0 = hard, 1 = dithering, 2 = noise, 3 = crossfade
 
     float4 PivotView; // pivot the 3rd person detection checks, current view space, depth units, w = 1 when there is one
 };

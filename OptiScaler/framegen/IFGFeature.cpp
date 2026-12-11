@@ -249,24 +249,27 @@ void IFGFeature::SetCameraData(float cameraPosition[3], float cameraUp[3], float
     std::memcpy(_cameraRight[index], cameraRight, 3 * sizeof(float));
     std::memcpy(_cameraForward[index], cameraForward, 3 * sizeof(float));
 
+    _cameraSeq[index] = PublishRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, live);
+}
+
+uint32_t IFGFeature::PublishRenderedCamera(const float cameraPosition[3], const float cameraUp[3],
+                                           const float cameraRight[3], const float cameraForward[3], bool live)
+{
+    auto& latch = CameraLatch::getInstance();
+
     // While Unreal's game thread camera is the publisher, the frame only gets the number of its matched sample
     uint32_t seq = 0;
 
-    if (UeCamera::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq))
-    {
-        _cameraSeq[index] = seq;
-        return;
-    }
-
     // The same while a camera found in the game's memory is the publisher; it also learns from every rendered camera
-    if (CameraScan::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq))
+    if (!UeCamera::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq) &&
+        !CameraScan::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq))
     {
-        _cameraSeq[index] = seq;
-        return;
+        // Reaches the GPU right away, a frame that is presented later can be warped to it
+        seq = latch.publish(cameraPosition, cameraRight, cameraUp, cameraForward, live);
     }
 
-    // Reaches the GPU right away, a frame that is presented later can be warped to it
-    _cameraSeq[index] = CameraLatch::getInstance().publish(cameraPosition, cameraRight, cameraUp, cameraForward, live);
+    latch.rememberRendered(cameraPosition, cameraForward, seq);
+    return seq;
 }
 
 void IFGFeature::SetFrameTimeDelta(double delta, int index)

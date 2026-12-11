@@ -222,6 +222,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="framegen\IFGFeature_Vk.h" />
     <ClInclude Include="framegen\nvngx\Nvngx_FG.h" />
     <ClInclude Include="framegen\nvngx\Nvngx_Native.h" />
+    <ClInclude Include="framegen\nvngx\NvngxReprojection_Dx12.h" />
     <ClInclude Include="framegen\nvngx\NvngxVkLayouts.h" />
     <ClInclude Include="fsr4\FSR4DriverProviderDx12.h" />
     <ClInclude Include="fsr4\FSR4Models.h" />
@@ -641,6 +642,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="framegen\IFGFeature_Vk.cpp" />
     <ClCompile Include="framegen\nvngx\Nvngx_FG.cpp" />
     <ClCompile Include="framegen\nvngx\Nvngx_Native.cpp" />
+    <ClCompile Include="framegen\nvngx\NvngxReprojection_Dx12.cpp" />
     <ClCompile Include="fsr4\FSR4DriverProviderDx12.cpp" />
     <ClCompile Include="fsr4\FSR4Models.cpp" />
     <ClCompile Include="fsr4\FSR4Presets.cpp" />

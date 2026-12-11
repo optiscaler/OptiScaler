@@ -18,7 +18,8 @@ struct alignas(16) ReprojectionParams
 
     uint32_t DepthWidth;
     uint32_t DepthHeight;
-    float _Pad0[2];
+    float BlendTime;    // LatchSource 2: how far the generated frame is from the previous rendered frame, 0..1
+    uint32_t BlendPrev; // LatchSource 2: first latched row of the previous rendered frame's transform, 0 = none
 
     float UiDiffThreshold;
     float DepthCutoff;
@@ -28,7 +29,7 @@ struct alignas(16) ReprojectionParams
     uint32_t EdgeMode;
     uint32_t ShowStaticElements;
     uint32_t InvertedDepth;
-    uint32_t FakeFrame; // need to provide fakePresent
+    uint32_t FakeFrame; // ReprojectionFrame, the fake ones need fakePresent
 
     float TanHalfFovX;
     float TanHalfFovY;
@@ -74,7 +75,7 @@ struct alignas(16) ReprojectionParams
     uint32_t MvWidth;
     uint32_t MvHeight;
 
-    float _Pad2;
+    uint32_t InfillRow;         // LatchSource 2: first latched row of the rotation to the rendered frame, 0 = none
     uint32_t LatchSource;       // ReprojectionLatchSource
     uint32_t CameraTranslation; // ReprojectionTranslation, None unless DepthWarp
     uint32_t DepthWarp;         // 1 = forward splat of the depth and gather with infill, 0 = rotation only homography
@@ -94,13 +95,15 @@ struct alignas(16) ReprojectionParams
 
     float MaxCameraMove;      // world units, a newer camera further away than this is ignored, 0 = no limit
     uint32_t TargetCameraSeq; // the camera after the rendered one, 0 = it was not there when the frame was presented
-    float _Pad1[2];
+    uint32_t BlendCur;        // LatchSource 2: first latched row of the rendered frame's transform
+    uint32_t EdgeBlend;       // ReprojectionBlend
 
     // Pivot the 3rd person detection checks, current view space, depth units, w = 1 when there is one
     DirectX::XMFLOAT4 PivotView;
 };
 
 static_assert(sizeof(ReprojectionParams) == 400, "Has to match cbuffer Params of the shaders");
+static_assert(offsetof(ReprojectionParams, BlendTime) == 24);
 static_assert(offsetof(ReprojectionParams, CameraRight) == 80);
 static_assert(offsetof(ReprojectionParams, CameraDelta) == 176);
 static_assert(offsetof(ReprojectionParams, PrevViewX) == 224);
@@ -108,12 +111,21 @@ static_assert(offsetof(ReprojectionParams, LatchSource) == 308);
 static_assert(offsetof(ReprojectionParams, CameraPosition) == 320);
 static_assert(offsetof(ReprojectionParams, LiveRightSign) == 352);
 static_assert(offsetof(ReprojectionParams, MaxCameraMove) == 368);
+static_assert(offsetof(ReprojectionParams, BlendCur) == 376);
 static_assert(offsetof(ReprojectionParams, PivotView) == 384);
+
+enum ReprojectionFrame : uint32_t
+{
+    FrameRendered = 0,
+    FrameFake = 1,      // a generated frame on its own
+    FrameGenerated = 2, // a generated frame of a set, its rendered frame is there as hudless
+};
 
 enum ReprojectionLatchSource : uint32_t
 {
     LatchMouse = 0,  // rotation from the mouse movement since the simulation start
     LatchCamera = 1, // the newest camera the game has given, see CameraLatch
+    LatchBlend = 2,  // a generated frame's, between the transforms of the rendered frames around it
 };
 
 enum ReprojectionTranslation : uint32_t
@@ -198,6 +210,10 @@ struct FilloutData
     // CameraLatch sequence numbers, 0 when the input gives no camera
     uint32_t renderedCameraSeq = 0; // the camera of the frame being reprojected
     uint32_t newestCameraSeq = 0;   // the newest one when the data was filled out
+
+    // Whether a newer camera was there for the frame, when the caller saw that later than the data was filled out:
+    // 1 or 0 for the frame before this one, -1 = judged from newestCameraSeq
+    int newerCameraSeen = -1;
 };
 
 struct CalibrationState
@@ -407,6 +423,13 @@ class Reproject
     bool _cacheUpdatePending = false;
     DirectX::XMFLOAT3 _pendingCacheOrigin {};
     uint64_t _pendingCacheFrameId = 0;
+
+    // Where an orbit camera is around its pivot, depth units, for moving the cache when the positions say nothing
+    // w = 1 when known. The offset it was made from tells when the two can't be compared
+    DirectX::XMFLOAT4 _cacheOrbitPosition {};
+    DirectX::XMFLOAT4 _pendingCacheOrbitPosition {};
+    DirectX::XMFLOAT4 _cacheOrbitOffset {};
+    DirectX::XMFLOAT4 _pendingCacheOrbitOffset {};
 
     // Some games build the camera from the mouse input of an earlier simulation than the frame's own
     // There is a calibration for each lag, the one that fits best is used

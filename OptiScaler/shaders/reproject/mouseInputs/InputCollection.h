@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <shared_mutex>
 #include <vector>
 #include <DirectXMath.h>
@@ -74,6 +75,9 @@ class InputCollection
     // The same sim start can be reported by Streamline and by the Reflex marker it sends
     uint64_t lastSimFrameId = UINT64_MAX;
 
+    // The frame the game's last present start marker was for, 0 = none yet
+    std::atomic<uint64_t> presentFrameId = 0;
+
     // GPU visible memory that gets the running total written on every mouse event (late latching)
     std::vector<volatile uint64_t*> liveSinks;
 
@@ -90,6 +94,13 @@ class InputCollection
 
     // Called on the simulation start marker, repeated calls for the same frame are ignored
     void startCollectingForFrame(uint64_t frameId);
+
+    // Called on the present start marker, same frame ids as the simulation start ones
+    void markPresentStart(uint64_t frameId) { presentFrameId.store(frameId, std::memory_order_relaxed); }
+
+    // For a present path that doesn't get the frame id with the frame (an Nvngx FG evaluate), 0 when there was no
+    // present start marker
+    uint64_t lastPresentFrameId() const { return presentFrameId.load(std::memory_order_relaxed); }
 
     // Returns the mouse delta between sim starts of frameId-1 and frameId
     InputDelta readSimsDelta(uint64_t frameId);

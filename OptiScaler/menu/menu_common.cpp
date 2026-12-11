@@ -18,6 +18,7 @@
 #include <proxies/Streamline_Proxy.h>
 
 #include <framegen/nvngx/Nvngx_FG.h>
+#include <framegen/nvngx/NvngxReprojection_Dx12.h>
 #include <upscalers/nvngx/Nvngx_RR.h>
 #include <framegen/reprojection/Reprojection_Dx12.h>
 #include <low_latency/input/camera_scan.h>
@@ -4785,7 +4786,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         { FGOutput::FSRFG, "FSR FG", "FSR3/4-FG, RDNA4 autoupgrades to FSR4-FG\n\nFSR4-FG sometimes better/worse than XeFG" },
         { FGOutput::DLSSG, "DLSSG", "DLSSG output\nCan be used in conjuction with Nukem's for example" },
         { FGOutput::XeFG, "XeFG", "XeFG - heaviest, but best universal FG\n\nXeFG 3 overall deals best with HUD\n\nEnable UI Composition if HUD ghosting" },
-        { FGOutput::Reprojection, "Reprojection (WIP)", "Moves the finished image to where the camera looks right now\nPerceived latency improvement\n\n- REQUIRES DLSSG VIA STREAMLINE AS INPUT\n- Best with a mouse in first person games\n- Controllers and third person need the game camera, mostly Unreal Engine games\n- If possible, disable any mouse/camera smoothing in the game\n" },
+        { FGOutput::Reprojection, "Reprojection (WIP)", "Moves the finished image to where the camera looks right now\nPerceived latency improvement\n\n- REQUIRES DLSSG VIA STREAMLINE AS INPUT\n- With frame generation: pick DLSSG via Nvngx as input, or DLSSG or Flip Meter as output, then turn on Reprojection in its settings\n- Best with a mouse in first person games\n- Controllers and third person need the game camera, mostly Unreal Engine games\n- If possible, disable any mouse/camera smoothing in the game\n" },
         { FGOutput::FlipMeter, "Flip Meter (WIP)", "Frames of a FG Nvngx Replacement, paced by AMD's driver flip metering\n\n- AMD only, needs driver support\n- Only generates in exclusive or borderless fullscreen\n- Works with Anti-Lag 2" },
     };
 
@@ -6407,23 +6408,31 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         }
     }
 
-    if (auto reprojectionOutput = state.CurrentFG();
-        ScopedCard::Shows("fg_reprojection") && reprojectionOutput && reprojectionOutput->HasReprojection())
+    // The Reprojection FG output, or the reprojection over the frames of an Nvngx FG replacement
+    auto reprojectionOutput = state.CurrentFG();
+    const bool outputReprojection = reprojectionOutput && reprojectionOutput->HasReprojection();
+
+    if (ScopedCard::Shows("fg_reprojection") && (outputReprojection || NvngxReprojection_Dx12::Available()))
     {
         ScopedCard card { "Reprojection Settings" };
 
-        const auto activeReproject = reprojectionOutput->GetReproject();
+        const auto activeReproject =
+            outputReprojection ? reprojectionOutput->GetReproject() : NvngxReprojection_Dx12::GetReproject();
         const auto activeMode = activeReproject ? activeReproject->ActiveMode() : ReprojectionMode::Mouse;
+        const bool running = outputReprojection ? reprojectionOutput->IsActive() : NvngxReprojection_Dx12::IsRunning();
+        const bool following = outputReprojection ? reprojectionOutput->IsReprojectionActive()
+                                                  : NvngxReprojection_Dx12::IsReprojectionActive();
+        const uint64_t sinceSimNs = outputReprojection ? reprojectionOutput->GetLastTimeSinceSimStartNs()
+                                                       : NvngxReprojection_Dx12::TimeSinceSimStartNs();
 
-        if (reprojectionOutput->IsActive() && reprojectionOutput->IsReprojectionActive())
+        if (running && following)
         {
             if (activeMode == ReprojectionMode::CameraRotation || activeMode == ReprojectionMode::CameraTranslation)
                 ImGui::Text("Following the game camera");
             else
-                ImGui::Text("Following the mouse, updated by: %.1fms",
-                            (float) reprojectionOutput->GetLastTimeSinceSimStartNs() / 1'000'000.f);
+                ImGui::Text("Following the mouse, updated by: %.1fms", (float) sinceSimNs / 1'000'000.f);
         }
-        else if (reprojectionOutput->IsActive() && activeReproject && activeReproject->IsBypassed())
+        else if (running && activeReproject && activeReproject->IsBypassed())
         {
             if (config->ReprojectionSourceMode.value_or_default() == ReprojectionSource::Mouse)
                 ImGui::TextColored(StatusWarn(), "Paused, third person detected");
@@ -6447,12 +6456,14 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
                 config->FGReprojectionEnabled = reprojectionActive;
                 LOG_DEBUG("Reprojection enabled: {}", reprojectionActive);
             }
-            ShowTooltip("Enable reprojection");
+            ShowTooltip("Enable reprojection\n\n"
+                        "Also moves the generated frames.\n"
+                        "Needs a game that gives a hudless image");
         }
 
         ImGui::Spacing();
 
-        const auto reproject = reprojectionOutput->GetReproject();
+        const auto reproject = activeReproject;
 
         // clang-format off
         static std::vector<MenuOption<ReprojectionSource>> sources = {
@@ -6478,11 +6489,17 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
 
         // clang-format off
         static std::vector<MenuOption<ReprojectionFill>> fillModes = {
+            { ReprojectionFill::Image, "Unmoved image" },
             { ReprojectionFill::SoftEdge, "Soft edge" },
             { ReprojectionFill::StrechEdge, "Strech edge" },
-            { ReprojectionFill::Dithering, "Dithering" },
-            { ReprojectionFill::Noise, "Noise" },
             { ReprojectionFill::Debug, "Debug" }
+        };
+
+        static std::vector<MenuOption<ReprojectionBlend>> edgeBlends = {
+            { ReprojectionBlend::Dithering, "Dithering" },
+            { ReprojectionBlend::Noise, "Noise" },
+            { ReprojectionBlend::Crossfade, "Crossfade" },
+            { ReprojectionBlend::None, "None" }
         };
         // clang-format on
 
@@ -6490,10 +6507,19 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         if (!config->ReprojectionFillMode.has_value())
             config->ReprojectionFillMode = config->ReprojectionFillMode.value_or_default();
 
-        PopulateCombo("Edge fill mode", config->ReprojectionFillMode, fillModes);
-        ShowTooltip("How the gaps left by moving the image get filled.\n"
+        PopulateCombo("Edge fill", config->ReprojectionFillMode, fillModes);
+        ShowTooltip("What fills the gaps left by moving the image\n"
+                    "where nothing better is known.\n"
                     "Pick the one that bothers you the least.\n"
                     "Debug paints the filled areas in colors");
+
+        if (!config->ReprojectionEdgeBlend.has_value())
+            config->ReprojectionEdgeBlend = config->ReprojectionEdgeBlend.value_or_default();
+
+        PopulateCombo("Edge blend", config->ReprojectionEdgeBlend, edgeBlends);
+        ShowTooltip("How the moved image, the fills from frame generation\n"
+                    "and from earlier frames, and the edge fill meet.\n"
+                    "None leaves a hard line between them");
 
         if (auto ch = ScopedCollapsingHeader("Advanced Reprojection Settings"); ch.IsHeaderOpen())
         {

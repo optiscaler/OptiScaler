@@ -60,6 +60,19 @@ class CameraLatch
     camerawait::Policy policy;
     std::atomic<float> lastTimeoutMs = 0.0f;
 
+    // The cameras of the last rendered frames with the sequence numbers they got, under renderedMutex
+    struct RenderedCamera
+    {
+        float position[3];
+        float forward[3];
+        uint32_t seq;
+    };
+
+    static constexpr uint32_t RenderedCount = 16;
+    std::mutex renderedMutex;
+    RenderedCamera rendered[RenderedCount] {};
+    uint32_t renderedNext = 0;
+
     void writeSlot(void* sink, uint32_t slot);
     void markLive();
 
@@ -76,6 +89,13 @@ class CameraLatch
     // live: the camera comes from a source that runs ahead of the rendered frames
     uint32_t publish(const float position[3], const float right[3], const float up[3], const float forward[3],
                      bool live = false);
+
+    // A rendered frame's camera got seq, whoever published it (UeCamera, CameraScan or publish)
+    void rememberRendered(const float position[3], const float forward[3], uint32_t seq);
+
+    // The sequence number a rendered frame's camera got, for a present path that has only the camera, like an Nvngx
+    // FG evaluate. 0 when it isn't one of the last ones remembered
+    uint32_t renderedSeq(const float position[3], const float forward[3]);
 
     // Sequence number of the newest camera, 0 when there is none
     uint32_t newestSeq() const { return latestSeq.load(std::memory_order_acquire); }

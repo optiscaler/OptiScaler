@@ -271,6 +271,8 @@ bool Config::Reload(std::filesystem::path iniPath)
         {
             ReprojectionFillMode.set_from_config(
                 readString("Reprojection", "FillMode", true).transform(CodeToEnum<ReprojectionFill>));
+            ReprojectionEdgeBlend.set_from_config(
+                readString("Reprojection", "EdgeBlend", true).transform(CodeToEnum<ReprojectionBlend>));
 
             ReprojectionDepthCutoff.set_from_config(readFloat("Reprojection", "DepthCutoff"));
             ReprojectionCutoffExpand.set_from_config(readUInt("Reprojection", "CutoffExpand"));
@@ -1546,6 +1548,11 @@ bool Config::SaveIni()
             ReprojectionFillMode.value_for_config().transform(EnumToCode<ReprojectionFill>).value_or("auto");
 
         ini.SetValue("Reprojection", "FillMode", fillMode.c_str());
+
+        std::string edgeBlend =
+            ReprojectionEdgeBlend.value_for_config().transform(EnumToCode<ReprojectionBlend>).value_or("auto");
+
+        ini.SetValue("Reprojection", "EdgeBlend", edgeBlend.c_str());
         ini.SetValue("Reprojection", "DepthCutoff",
                      GetFloatValue(Instance()->ReprojectionDepthCutoff.value_for_config()).c_str());
         ini.SetValue("Reprojection", "CutoffExpand",

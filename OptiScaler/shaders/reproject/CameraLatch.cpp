@@ -21,18 +21,9 @@ void CameraLatch::writeSlot(void* sink, uint32_t slot)
         target[i] = source[i];
 }
 
-namespace
-{
-int64_t NowUs()
-{
-    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
-} // namespace
-
 void CameraLatch::markLive()
 {
-    const int64_t now = NowUs();
+    const int64_t now = camerawait::NowUs();
     const int64_t previous = liveAtUs.exchange(now);
 
     // Pauses (a menu, loading) are not the interval
@@ -52,7 +43,7 @@ bool CameraLatch::liveSource() const
     if (at == 0)
         return false;
 
-    const float ageMs = float(NowUs() - at) * 0.001f;
+    const float ageMs = float(camerawait::NowUs() - at) * 0.001f;
     return ageMs < std::max(100.0f, 3.0f * liveIntervalMs.load());
 }
 
@@ -76,7 +67,7 @@ void CameraLatch::recordLateness(float latenessMs)
 uint64_t CameraLatch::frameLeadNs()
 {
     // Not wanted for a while (the warp follows the mouse, or nothing is warped): no reason to queue frames
-    if (!liveSource() || NowUs() - wantedAtUs.load() > 500'000)
+    if (!liveSource() || camerawait::NowUs() - wantedAtUs.load() > 500'000)
     {
         leadMs.store(0.0f);
         return 0;
@@ -94,13 +85,13 @@ bool CameraLatch::waitForNewer(uint32_t renderedSeq, float timeoutMs)
     {
         if (liveSource())
         {
-            const int64_t nowUs = NowUs();
+            const int64_t nowUs = camerawait::NowUs();
             wantedAtUs.store(nowUs);
             pendingAtUs.store(0);
             recordLateness(std::max(-float(nowUs - newestAtUs.load()) * 0.001f, -4.0f));
 
             std::lock_guard<std::mutex> lock(policyMutex);
-            policy.Record(camerawait::Result::Newer, 0.0f, double(NowUs()) * 1e-6);
+            policy.Record(camerawait::Result::Newer, 0.0f, double(camerawait::NowUs()) * 1e-6);
 
             if (timeoutMs < 0.0f)
                 policy.Pace(liveIntervalMs.load());
@@ -113,7 +104,7 @@ bool CameraLatch::waitForNewer(uint32_t renderedSeq, float timeoutMs)
         return false;
 
     const auto start = std::chrono::steady_clock::now();
-    const int64_t nowUs = NowUs();
+    const int64_t nowUs = camerawait::NowUs();
     const double now = double(nowUs) * 1e-6;
     float timeout;
 
@@ -186,8 +177,9 @@ void CameraLatch::signalGate(uint64_t atLeast)
 float CameraLatch::gateTimeoutMs(float configuredMs)
 {
     std::lock_guard<std::mutex> lock(policyMutex);
-    const float timeout =
-        policy.Suspended(double(NowUs()) * 1e-6) ? 0.0f : policy.TimeoutMs(configuredMs, liveIntervalMs.load());
+    const float timeout = policy.Suspended(double(camerawait::NowUs()) * 1e-6)
+                              ? 0.0f
+                              : policy.TimeoutMs(configuredMs, liveIntervalMs.load());
     lastTimeoutMs.store(timeout);
     return timeout;
 }
@@ -209,7 +201,7 @@ void CameraLatch::recordGate(camerawait::Result result, float stalledMs, bool au
 
     {
         std::lock_guard<std::mutex> lock(policyMutex);
-        policy.Record(result, stalledMs, double(NowUs()) * 1e-6);
+        policy.Record(result, stalledMs, double(camerawait::NowUs()) * 1e-6);
 
         if (automatic)
             policy.Pace(liveIntervalMs.load());
@@ -218,9 +210,9 @@ void CameraLatch::recordGate(camerawait::Result result, float stalledMs, bool au
     recordLateness(std::max(latenessMs, -4.0f));
 }
 
-void CameraLatch::noteWanted() { wantedAtUs.store(NowUs()); }
+void CameraLatch::noteWanted() { wantedAtUs.store(camerawait::NowUs()); }
 
-float CameraLatch::newestAgeMs() const { return float(NowUs() - newestAtUs.load()) * 0.001f; }
+float CameraLatch::newestAgeMs() const { return float(camerawait::NowUs() - newestAtUs.load()) * 0.001f; }
 
 CameraLatch::WaitStats CameraLatch::waitStats()
 {
@@ -230,11 +222,45 @@ CameraLatch::WaitStats CameraLatch::waitStats()
     stats.timeoutMs = lastTimeoutMs.load();
 
     std::lock_guard<std::mutex> lock(policyMutex);
-    stats.suspended = policy.Suspended(double(NowUs()) * 1e-6);
+    stats.suspended = policy.Suspended(double(camerawait::NowUs()) * 1e-6);
     stats.waitedMs = policy.WaitedMs();
     stats.timeoutShare = policy.TimeoutShare();
     stats.suspensions = policy.Suspensions();
     return stats;
+}
+
+void CameraLatch::rememberRendered(const float position[3], const float forward[3], uint32_t seq)
+{
+    if (seq == 0)
+        return;
+
+    std::lock_guard<std::mutex> lock(renderedMutex);
+
+    auto& entry = rendered[renderedNext];
+    std::memcpy(entry.position, position, sizeof(entry.position));
+    std::memcpy(entry.forward, forward, sizeof(entry.forward));
+    entry.seq = seq;
+
+    renderedNext = (renderedNext + 1) % RenderedCount;
+}
+
+uint32_t CameraLatch::renderedSeq(const float position[3], const float forward[3])
+{
+    std::lock_guard<std::mutex> lock(renderedMutex);
+
+    // Newest first, a camera that stood still has the same values in several frames
+    for (uint32_t i = 1; i <= RenderedCount; i++)
+    {
+        const auto& entry = rendered[(renderedNext + RenderedCount - i) % RenderedCount];
+
+        if (entry.seq != 0 && std::memcmp(entry.position, position, sizeof(entry.position)) == 0 &&
+            std::memcmp(entry.forward, forward, sizeof(entry.forward)) == 0)
+        {
+            return entry.seq;
+        }
+    }
+
+    return 0;
 }
 
 uint32_t CameraLatch::publish(const float position[3], const float right[3], const float up[3], const float forward[3],
@@ -257,9 +283,7 @@ uint32_t CameraLatch::publish(const float position[3], const float right[3], con
         return seq;
 
     // Wraps around, the latch pass only looks at the difference of two numbers
-    seq++;
-    if (seq == 0)
-        seq = 1;
+    seq = camerawait::Next(seq);
 
     latest = camera;
     latestSeq.store(seq, std::memory_order_release);
@@ -267,7 +291,7 @@ uint32_t CameraLatch::publish(const float position[3], const float right[3], con
 
     if (live)
     {
-        const int64_t nowUs = NowUs();
+        const int64_t nowUs = camerawait::NowUs();
         newestAtUs.store(nowUs);
 
         if (const int64_t pending = pendingAtUs.load(); pending != 0 && camerawait::Newer(seq, pendingSeq.load()))

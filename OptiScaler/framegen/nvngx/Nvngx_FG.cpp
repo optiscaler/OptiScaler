@@ -14,6 +14,7 @@
 #include "Nvngx_Custom.h"
 #include "Nvngx_Native.h"
 #include "NvngxVkLayouts.h"
+#include "NvngxReprojection_Dx12.h"
 #include <shaders/hud_copy/HudCopy_Dx12.h>
 #include <shaders/hud_copy/HudCopy_Vk.h>
 #include <imgui/ImGuiNotify.hpp>
@@ -1424,6 +1425,10 @@ NVSDK_NGX_Result ReleaseFeature(NVSDK_NGX_Handle* InHandle)
         result = handle->api == API::DX12 ? entry->provider->D3D12_ReleaseFeature(handle->nativeHandle)
                                           : entry->provider->VULKAN_ReleaseFeature(handle->nativeHandle);
 
+        // The next feature's frames have nothing to do with this one's
+        if (handle->api == API::DX12)
+            NvngxReprojection_Dx12::FeatureReleased();
+
         if (result == NVSDK_NGX_Result_Success)
         {
             std::scoped_lock lock(handlesMutex);
@@ -1916,7 +1921,11 @@ void Nvngx_FG::VkDeviceDestroyed(VkDevice device)
     taggedLayouts.clear();
 }
 
-void Nvngx_FG::D3D12DeviceDestroyed(IUnknown* device) { ForgetDevice(API::DX12, device); }
+void Nvngx_FG::D3D12DeviceDestroyed(IUnknown* device)
+{
+    ForgetDevice(API::DX12, device);
+    NvngxReprojection_Dx12::DeviceDestroyed(device);
+}
 
 void Nvngx_FG::vkInputTagged(VkImage image, VkImageLayout layout)
 {
@@ -2254,21 +2263,31 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
                 LOG_WARN("Couldn't run hudless fixup");
             }
         }
-
-        if (Config::Instance()->FGDisableHudless.value_or_default())
-            InParameters->Set("DLSSG.HUDLess", (void*) nullptr);
     }
+
+    // Takes HUDLess before it can be dropped below, the reprojection needs it whatever the provider gets
+    NvngxReprojection_Dx12::Evaluate reprojection(InCmdList, InParameters, frameIndex, moved,
+                                                  entry->provider->supportsInterpolationTime(), !IsProcessExiting());
+
+    if (!entry->IsNative() && Config::Instance()->FGDisableHudless.value_or_default())
+        InParameters->Set("DLSSG.HUDLess", (void*) nullptr);
 
     std::optional<ScopedFrameCountLimit> countLimit;
 
     if (!LimitFrameCount(entry, InParameters, frameIndex, countLimit))
+    {
+        reprojection.Done(false, false);
         return NVSDK_NGX_Result_Success;
+    }
 
     ScopedHistoryReset historyReset(InParameters, moved);
 
     // LOG_TRACE("Handle received from the game: {:X}", (uint64_t) InFeatureHandle);
 
-    return entry->provider->D3D12_EvaluateFeature(InCmdList, handle->nativeHandle, InParameters, InCallback);
+    auto result = entry->provider->D3D12_EvaluateFeature(InCmdList, handle->nativeHandle, InParameters, InCallback);
+    reprojection.Done(true, NVSDK_NGX_SUCCEED(result));
+
+    return result;
 }
 
 NVSDK_NGX_Result Nvngx_FG::D3D12_PopulateParameters_Impl(NVSDK_NGX_Parameter* InParameters)
