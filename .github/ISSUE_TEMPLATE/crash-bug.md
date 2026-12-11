@@ -30,8 +30,12 @@ Long reports where the actual problem is hard to find tend to get skipped, so a 
 
 #### Mods and mod versions used 
 *Example:* 
-* OptiScaler v10. If using a nightly build, give its date, e.g. nightly-20261209
+* OptiScaler v10 - _If using a nightly build, give its date, e.g. nightly-20261209_
 * Reshade 6.8/Luma-Unreal_Engine Build 840
+* External overlays - _such as RTSS, CapFrameX_
+* Anything else that could interfere with the game - _e.g. mod managers, MacType, Windhawk_
+
+_Before opening an issue thread, if you have an external overlay enabled (e.g. RTSS), try disabling it first as they're a common source of crashing._
 
 #### GPU
 *Example:*  RTX 5070Ti, RX 9070XT, Arc B580
