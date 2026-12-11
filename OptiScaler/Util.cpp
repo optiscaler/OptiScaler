@@ -5,7 +5,9 @@
 
 #include <proxies/Ntdll_Proxy.h>
 #include <proxies/KernelBase_Proxy.h>
+#include <proxies/D3D12_Proxy.h>
 
+#include <atomic>
 #include <shlobj.h>
 #include <cwctype>
 #include <queue>
@@ -419,6 +421,31 @@ HWND Util::GetProcessWindow()
     return hwnd;
 }
 
+// Overlays and hook libraries use small swapchains, 0 size means the window's client size
+bool Util::IsOverlaySwapchain(HWND hwnd, UINT width, UINT height)
+{
+    RECT rect {};
+    bool windowSize = false;
+    if ((width == 0 || height == 0) && hwnd != nullptr && GetClientRect(hwnd, &rect))
+    {
+        windowSize = true;
+
+        if (width == 0)
+            width = static_cast<UINT>(rect.right - rect.left);
+
+        if (height == 0)
+            height = static_cast<UINT>(rect.bottom - rect.top);
+    }
+
+    const bool overlay = (width != 0 && width < 100) || (height != 0 && height < 100);
+
+    // Shows games which create their swapchain on a small window and resize it later
+    if (overlay && windowSize)
+        LOG_INFO("0 sized swapchain uses window size {}x{}, treating it as overlay", width, height);
+
+    return overlay;
+}
+
 static inline std::string LogLastError()
 {
     DWORD errorCode = GetLastError();
@@ -565,8 +592,10 @@ std::optional<std::filesystem::path> Util::FindFilePath(const std::filesystem::p
                                                         const std::filesystem::path& fileName)
 {
     std::filesystem::path optiPath(Config::Instance()->MainDllPath.value());
-    optiPath /= L"streamline";
-    auto normalizedStreamlinePath = optiPath.lexically_normal();
+    auto normalizedStreamlinePath = (optiPath / L"streamline").lexically_normal();
+
+    // Custom provider dlls use the standard names but are only loaded from their own folders
+    auto normalizedCustomPath = (optiPath / L"custom").lexically_normal();
 
     const bool isDlssgOutput = State::Instance().activeFgOutput == FGOutput::DLSSG;
 
@@ -605,7 +634,8 @@ std::optional<std::filesystem::path> Util::FindFilePath(const std::filesystem::p
                 else if (entry.path().filename() == fileName)
                 {
                     auto normalizedPath = entry.path().lexically_normal();
-                    if (isDlssgOutput || !IsSubpath(normalizedPath, normalizedStreamlinePath))
+                    if (!IsSubpath(normalizedPath, normalizedCustomPath) &&
+                        (isDlssgOutput || !IsSubpath(normalizedPath, normalizedStreamlinePath)))
                     {
                         return entry.path();
                     }
@@ -801,6 +831,53 @@ Util::MonitorInfo Util::GetMonitorInfoForOutput(IDXGIOutput* pOutput)
     return out;
 }
 
+// ReShade's IID_UnwrappedObject (6.7+) and its D3D12CommandQueue proxy
+static constexpr GUID ReShadeUnwrappedObject = {
+    0x7f2c9a11, 0x3b4e, 0x4d6a, { 0x81, 0x2f, 0x5e, 0x9c, 0xd3, 0x7a, 0x1b, 0x42 }
+};
+static constexpr GUID ReShadeCommandQueue = {
+    0x2c576d2a, 0x0c1c, 0x4d1d, { 0xad, 0x7c, 0xbc, 0x4f, 0xae, 0xc1, 0x5a, 0xbc }
+};
+
+// Special K's IWrapDXGISwapChain
+static constexpr GUID SpecialKSwapChain = {
+    0x24430a12, 0x6e3c, 0x4706, { 0xaf, 0xfa, 0xb3, 0xee, 0xf2, 0xdf, 0x41, 0x02 }
+};
+
+static bool HasInterface(IUnknown* pObject, const GUID& riid)
+{
+    IUnknown* result = nullptr;
+
+    if (pObject->QueryInterface(riid, (void**) &result) != S_OK || result == nullptr)
+        return false;
+
+    result->Release();
+    return true;
+}
+
+void Util::WarnIfProxy(std::string functionName, IUnknown* pObject)
+{
+    if (pObject == nullptr)
+        return;
+
+    if (HasInterface(pObject, ReShadeUnwrappedObject))
+        LOG_WARN("{} ReShade proxy found", functionName);
+    else if (HasInterface(pObject, ReShadeCommandQueue))
+        LOG_WARN("{} ReShade proxy found, ReShade before 6.7 can't be unwrapped", functionName);
+    else if (HasInterface(pObject, SpecialKSwapChain))
+        LOG_WARN("{} Special K proxy found", functionName);
+}
+
+IUnknown* Util::GetReShadeOriginal(IUnknown* pObject)
+{
+    IUnknown* original = nullptr;
+
+    if (pObject == nullptr || pObject->QueryInterface(ReShadeUnwrappedObject, (void**) &original) != S_OK)
+        return nullptr;
+
+    return original;
+}
+
 bool Util::CheckForRealObject(std::string functionName, IUnknown* pObject, IUnknown** ppRealObject)
 {
     // Need to check if this is necessary
@@ -860,9 +937,163 @@ void Util::GetDeviceRemovedReason(ID3D11Device* pDevice)
     }
 }
 
+static bool DredRequested()
+{
+    static const bool enabledByEnvironment = []
+    {
+        wchar_t value[2] {};
+        return GetEnvironmentVariableW(L"OPTISCALER_DRED", value, _countof(value)) == 1 && value[0] == L'1';
+    }();
+    return enabledByEnvironment || Config::Instance()->LogD3D12Dred.value_or_default();
+}
+
+void Util::EnableD3D12FaultDiagnostics()
+{
+    if (!DredRequested())
+        return;
+
+    static std::once_flag dredSettings;
+    std::call_once(dredSettings,
+                   []
+                   {
+                       auto getInterface = D3d12Proxy::D3D12GetDebugInterface_();
+                       if (getInterface == nullptr)
+                       {
+                           LOG_WARN("DRED D3D12GetDebugInterface is unavailable");
+                           return;
+                       }
+
+                       ID3D12DeviceRemovedExtendedDataSettings* settings = nullptr;
+                       const auto result = getInterface(IID_PPV_ARGS(&settings));
+                       if (FAILED(result) || settings == nullptr)
+                       {
+                           LOG_WARN("DRED settings failed ({:X})", static_cast<UINT>(result));
+                           return;
+                       }
+                       settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+                       settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+                       settings->Release();
+                       LOG_INFO("DRED armed before D3D12 device creation");
+                   });
+}
+
+template <class T> static bool ReadDred(const T* address, T& value)
+{
+    if (address == nullptr)
+        return false;
+    __try
+    {
+        value = *address;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+static std::string DredName(const char* narrow, const wchar_t* wide)
+{
+    wchar_t name[97] {};
+    for (size_t i = 0; i < std::size(name) - 1; ++i)
+    {
+        wchar_t character = 0;
+        if (wide != nullptr)
+        {
+            if (!ReadDred(wide + i, character))
+                break;
+        }
+        else
+        {
+            char byte = 0;
+            if (narrow == nullptr || !ReadDred(narrow + i, byte))
+                break;
+            character = static_cast<unsigned char>(byte);
+        }
+        if (character == 0)
+            break;
+        name[i] = character < 32 ? L'?' : character;
+    }
+    return wstring_to_string(name);
+}
+
+static void LogDredAllocations(const char* kind, const D3D12_DRED_ALLOCATION_NODE1* head)
+{
+    D3D12_DRED_ALLOCATION_NODE1 node {};
+    for (UINT i = 0; i < 16 && ReadDred(head, node); ++i, head = node.pNext)
+        LOG_ERROR("DRED {} allocation index={} type={} name={}", kind, i, static_cast<UINT>(node.AllocationType),
+                  DredName(node.ObjectNameA, node.ObjectNameW));
+}
+
+static void ReportD3D12Fault(ID3D12Device* device, HRESULT reason)
+{
+    if (!DredRequested() || SUCCEEDED(reason))
+        return;
+
+    static std::atomic<ID3D12Device*> lastDevice = nullptr;
+    if (lastDevice.exchange(device) == device)
+        return;
+
+    LOG_ERROR("DRED device={:p} reason=0x{:X} rtssLoaded={} steamOverlayLoaded={}", static_cast<void*>(device),
+              static_cast<UINT>(reason), GetModuleHandleW(L"RTSSHooks64.dll") != nullptr,
+              GetModuleHandleW(L"gameoverlayrenderer64.dll") != nullptr);
+    ID3D12DeviceRemovedExtendedData1* dred = nullptr;
+    const auto result = device->QueryInterface(IID_PPV_ARGS(&dred));
+    if (FAILED(result) || dred == nullptr)
+    {
+        LOG_ERROR("DRED device query failed ({:X})", static_cast<UINT>(result));
+        return;
+    }
+
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 breadcrumbs {};
+    const auto breadcrumbResult = dred->GetAutoBreadcrumbsOutput1(&breadcrumbs);
+    LOG_ERROR("DRED breadcrumbs result=0x{:X}", static_cast<UINT>(breadcrumbResult));
+    if (SUCCEEDED(breadcrumbResult))
+    {
+        auto head = breadcrumbs.pHeadAutoBreadcrumbNode;
+        D3D12_AUTO_BREADCRUMB_NODE1 node {};
+        for (UINT i = 0; i < 64 && ReadDred(head, node); ++i, head = node.pNext)
+        {
+            UINT completed = 0;
+            if (!ReadDred(node.pLastBreadcrumbValue, completed) || completed >= node.BreadcrumbCount)
+                continue;
+            LOG_ERROR("DRED pending index={} queue={:p} queueName={} list={:p} listName={} completed={} total={}", i,
+                      static_cast<void*>(node.pCommandQueue),
+                      DredName(node.pCommandQueueDebugNameA, node.pCommandQueueDebugNameW),
+                      static_cast<void*>(node.pCommandList),
+                      DredName(node.pCommandListDebugNameA, node.pCommandListDebugNameW), completed,
+                      node.BreadcrumbCount);
+            if (node.pCommandHistory != nullptr)
+            {
+                const auto start = completed > 3 ? completed - 3 : 0;
+                const auto end = completed + std::min(node.BreadcrumbCount - completed, 4u);
+                for (UINT op = start; op < end; ++op)
+                {
+                    D3D12_AUTO_BREADCRUMB_OP operation {};
+                    if (!ReadDred(node.pCommandHistory + op, operation))
+                        break;
+                    LOG_ERROR("DRED command list={:p} index={} op={}", static_cast<void*>(node.pCommandList), op,
+                              static_cast<UINT>(operation));
+                }
+            }
+        }
+    }
+
+    D3D12_DRED_PAGE_FAULT_OUTPUT1 fault {};
+    const auto faultResult = dred->GetPageFaultAllocationOutput1(&fault);
+    LOG_ERROR("DRED pageFault result=0x{:X} va=0x{:X}", static_cast<UINT>(faultResult), fault.PageFaultVA);
+    if (SUCCEEDED(faultResult))
+    {
+        LogDredAllocations("live", fault.pHeadExistingAllocationNode);
+        LogDredAllocations("recently freed", fault.pHeadRecentFreedAllocationNode);
+    }
+    dred->Release();
+}
+
 void Util::GetDeviceRemovedReason(ID3D12Device* pDevice)
 {
     auto reason = pDevice->GetDeviceRemovedReason();
+    ReportD3D12Fault(pDevice, reason);
 
     switch (reason)
     {

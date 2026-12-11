@@ -227,6 +227,10 @@ struct NVNGX_Parameters : public NVSDK_NGX_Parameter
 
     std::vector<std::string> enumerate() const;
 
+    /// @brief Sets every value into target with the type it was stored with, except the allocation tracking keys
+    /// that belong to this table.
+    void CopyTo(NVSDK_NGX_Parameter* target) const;
+
   private:
     ankerl::unordered_dense::map<std::string, Parameter> m_values;
     mutable std::mutex m_mutex;

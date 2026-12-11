@@ -2,37 +2,14 @@
 #include "IFGFeature.h"
 #include <Config.h>
 #include <low_latency/input/input_common.h>
+#include <low_latency/input/camera_scan.h>
+#include <low_latency/input/ue_camera.h>
 #include <shaders/reproject/Reproject.h>
+#include <shaders/reproject/CameraLatch.h>
 
 int IFGFeature::GetIndex() { return (_frameCount % BUFFER_COUNT); }
 
-int IFGFeature::GetIndexWillBeDispatched()
-{
-    UINT64 df;
-
-    auto diff = _frameCount - _lastDispatchedFrame;
-    if (diff > Config::Instance()->FGAllowedFrameAhead.value_or_default() || diff < 0 || _lastDispatchedFrame == 0)
-    {
-        // If current index has resources, skip to it
-        if (HasResource(FG_ResourceType::Depth))
-        {
-            LOG_DEBUG("Skipping not presented frames! _frameCount: {}, _lastDispatchedFrame: {}", _frameCount,
-                      _lastDispatchedFrame);
-
-            df = _frameCount; // Set dispatch frame as new one
-        }
-        else
-        {
-            df = _lastDispatchedFrame + 1; // Render next one
-        }
-    }
-    else
-    {
-        df = _lastDispatchedFrame + 1; // Render next one
-    }
-
-    return (df % BUFFER_COUNT);
-}
+int IFGFeature::GetIndexWillBeDispatched() { return (NextDispatchFrame() % BUFFER_COUNT); }
 
 UINT64 IFGFeature::StartNewFrame()
 {
@@ -141,19 +118,7 @@ int IFGFeature::GetDispatchIndex(UINT64& willDispatchFrame)
     if (_frameCount == _lastDispatchedFrame)
         return -1;
 
-    willDispatchFrame = _lastDispatchedFrame + 1; // By default render next one
-
-    auto diff = _frameCount - _lastDispatchedFrame;
-    if (diff > Config::Instance()->FGAllowedFrameAhead.value_or_default() || diff < 0 || _lastDispatchedFrame == 0)
-    {
-        auto index = GetIndex();
-
-        if (HasResource(FG_ResourceType::Depth, index) || HasResource(FG_ResourceType::Velocity, index) ||
-            HasResource(FG_ResourceType::UIColor, index) || HasResource(FG_ResourceType::HudlessColor, index))
-        {
-            willDispatchFrame = _frameCount; // Set dispatch frame as latest one
-        }
-    }
+    willDispatchFrame = NextDispatchFrame();
 
     _lastDispatchedFrame = willDispatchFrame;
     _lastFGFrame = State::Instance().fgLastFrame;
@@ -161,7 +126,42 @@ int IFGFeature::GetDispatchIndex(UINT64& willDispatchFrame)
     return (willDispatchFrame % BUFFER_COUNT);
 }
 
+// Shared by GetDispatchIndex and GetIndexWillBeDispatched so they pick the same slot
+UINT64 IFGFeature::NextDispatchFrame()
+{
+    if (_presentFrame > _lastDispatchedFrame && _presentFrame <= _frameCount)
+        return _presentFrame;
+
+    // Nothing dispatched since (re)activation: +1 would be frame 1, XeFG needs it to match the tagged frame id
+    if (_lastDispatchedFrame == 0)
+        return _frameCount;
+
+    auto frame = _lastDispatchedFrame + 1; // By default render next one
+
+    auto diff = _frameCount - _lastDispatchedFrame;
+    if (diff > Config::Instance()->FGAllowedFrameAhead.value_or_default())
+    {
+        auto index = GetIndex();
+
+        if (HasResource(FG_ResourceType::Depth, index) || HasResource(FG_ResourceType::Velocity, index) ||
+            HasResource(FG_ResourceType::UIColor, index) || HasResource(FG_ResourceType::HudlessColor, index))
+        {
+            frame = _frameCount; // Set dispatch frame as latest one
+        }
+    }
+
+    return frame;
+}
+
 bool IFGFeature::IsActive() { return _isActive || _waitingNewFrameData; }
+
+bool IFGFeature::IsGenerating() { return _isActive && !_waitingNewFrameData && !IsPaused(); }
+
+void IFGFeature::Disable()
+{
+    Deactivate();
+    _waitingNewFrameData = false;
+}
 
 bool IFGFeature::IsPaused() { return _targetFrame != 0 && _targetFrame >= _frameCount; }
 
@@ -194,8 +194,18 @@ void IFGFeature::SetFrameCount(UINT64 frameId)
     //    LOG_TRACE("Prevented setting frame count! Old: {}, New: {}", _frameCount, frameId);
     //}
 
+    // XeFG needs increasing frame ids, so it's only moved forward until its context is destroyed
+    if (frameId < _frameCount && State::Instance().activeFgOutput == FGOutput::XeFG && !_allowLowerFrameId)
+    {
+        LOG_TRACE("Prevented setting frame count! Old: {}, New: {}", _frameCount, frameId);
+        return;
+    }
+
+    _allowLowerFrameId = false;
     _frameCount = frameId;
 }
+
+void IFGFeature::SetPresentFrame(UINT64 frame) { _presentFrame = frame; }
 
 void IFGFeature::SetJitter(float x, float y, int index)
 {
@@ -229,7 +239,7 @@ void IFGFeature::SetCameraValues(float nearValue, float farValue, float vFov, fl
 }
 
 void IFGFeature::SetCameraData(float cameraPosition[3], float cameraUp[3], float cameraRight[3], float cameraForward[3],
-                               int index)
+                               int index, bool live)
 {
     if (index < 0)
         index = GetIndex();
@@ -238,6 +248,28 @@ void IFGFeature::SetCameraData(float cameraPosition[3], float cameraUp[3], float
     std::memcpy(_cameraUp[index], cameraUp, 3 * sizeof(float));
     std::memcpy(_cameraRight[index], cameraRight, 3 * sizeof(float));
     std::memcpy(_cameraForward[index], cameraForward, 3 * sizeof(float));
+
+    _cameraSeq[index] = PublishRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, live);
+}
+
+uint32_t IFGFeature::PublishRenderedCamera(const float cameraPosition[3], const float cameraUp[3],
+                                           const float cameraRight[3], const float cameraForward[3], bool live)
+{
+    auto& latch = CameraLatch::getInstance();
+
+    // While Unreal's game thread camera is the publisher, the frame only gets the number of its matched sample
+    uint32_t seq = 0;
+
+    // The same while a camera found in the game's memory is the publisher; it also learns from every rendered camera
+    if (!UeCamera::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq) &&
+        !CameraScan::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq))
+    {
+        // Reaches the GPU right away, a frame that is presented later can be warped to it
+        seq = latch.publish(cameraPosition, cameraRight, cameraUp, cameraForward, live);
+    }
+
+    latch.rememberRendered(cameraPosition, cameraForward, seq);
+    return seq;
 }
 
 void IFGFeature::SetFrameTimeDelta(double delta, int index)
@@ -338,6 +370,8 @@ bool IFGFeature::GetDMFGSupport() const { return _supportsDMFG; }
 
 void IFGFeature::FilloutReprojectionData(FilloutData& data, int fIndex)
 {
+    UeCamera::OnReprojectionFrame();
+
     auto& input = InputCollection::getInstance();
     auto previousIndex = (fIndex + BUFFER_COUNT - 1) % BUFFER_COUNT;
 
@@ -370,4 +404,7 @@ void IFGFeature::FilloutReprojectionData(FilloutData& data, int fIndex)
 
     data.mvScaleX = _mvScaleX[fIndex];
     data.mvScaleY = _mvScaleY[fIndex];
+
+    data.renderedCameraSeq = _cameraSeq[fIndex];
+    data.newestCameraSeq = CameraLatch::getInstance().newestSeq();
 }

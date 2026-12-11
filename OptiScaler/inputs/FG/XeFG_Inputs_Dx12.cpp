@@ -111,9 +111,10 @@ int XeFGInputs::FrameIndex(IFGFeature_Dx12* fg, uint32_t presentId)
             return i;
     }
 
-    fg->StartNewFrame();
+    auto frame = fg->StartNewFrame();
     auto index = fg->GetIndex();
     _frameIds[index] = (uint64_t) presentId + 1;
+    _frameNumbers[index] = frame;
     _gameDepthMV[index] = false;
     _reprojectionKnown[index] = false;
     _pendingDepth[index] = {};
@@ -383,7 +384,7 @@ xefg_swapchain_result_t XeFGInputs::InitFromSwapChainDesc(xefg_swapchain_handle_
     IDXGISwapChain1* swapChain = nullptr;
     auto appParams = *params;
 
-    if (factory->CreateSwapChainForHwnd(queue, hwnd, desc, fullscreenDesc, nullptr, &swapChain) != S_OK)
+    if (FAILED(factory->CreateSwapChainForHwnd(queue, hwnd, desc, fullscreenDesc, nullptr, &swapChain)))
         return XEFG_SWAPCHAIN_RESULT_ERROR_HRESULT_FAILURE;
 
     appParams.pApplicationSwapChain = swapChain;
@@ -420,7 +421,7 @@ xefg_swapchain_result_t XeFGInputs::SetEnabled(xefg_swapchain_handle_t, uint32_t
     // The game stops tagging frames once it disables FG, so the FG output has to stop now
     if (auto fg = State::Instance().currentFG; !_enabled && fg != nullptr && fg->IsActive())
     {
-        fg->Deactivate();
+        fg->Disable();
         fg->ResetCounters();
     }
 
@@ -500,7 +501,7 @@ xefg_swapchain_result_t XeFGInputs::TagFrameConstants(xefg_swapchain_handle_t, u
     }
     else if (!_enabled && fg->IsActive())
     {
-        fg->Deactivate();
+        fg->Disable();
         fg->ResetCounters();
     }
 
@@ -607,6 +608,18 @@ xefg_swapchain_result_t XeFGInputs::TagFrameResource(xefg_swapchain_handle_t, ID
     return XEFG_SWAPCHAIN_RESULT_SUCCESS;
 }
 
+// The next present shows this present id's frame, the FG output dispatches it instead of guessing from its frame count
+xefg_swapchain_result_t XeFGInputs::SetPresentId(xefg_swapchain_handle_t, uint32_t presentId)
+{
+    auto fg = State::Instance().currentFG;
+
+    if (fg == nullptr || _swapChain == nullptr)
+        return XEFG_SWAPCHAIN_RESULT_SUCCESS;
+
+    fg->SetPresentFrame(_frameNumbers[FrameIndex(fg, presentId)]);
+    return XEFG_SWAPCHAIN_RESULT_SUCCESS;
+}
+
 xefg_swapchain_result_t XeFGInputs::GetLastPresentStatus(xefg_swapchain_handle_t,
                                                          xefg_swapchain_present_status_t* status)
 {
@@ -621,7 +634,7 @@ xefg_swapchain_result_t XeFGInputs::Destroy(xefg_swapchain_handle_t)
     LOG_INFO("XeFG input: game context destroyed");
 
     if (auto fg = State::Instance().currentFG; fg != nullptr && fg->IsActive())
-        fg->Deactivate();
+        fg->Disable();
 
     if (_swapChain != nullptr)
         _swapChain->Release();

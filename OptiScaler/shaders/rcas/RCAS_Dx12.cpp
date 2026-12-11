@@ -6,6 +6,15 @@
 #include "precompile/da_das_sharpen_Shader.h"
 #include "precompile/da_rcas_sharpen_Shader.h"
 
+#include "precompile/baba_neural_sharpen_Shader.h"
+#include "precompile/opti_sharpen_fp16p_crisp_Shader.h"
+#include "precompile/opti_sharpen_fp16p_natural_Shader.h"
+#include "precompile/opti_sharpen_fp32_crisp_Shader.h"
+#include "precompile/opti_sharpen_fp32_natural_Shader.h"
+
+#include "shaders/OPTI_SHARPEN_FP16P_Shader.h"
+#include "shaders/OPTI_SHARPEN_FP32_Shader.h"
+
 #include <Config.h>
 
 bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource,
@@ -31,7 +40,7 @@ bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resourc
 
     FillMotionConstants(constants, InConstants);
 
-    if (!CreateConstantsBuffer(_device, _constantBuffer, constants, currentHeap.GetCbvCPU(0)))
+    if (!CreateConstantsBuffer(_device, currentHeap, constants, currentHeap.GetCbvCPU(0)))
     {
         LOG_ERROR("[{0}] Failed to create a constants buffer", _name);
         return false;
@@ -79,7 +88,119 @@ bool RCAS_Dx12::DispatchDepthAdaptive(ID3D12PipelineState* pipelineState, ID3D12
 
     FillMotionConstants(constants, InConstants);
 
-    if (!CreateConstantsBuffer(_device, _constantBuffer, constants, currentHeap.GetCbvCPU(0)))
+    if (!CreateConstantsBuffer(_device, currentHeap, constants, currentHeap.GetCbvCPU(0)))
+    {
+        LOG_ERROR("[{0}] Failed to create a constants buffer", _name);
+        return false;
+    }
+
+    ID3D12DescriptorHeap* heaps[] = { currentHeap.GetHeapCSU() };
+    InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
+    InCmdList->SetComputeRootSignature(_rootSignature);
+    InCmdList->SetPipelineState(pipelineState);
+    InCmdList->SetComputeRootDescriptorTable(0, currentHeap.GetTableGPUStart());
+
+    UINT dispatchWidth = static_cast<UINT>((constants.OutputWidth + InNumThreadsX - 1) / InNumThreadsX);
+    UINT dispatchHeight = (constants.OutputHeight + InNumThreadsY - 1) / InNumThreadsY;
+    InCmdList->Dispatch(dispatchWidth, dispatchHeight, 1);
+
+    return true;
+}
+
+ID3D12PipelineState* RCAS_Dx12::NeuralPipeline(SharpenShader InShader, OptiVariant InVariant)
+{
+    if (InShader == SharpenShader::OptiSharpen)
+        return _pipelineStateOpti[(size_t) InVariant];
+
+    return _pipelineStateBaba;
+}
+
+bool RCAS_Dx12::EnsureNeuralPipeline(SharpenShader InShader, OptiVariant InVariant)
+{
+    const bool isOpti = InShader == SharpenShader::OptiSharpen;
+    auto& pipelineState = isOpti ? _pipelineStateOpti[(size_t) InVariant] : _pipelineStateBaba;
+    auto& failed = isOpti ? _optiPipelineFailed[(size_t) InVariant] : _babaPipelineFailed;
+
+    if (pipelineState != nullptr)
+        return true;
+
+    // Don't try to compile it again every frame
+    if (failed || _device == nullptr)
+        return false;
+
+    const void* bytecode = baba_neural_sharpen_cso;
+    size_t bytecodeSize = sizeof(baba_neural_sharpen_cso);
+    std::string source = babaNeuralSharpenCode;
+    std::string shaderName = "BaBa Neural";
+
+    if (isOpti)
+    {
+        shaderName = std::format("OptiSharpen ({})", OptiVariantName(InVariant));
+
+        switch (InVariant)
+        {
+        case OptiVariant::Fp32Natural:
+            bytecode = opti_sharpen_fp32_natural_cso;
+            bytecodeSize = sizeof(opti_sharpen_fp32_natural_cso);
+            break;
+        case OptiVariant::Fp32Crisp:
+            bytecode = opti_sharpen_fp32_crisp_cso;
+            bytecodeSize = sizeof(opti_sharpen_fp32_crisp_cso);
+            break;
+        case OptiVariant::Fp16PackedNatural:
+            bytecode = opti_sharpen_fp16p_natural_cso;
+            bytecodeSize = sizeof(opti_sharpen_fp16p_natural_cso);
+            break;
+        default:
+            bytecode = opti_sharpen_fp16p_crisp_cso;
+            bytecodeSize = sizeof(opti_sharpen_fp16p_crisp_cso);
+            break;
+        }
+
+        // The runtime compiled one gets the preset the way the precompiled ones do
+        source = std::format("#define OPTI_MODEL {}\n", IsCrisp(InVariant) ? 1 : 0) +
+                 (IsFp16Packed(InVariant) ? optiSharpenFp16PackedCode : optiSharpenFp32Code);
+    }
+
+    LOG_INFO("[{0}] Creating {1} sharpening shader", _name, shaderName);
+
+    if (!CreateComputePipeline(_device, &pipelineState, bytecode, bytecodeSize, source.c_str()))
+    {
+        LOG_ERROR("[{0}] Failed to create compute pipeline for {1}, RCAS will be used instead", _name, shaderName);
+        pipelineState = nullptr;
+        failed = true;
+        return false;
+    }
+
+    return true;
+}
+
+bool RCAS_Dx12::DispatchNeural(SharpenShader InShader, OptiVariant InVariant, ID3D12GraphicsCommandList* InCmdList,
+                               ID3D12Resource* InResource, ID3D12Resource* InMotionVectors, RcasConstants InConstants,
+                               ID3D12Resource* OutResource, FrameDescriptorHeap& currentHeap)
+{
+    auto pipelineState = NeuralPipeline(InShader, InVariant);
+
+    if (InMotionVectors == nullptr || pipelineState == nullptr || _device == nullptr)
+        return false;
+
+    CreateShaderResourceView(_device, InResource, currentHeap.GetSrvCPU(0));
+    CreateShaderResourceView(_device, InMotionVectors, currentHeap.GetSrvCPU(1));
+    CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
+
+    InternalConstantsBaba constants {};
+
+    auto outDesc = OutResource->GetDesc();
+    auto mvsDesc = InMotionVectors->GetDesc();
+
+    constants.OutputWidth = (uint32_t) outDesc.Width;
+    constants.OutputHeight = outDesc.Height;
+    constants.MotionWidth = (uint32_t) mvsDesc.Width;
+    constants.MotionHeight = mvsDesc.Height;
+
+    FillMotionConstants(constants, InConstants, InShader);
+
+    if (!CreateConstantsBuffer(_device, currentHeap, constants, currentHeap.GetCbvCPU(0)))
     {
         LOG_ERROR("[{0}] Failed to create a constants buffer", _name);
         return false;
@@ -102,9 +223,10 @@ bool RCAS_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InS
 {
     auto resourceFlags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 
+    auto oldBuffer = _buffer;
     auto result = Shader_Dx12::CreateBufferResource(InDevice, InSource, InState, &_buffer, resourceFlags);
 
-    if (result)
+    if (result && _buffer != oldBuffer)
     {
         _buffer->SetName(L"RCAS_DA_Buffer");
         _bufferState = InState;
@@ -136,7 +258,23 @@ bool RCAS_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* I
 
     auto sharpnessShader = Config::Instance()->SharpnessShader.value_or_default();
 
-    if (sharpnessShader == SharpenShader::LocalContrastDepthAware)
+    // Depth aware shaders fall back to plain RCAS without depth
+    if (InDepth == nullptr &&
+        (sharpnessShader == SharpenShader::DepthAwareDAS || sharpnessShader == SharpenShader::DepthAware))
+        sharpnessShader = SharpenShader::RCAS;
+
+    // Read once, the menu can change it meanwhile. FillMotionConstants takes the shader's Model from it.
+    _optiModel = OptiModelSetting();
+    const auto optiVariant = GetOptiVariant(_optiModel, false);
+
+    // Neural shaders fall back to plain RCAS when their shader can't be created
+    const bool isNeural = sharpnessShader == SharpenShader::BabaNeural || sharpnessShader == SharpenShader::OptiSharpen;
+    if (isNeural && !EnsureNeuralPipeline(sharpnessShader, optiVariant))
+        sharpnessShader = SharpenShader::RCAS;
+
+    SetTimedShader(sharpnessShader, optiVariant);
+
+    if (sharpnessShader == SharpenShader::DepthAwareDAS)
     {
         return DispatchDepthAdaptive(_pipelineStateDASDA, InCmdList, InResource, InMotionVectors, InDepth, InConstants,
                                      OutResource, currentHeap);
@@ -145,6 +283,11 @@ bool RCAS_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* I
     {
         return DispatchDepthAdaptive(_pipelineStateDA, InCmdList, InResource, InMotionVectors, InDepth, InConstants,
                                      OutResource, currentHeap);
+    }
+    else if (sharpnessShader == SharpenShader::BabaNeural || sharpnessShader == SharpenShader::OptiSharpen)
+    {
+        return DispatchNeural(sharpnessShader, optiVariant, InCmdList, InResource, InMotionVectors, InConstants,
+                              OutResource, currentHeap);
     }
     else if (sharpnessShader == SharpenShader::RCAS)
     {
@@ -169,19 +312,6 @@ RCAS_Dx12::RCAS_Dx12(std::string InName, ID3D12Device* InDevice) : Shader_Dx12(I
     if (!SetupRootSignature(InDevice, 3, 1, 1))
     {
         LOG_ERROR("Failed to setup root signature");
-        return;
-    }
-
-    D3D12_RESOURCE_DESC desc = CD3DX12_RESOURCE_DESC::Buffer(sizeof(InternalConstantsDA));
-    auto heapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
-
-    auto result =
-        InDevice->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                          nullptr, IID_PPV_ARGS(&_constantBuffer));
-
-    if (result != S_OK)
-    {
-        LOG_ERROR("[{0}] CreateCommittedResource error {1:x}", _name, (unsigned int) result);
         return;
     }
 
@@ -215,6 +345,9 @@ RCAS_Dx12::~RCAS_Dx12()
 
     DeferredRelease::Release(_pipelineStateDA);
     DeferredRelease::Release(_pipelineStateDASDA);
+    DeferredRelease::Release(_pipelineStateBaba);
+    for (auto& pipelineState : _pipelineStateOpti)
+        DeferredRelease::Release(pipelineState);
 
     for (int i = 0; i < RCAS_NUM_OF_HEAPS; i++)
     {

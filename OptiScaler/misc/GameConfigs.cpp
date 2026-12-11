@@ -85,6 +85,7 @@ GAME_SETTING(MVResourceBarrier);
 GAME_SETTING(OverlayMenu);
 GAME_SETTING(OverrideVsync);
 GAME_SETTING(RestoreComputeSignature);
+GAME_SETTING(RRAllowRegularUpscalers);
 GAME_SETTING(SkipFirstFrames);
 GAME_SETTING(SpoofRegistry);
 GAME_SETTING(UseFakenvapi);
@@ -137,10 +138,10 @@ using enum GameQuirk;
 const std::vector<GameConfig> gameConfigs = {
 
     // BeamNG
-    // Spoofing not required for DLSS inputs for both Dx12 and Vk
+    // Spoofing not required for DLSS inputs for both Dx12 and Vk, Auto Exposure required for XeSS
     {
         .exes = { "beamng.drive.x64.exe" },
-        .defaults = { DxgiSpoofing = false },
+        .defaults = { DxgiSpoofing = false, AutoExposure = true },
         .quirks = { HideFsr4 },
     },
 
@@ -149,6 +150,7 @@ const std::vector<GameConfig> gameConfigs = {
     {
         .exes = { "rdr2.exe", "playrdr2.exe" },
         .defaults = { EnableFsr3Inputs = false, DxgiSpoofing = false },
+        .quirks = { DeferStreamlineUntilRenderApi },
     },
 
     // Red Dead Redemption
@@ -230,6 +232,21 @@ const std::vector<GameConfig> gameConfigs = {
         .defaults = { UseNtdllHooks = false, FGPreserveSwapChain = false },
     },
 
+    // Jade Dynasty / Zhuxian
+    // Kernel hooks required to unlock DLSS inputs
+    {
+        .ueExes = { "zhuxianclient" },
+        .defaults = { UseNtdllHooks = false },
+    },
+
+    // Silver Palace
+    // Kernel hooks required for the Nvngx FG input: the ntdll hook stops seeing loads after the game's
+    // SilverPalaceClient-Win64-ShippingBase.dll starts, so nvngx.dll and sl.interposer.dll weren't caught
+    {
+        .ueExes = { "silverpalaceclient" },
+        .defaults = { UseNtdllHooks = false },
+    },
+
     // Zenless Zone Zero
     // IgnoreTagsWithoutHudlessForFG fixes flipped Unity MVs/Depth
     {
@@ -272,12 +289,17 @@ const std::vector<GameConfig> gameConfigs = {
         .exes = { "kunitsugami.exe", "kunitsugamidemo.exe", "drdr.exe" },
         .defaults = { OnNonNvidia(RestoreComputeSignature = true), DxgiSpoofing = false },
     },
-    // Monster Hunter Wilds, Resident Evil Requiem (+ demo), Monster Hunter Stories 3: Twisted Reflection,
-    // Onimusha: Way of the Sword (+ demo)
+    // Monster Hunter Wilds, Monster Hunter Stories 3: Twisted Reflection, Onimusha: Way of the Sword (+ demo)
     {
-        .exes = { "monsterhunterwilds.exe", "re9.exe", "re9demo.exe", "monster_hunter_stories_3_twisted_reflection.exe",
-                  "onimushawots_demo.exe", "onimushawots.exe" },
+        .exes = { "monsterhunterwilds.exe", "monster_hunter_stories_3_twisted_reflection.exe", "onimushawots_demo.exe",
+                  "onimushawots.exe" },
         .defaults = { RestoreComputeSignature = true, DxgiSpoofing = false },
+    },
+    // Resident Evil Requiem (+ demo)
+    // PT is locked behind DLSSD so allow regular upscalers
+    {
+        .exes = { "re9.exe", "re9demo.exe" },
+        .defaults = { RestoreComputeSignature = true, DxgiSpoofing = false, RRAllowRegularUpscalers = true },
     },
     // MONSTER HUNTER RISE
     // AMD/Intel need spoofing, Restoresig seems to fix real DLSS
@@ -305,10 +327,17 @@ const std::vector<GameConfig> gameConfigs = {
         .quirks = { PregmataFixDLSSModes },
     },
     // PRAGMATA
+    // PT is locked behind DLSSD so allow regular upscalers
     {
         .exes = { "pragmata.exe" },
-        .defaults = { RestoreComputeSignature = true, DxgiSpoofing = false },
+        .defaults = { RestoreComputeSignature = true, DxgiSpoofing = false, RRAllowRegularUpscalers = true },
         .quirks = { PregmataFixDLSSModes },
+    },
+    // Hogwarts Legacy
+    // Reflections look better when DLSSD is selected in the game, allow DLSSD -> Upscaler, doesn't cause noise
+    {
+        .exes = { "hogwartslegacy.exe" },
+        .defaults = { RRAllowRegularUpscalers = true },
     },
 
     // REF PDUpscaler branch
@@ -334,10 +363,12 @@ const std::vector<GameConfig> gameConfigs = {
         .defaults = { EnableFsr2Inputs = false, EnableFsr3Inputs = false, DxgiSpoofing = false },
     },
 
-    // Avatar: Frontiers of Pandora
-    // SL spoof enough to unlock DLSSG, blocked spoofing due to broken RT/performance overhead, Hudfix incompatible
+    // Snowdrop engine: Avatar: Frontiers of Pandora, Star Wars: Outlaws, Rayman Legends Retold
+    // SL spoof enough to unlock everything, DXGI spoofing breaks RT/adds performance overhead in Avatar,
+    // Hudfix incompatible, FSR3 inputs crash as the engine passes its own command list object instead of a D3D12 one
     {
-        .exes = { "afop.exe" },
+        .exes = { "afop.exe", "outlaws.exe", "outlaws_plus.exe", "raymanlegendsretold.exe",
+                  "raymanlegendsretold_steam.exe", "raymanlegendsretold_plus.exe" },
         .defaults = { EnableFsr2Inputs = false, EnableFsr3Inputs = false, DxgiSpoofing = false,
                       WithUpscalerFGInput(FGDisableHUDFix = true) },
     },
@@ -523,9 +554,12 @@ const std::vector<GameConfig> gameConfigs = {
     },
 
     // METRO 2033 Redux, METRO Last Light Redux
+    // SkipD3D11FeatureLevelElevation: the games create several D3D11 devices at startup and crashed after the
+    // elevated first one, they keep the levels they ask for. The D3D12 interop takes 11_0.
     {
         .exes = { "metro.exe" },
         .defaults = { DxgiSpoofing = false },
+        .quirks = { SkipD3D11FeatureLevelElevation },
     },
 
     // Kingdom Come: Deliverance II
@@ -533,14 +567,6 @@ const std::vector<GameConfig> gameConfigs = {
     {
         .exes = { "kingdomcome.exe" },
         .quirks = { DLSSGFrameLatencyWaitable },
-    },
-
-    // Star Wars: Outlaws
-    // SL spoof enough to unlock everything DLSS, Hudfix incompatible
-    {
-        .exes = { "outlaws.exe", "outlaws_plus.exe" },
-        .defaults = { EnableFsr2Inputs = false, EnableFsr3Inputs = false, DxgiSpoofing = false,
-                      WithUpscalerFGInput(FGDisableHUDFix = true) },
     },
 
     // Lies of P
@@ -661,6 +687,14 @@ const std::vector<GameConfig> gameConfigs = {
     {
         .exes = { "acshadows.exe", "acshadows_plus.exe", "acblackflag.exe", "acblackflag_plus.exe",
                   "fbcfirebreak.exe" },
+        .defaults = { DxgiSpoofing = false },
+    },
+
+    // Assassin's Creed Origins, Assassin's Creed Odyssey, Tom Clancy's Ghost Recon Wildlands
+    // Disabled spoofing for DLSS mods
+    {
+        .exes = { "acorigins.exe", "acorigins_plus.exe", "acodyssey.exe", "acodyssey_plus.exe", "grw.exe",
+                  "grw_plus.exe" },
         .defaults = { DxgiSpoofing = false },
     },
 
@@ -868,6 +902,15 @@ const std::vector<GameConfig> gameConfigs = {
         .exes = { "doomthedarkages.exe" },
         .defaults = { DxgiSpoofing = false },
         .quirks = { ForceCreateD3D12Device },
+    },
+
+    // Split Fiction
+    // Changes FFX upscaleSize with the split screen, recreating DLSS/XeSS for each change stutters
+    // Dxgi spoofing disabled
+    {
+        .exes = { "splitfiction.exe" },
+        .defaults = { DxgiSpoofing = false },
+        .quirks = { PadToMaxUpscaleSize },
     },
 
 };

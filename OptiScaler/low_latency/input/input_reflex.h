@@ -32,6 +32,17 @@ class InputReflex
                                                      .markerMode = InputMarkerMode::FullMarkers,
                                                      .api = API::Vulkan };
 
+    // OptiScaler's own Streamline (DLSSG output) on nvapi's Vulkan Reflex. It must not count as the game's input,
+    // its sleep would limit a second time per frame.
+    const static inline InputContext optiScalerVulkanContext { .caller = LowLatencyInput::OptiScaler,
+                                                               .noFrameId = false,
+                                                               .markerMode = InputMarkerMode::FullMarkers,
+                                                               .api = API::Vulkan };
+    static const InputContext& VulkanContext(void* returnAddress)
+    {
+        return FromOptiScaler(returnAddress) ? optiScalerVulkanContext : vulkanContext;
+    }
+
     // The game waits on it after each sleep
     static inline VkSemaphore vkSemaphore = VK_NULL_HANDLE;
 

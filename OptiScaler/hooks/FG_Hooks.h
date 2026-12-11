@@ -1,6 +1,7 @@
 #pragma once
 #include "SysUtils.h"
 #include <dxgi1_6.h>
+#include <d3d12.h>
 
 #include "Hook_Utils.h"
 
@@ -23,6 +24,16 @@ class FGHooks
     static void SetDx12InteropPresentSC(IDXGISwapChain* pSwapChain, HWND hWnd);
     static void ClearDx12InteropPresentSC(IUnknown* pSwapChain);
     static bool IsDx12InteropPresentSC(IUnknown* pSwapChain);
+
+    // True while FG runs on another window, this window gets no FG and leaves the current swapchain state alone
+    static bool IsOtherWindowThanFG(HWND hwnd);
+
+    // Releases a kept FG swapchain the game dropped, when a swapchain is created for another window or queue
+    static void ReleaseUnusableFGSwapchain(HWND hwnd, IUnknown* pDevice);
+
+    // Force V-Sync's sync interval and tearing flag for a present. Not on dxvk/vkd3d-proton while V-Sync goes through
+    // their Vulkan swapchain's present mode
+    static void ApplyForcedVsync(IDXGISwapChain* pSwapChain, UINT& SyncInterval, UINT& Flags);
 
   private:
     using PFN_Present = rewrite_signature<decltype(&IDXGISwapChain::Present)>::type;
@@ -56,9 +67,45 @@ class FGHooks
     inline static bool _skipPresent1 = false;
     inline static UINT _lastPresentFlags = 0;
     inline static double _lastFGFrameTime = -1.0;
-    inline static std::shared_mutex _resizeMutex;
+    inline static bool _skipReleaseChecks = false;
+    inline static bool _borderlessPending = false;
+    inline static bool _windowSaved = false;
+    inline static LONG_PTR _savedStyle = 0;
+    inline static LONG_PTR _savedExStyle = 0;
+    inline static RECT _savedRect {};
+    inline static IUnknown* _releasedFGSwapchain = nullptr;
+    inline static ULONG _fgSwapchainBaseRefs = 0;
+
+    // FG swapchain we keep a reference to while preserving it
+    inline static IUnknown* _heldFGSwapchain = nullptr;
+
+    // Kept FG swapchain the FG library couldn't release, its teardown isn't repeated until reuse, replacement or
+    // destruction
+    inline static IUnknown* _failedDiscardFGSwapchain = nullptr;
 
     static void HookFGSwapchain(IDXGISwapChain* pSwapChain);
+    static bool UseBorderless();
+    static void ApplyBorderless(IDXGIOutput* target);
+    static void RestoreWindow(UINT width, UINT height);
+    enum class FGSwapchainRelease
+    {
+        Unusable,    // A kept swapchain can't be reused, other hooks can still hold it
+        LastRelease, // The FG library frees it with the final Release, the caller passes it on
+        Force,       // The FG library frees it with its swapchain context, drop the references it left
+    };
+
+    static void ReleaseFGSwapchain(IUnknown* swapchain, FGSwapchainRelease mode);
+
+    // Drops a kept swapchain the game released, it can't be reused
+    static void DiscardKeptFGSwapchain(IUnknown* swapchain);
+
+    // Releases our own references last, the FG library frees the swapchain with them
+    static ULONG FreeOnLastRelease(IUnknown* swapchain, ULONG ownRefs);
+
+    static bool PrepareFGSwapchainCreation(HWND hwnd, ID3D12CommandQueue* cq);
+
+    // Kept, released and old swapchains with the queues, to find who still owns the window
+    static void LogFGSwapchainState(const char* stage, ID3D12CommandQueue* cq);
 
     static HRESULT hkSetFullscreenState(IDXGISwapChain* This, BOOL Fullscreen, IDXGIOutput* pTarget);
     static HRESULT hkGetFullscreenDesc(IDXGISwapChain1* This, DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pDesc);

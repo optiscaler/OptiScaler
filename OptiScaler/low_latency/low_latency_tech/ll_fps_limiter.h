@@ -2,12 +2,17 @@
 
 #include "low_latency_tech.h"
 
+#include <atomic>
+#include <mutex>
+
 // Only limits the FPS in the sleep call (or on the simulation start without sleep calls),
 // doesn't try to lower the latency otherwise
 class FpsLimiter : public LowLatencyTech
 {
   private:
-    uint32_t minimum_interval_us = 0;
+    // limit() can come from the game's sleep call and the simulation markers of different threads
+    std::mutex limit_mutex;
+    std::atomic<uint32_t> minimum_interval_us = 0;
     uint64_t next_frame_timestamp = 0;
 
     uint64_t last_sleep_framecount = 0;

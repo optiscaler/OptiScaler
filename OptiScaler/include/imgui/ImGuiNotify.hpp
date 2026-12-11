@@ -17,6 +17,7 @@
 #include <vector>			// Vector for storing notifications list
 #include <string>
 #include <chrono>			// For the notifications timed dissmiss
+#include <mutex>
 #include <functional>		// For storing the code, which executest on the button click in the notification
 
 #include "imgui.h"
@@ -478,12 +479,30 @@ namespace ImGui
 {
     inline std::vector<ImGuiToast> notifications;
 
+    // Upscalers and inputs add notifications from the threads they run on while the menu renders them on its own.
+    // Recursive as rendering removes expired ones.
+    inline std::recursive_mutex notificationsMutex;
+
     /**
      * Inserts a new notification into the notification queue.
+     * A notification like one still shown is dropped, a failure repeated every frame shows once.
      * @param toast The notification to be inserted.
      */
     inline void InsertNotification(const ImGuiToast& toast)
     {
+        std::scoped_lock lock(notificationsMutex);
+
+        auto inserted = toast;
+
+        for (auto& shown : notifications)
+        {
+            if (shown.getType() == inserted.getType() && strcmp(shown.getTitle(), inserted.getTitle()) == 0 &&
+                strcmp(shown.getContent(), inserted.getContent()) == 0)
+            {
+                return;
+            }
+        }
+
         notifications.push_back(toast);
     }
 
@@ -494,6 +513,7 @@ namespace ImGui
      */
     inline void RemoveNotification(size_t index)
     {
+        std::scoped_lock lock(notificationsMutex);
         notifications.erase(notifications.begin() + index);
     }
 
@@ -504,6 +524,8 @@ namespace ImGui
      */
     inline void RenderNotifications(ImGuiToastPos toastPos, float scale, bool toneMap = false)
     {
+        std::scoped_lock lock(notificationsMutex);
+
         const ImVec2 mainWindowPos = GetMainViewport()->Pos;
         const ImVec2 mainWindowSize = GetMainViewport()->Size;
 

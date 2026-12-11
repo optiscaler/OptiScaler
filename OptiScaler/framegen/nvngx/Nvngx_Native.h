@@ -1,56 +1,32 @@
 #pragma once
 #include "IFGNvngx.h"
-#include <proxies/NVNGX_Proxy.h>
 
-class Nvngx_DllProxy : public IFGNvngx
+#include <atomic>
+
+// NVIDIA's own DLSSG through the NGX runtime (NVNGXProxy). The runtime's init and shutdown stay with the NGX entry
+// points in inputs/NVNGX_DLSS_*.cpp, so Init and Shutdown here only report whether the runtime is inited for the API.
+class Nvngx_Native : public IFGNvngx
 {
-  private:
-    ID3D12Resource* depthCopy[2] {};
-
-  protected:
-    HMODULE dll = nullptr;
-
-    PFN_D3D12_Init _DLSSG_D3D12_Init = nullptr;
-    PFN_D3D12_Init_Ext _DLSSG_D3D12_Init_Ext = nullptr;
-    PFN_D3D12_Shutdown _DLSSG_D3D12_Shutdown = nullptr;
-    PFN_D3D12_Shutdown1 _DLSSG_D3D12_Shutdown1 = nullptr;
-    PFN_D3D12_GetScratchBufferSize _DLSSG_D3D12_GetScratchBufferSize = nullptr;
-    PFN_D3D12_CreateFeature _DLSSG_D3D12_CreateFeature = nullptr;
-    PFN_D3D12_ReleaseFeature _DLSSG_D3D12_ReleaseFeature = nullptr;
-    PFN_D3D12_GetFeatureRequirements _DLSSG_D3D12_GetFeatureRequirements = nullptr; // unused
-    PFN_D3D12_EvaluateFeature _DLSSG_D3D12_EvaluateFeature = nullptr;
-    PFN_D3D12_PopulateParameters_Impl _DLSSG_D3D12_PopulateParameters_Impl = nullptr;
-
-    PFN_VULKAN_Init _DLSSG_VULKAN_Init = nullptr;
-    PFN_VULKAN_Init_Ext _DLSSG_VULKAN_Init_Ext = nullptr;
-    PFN_VULKAN_Init_Ext2 _DLSSG_VULKAN_Init_Ext2 = nullptr;
-    PFN_VULKAN_Shutdown _DLSSG_VULKAN_Shutdown = nullptr;
-    PFN_VULKAN_Shutdown1 _DLSSG_VULKAN_Shutdown1 = nullptr;
-    PFN_VULKAN_GetScratchBufferSize _DLSSG_VULKAN_GetScratchBufferSize = nullptr;
-    PFN_VULKAN_CreateFeature _DLSSG_VULKAN_CreateFeature = nullptr;
-    PFN_VULKAN_CreateFeature1 _DLSSG_VULKAN_CreateFeature1 = nullptr;
-    PFN_VULKAN_ReleaseFeature _DLSSG_VULKAN_ReleaseFeature = nullptr;
-    PFN_VULKAN_GetFeatureRequirements _DLSSG_VULKAN_GetFeatureRequirements = nullptr; // unused
-    PFN_VULKAN_EvaluateFeature _DLSSG_VULKAN_EvaluateFeature = nullptr;
-    PFN_VULKAN_PopulateParameters_Impl _DLSSG_VULKAN_PopulateParameters_Impl = nullptr;
-
-    virtual void LoadLibraries() = 0;
-
-    void LoadNgxExports();
+    // DLSSG.MultiFrameCountMax of the runtime's own parameter table, 0 until one was seen
+    std::atomic_int _reportedMaxFakeFrames = 0;
 
   public:
-    Nvngx_DllProxy() = default;
-    ~Nvngx_DllProxy()
-    {
-        if (dll)
-            FreeLibrary(dll);
+    // Reported while the runtime's own maximum isn't known
+    static constexpr int UnknownMaxFakeFrames = INT_MAX;
 
-        SAFE_RELEASE(depthCopy[0]);
-        SAFE_RELEASE(depthCopy[1]);
-    };
+    // Keeps the first maximum seen, returns whether this one was
+    bool SetReportedMaxFakeFrames(int count);
+    bool IsMaxFakeFramesKnown() const;
 
-    bool isDx12Available() override final { return _DLSSG_D3D12_Init != nullptr; };
-    bool isVulkanAvailable() override final { return _DLSSG_VULKAN_Init != nullptr; };
+    // Creates a feature from an OptiScaler parameter table. The runtime gets a table of its own with the values
+    // copied over, it may not accept a foreign NVSDK_NGX_Parameter implementation.
+    NVSDK_NGX_Result CreateFromParameters(API api, void* cmdList, VkDevice vkDevice, NVSDK_NGX_Feature InFeatureID,
+                                          NVNGX_Parameters* InParameters, NVSDK_NGX_Handle** OutHandle);
+
+    int getMaxFakeFramesCount() override;
+    FGNvngxReplacement getType() override { return FGNvngxReplacement::None; }
+    bool isDx12Available() override;
+    bool isVulkanAvailable() override;
 
     // D3D12
     NVSDK_NGX_Result D3D12_Init(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,
