@@ -863,6 +863,7 @@ bool Config::Reload(std::filesystem::path iniPath)
             ForceVsync.set_from_config(readBool("V-Sync", "ForceVsync"));
             VsyncInterval.set_from_config(readInt("V-Sync", "SyncInterval"));
             VulkanPresentMode.set_from_config(readInt("V-Sync", "VulkanPresentMode"));
+            VsyncThroughVulkan.set_from_config(readBool("V-Sync", "VsyncThroughVulkan"));
         }
 
         // Libraries
@@ -2134,6 +2135,8 @@ bool Config::SaveIni()
         ini.SetValue("V-Sync", "SyncInterval", GetIntValue(Instance()->VsyncInterval.value_for_config()).c_str());
         ini.SetValue("V-Sync", "VulkanPresentMode",
                      GetIntValue(Instance()->VulkanPresentMode.value_for_config()).c_str());
+        ini.SetValue("V-Sync", "VsyncThroughVulkan",
+                     GetBoolValue(Instance()->VsyncThroughVulkan.value_for_config()).c_str());
 
         if (Instance()->VsyncInterval.has_value())
         {

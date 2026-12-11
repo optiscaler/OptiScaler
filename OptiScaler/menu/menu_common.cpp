@@ -9686,187 +9686,217 @@ void MenuCommon::RenderVsyncSettings(RenderMenuContext& ctx)
 {
     auto& state = ctx.state;
     auto config = ctx.config;
-    auto& currentFeature = ctx.currentFeature;
+
+    SectionTitle("V-Sync Settings");
+    ScopedID sectionId { "V-Sync Settings" };
+
+    if (state.swapchainApi == Vulkan)
+    {
+        RenderPresentModeSettings(ctx);
+        return;
+    }
+
+    if (!state.dxgiOnVulkan)
+    {
+        RenderDxgiVsyncSettings(ctx);
+        return;
+    }
+
+    // D3D games on dxvk/vkd3d-proton: V-Sync through their Vulkan swapchain's present mode or the DXGI present
+    const bool throughVulkan = config->VsyncThroughVulkan.value_or_default();
+
+    if (ImGui::BeginCombo("V-Sync Through", throughVulkan ? "Vulkan" : "DXGI"))
+    {
+        if (ImGui::Selectable("Vulkan", throughVulkan))
+            config->VsyncThroughVulkan = true;
+
+        if (ImGui::Selectable("DXGI", !throughVulkan))
+            config->VsyncThroughVulkan = false;
+
+        ImGui::EndCombo();
+    }
+
+    ShowTooltip("dxvk/vkd3d-proton present the game's frames through a Vulkan swapchain.\n\n"
+                "Vulkan: overrides that swapchain's present mode.\n"
+                "DXGI: changes the game's DXGI present, as on native D3D.");
+
+    if (config->VsyncThroughVulkan.value_or_default() != throughVulkan && config->ForceVsync.has_value() &&
+        state.activeFgOutput == FGOutput::XeFG && state.currentFG != nullptr)
+    {
+        // The DXGI sync interval changes, to prevent XeLL issues
+        LOG_DEBUG("V-Sync change detected, forcing XeFG reset");
+        state.WAR_xefgRequestFGToggle = true;
+    }
+
+    if (throughVulkan)
+        RenderPresentModeSettings(ctx);
+    else
+        RenderDxgiVsyncSettings(ctx);
+}
+
+void MenuCommon::RenderDxgiVsyncSettings(RenderMenuContext& ctx)
+{
+    auto& state = ctx.state;
+    auto config = ctx.config;
     auto& menuResScale = ctx.menuResScale;
 
-    // DX11 & DX12 -----------------------------
-    if (state.swapchainApi != Vulkan)
+    auto OverrideVsync = config->OverrideVsync.value_or_default();
     {
-        // V-SYNC -----------------------------
-        SectionTitle("V-Sync Settings");
+        if (ImGui::Checkbox("Override Vsync", &OverrideVsync))
         {
-            ScopedID sectionId { "V-Sync Settings" };
-
-            auto OverrideVsync = config->OverrideVsync.value_or_default();
-            {
-                if (ImGui::Checkbox("Override Vsync", &OverrideVsync))
-                {
-                    config->OverrideVsync = OverrideVsync;
-                    LOG_DEBUG("Enabled OverrideVsync: {}", OverrideVsync);
-                }
-                ShowTooltip("Force override the game's V-Sync settings.\n\n"
-                            "Useful for example when XeFG is locked to V-sync\n"
-                            "frame cap despite toggling Vsync off (e.g. Nioh 3)\n\n"
-                            "After changing, please Save Settings and restart.");
-            }
-
-            auto forceVsyncOn = config->ForceVsync.has_value() && config->ForceVsync.value();
-            auto forceVsyncOff = config->ForceVsync.has_value() && !config->ForceVsync.value();
-            bool vsyncChanged = false;
-
-            if (ImGui::Checkbox("V-Sync On", &forceVsyncOn))
-            {
-                if (forceVsyncOn)
-                {
-                    config->ForceVsync = true;
-                    vsyncChanged = true;
-                }
-                else
-                {
-                    config->ForceVsync.reset();
-                    vsyncChanged = true;
-                }
-            }
-            ImGui::SameLine(0.0f, 16.0f);
-
-            if (ImGui::Checkbox("V-Sync Off", &forceVsyncOff))
-            {
-                if (forceVsyncOff)
-                {
-                    config->ForceVsync = false;
-                    vsyncChanged = true;
-                }
-                else
-                {
-                    config->ForceVsync.reset();
-                    vsyncChanged = true;
-                }
-            }
-            ImGui::SameLine(0.0f, 16.0f);
-
-            ImGui::BeginDisabled(!forceVsyncOn);
-
-            ImGui::PushItemWidth(50.0f * menuResScale);
-
-            auto vsyncBuf = StrFmt("%d", config->VsyncInterval.value_or_default());
-            if (ImGui::BeginCombo("Sync Int.", vsyncBuf.c_str()))
-            {
-                if (ImGui::Selectable("0", config->VsyncInterval.value_or_default() == 0))
-                {
-                    config->VsyncInterval = 0;
-                    vsyncChanged = true;
-                }
-
-                if (ImGui::Selectable("1", config->VsyncInterval.value_or_default() == 1))
-                {
-                    config->VsyncInterval = 1;
-                    vsyncChanged = true;
-                }
-
-                if (ImGui::Selectable("2", config->VsyncInterval.value_or_default() == 2))
-                {
-                    config->VsyncInterval = 2;
-                    vsyncChanged = true;
-                }
-
-                if (ImGui::Selectable("3", config->VsyncInterval.value_or_default() == 3))
-                {
-                    config->VsyncInterval = 3;
-                    vsyncChanged = true;
-                }
-
-                ImGui::EndCombo();
-            }
-            ImGui::PopItemWidth();
-
-            ShowTooltip("Controls the DXGI Present sync interval, which determines how\n"
-                        "the swap chain waits for vertical refresh.\n\n"
-                        "0  = Present immediately, no VSync wait.\n"
-                        "1  = Sync to every refresh, normal VSync.\n"
-                        "2+ = Present every N refreshes, reducing effective frame rate.\n\n"
-                        "Higher values can reduce tearing but may increase latency and cap FPS.\n"
-                        "For most games, use 0 for lowest latency or 1 for normal VSync.");
-
-            ImGui::EndDisabled();
-            ImGui::SameLine(0.0f, 16.0f);
-
-            if (ImGui::Button("Reset##10"))
-            {
-                config->ForceVsync.reset();
-                vsyncChanged = true;
-            }
-
-            ShowTooltip("Force V-Sync On/Off & Sync Interval options");
-
-            if (vsyncChanged && state.activeFgOutput == FGOutput::XeFG && state.currentFG != nullptr)
-            {
-                // To prevent XeLL issues
-                LOG_DEBUG("V-Sync change detected, forcing XeFG reset");
-                state.WAR_xefgRequestFGToggle = true;
-            }
+            config->OverrideVsync = OverrideVsync;
+            LOG_DEBUG("Enabled OverrideVsync: {}", OverrideVsync);
         }
+        ShowTooltip("Force override the game's V-Sync settings.\n\n"
+                    "Useful for example when XeFG is locked to V-sync\n"
+                    "frame cap despite toggling Vsync off (e.g. Nioh 3)\n\n"
+                    "After changing, please Save Settings and restart.");
     }
 
-    // Vulkan games, D3D games under Proton once dxvk/vkd3d-proton's swapchain is seen (its present mode list), and
-    // native D3D games (Windows), where FIFO, Mailbox and Immediate map to the DXGI present's sync interval and tearing
+    auto forceVsyncOn = config->ForceVsync.has_value() && config->ForceVsync.value();
+    auto forceVsyncOff = config->ForceVsync.has_value() && !config->ForceVsync.value();
+    bool vsyncChanged = false;
+
+    if (ImGui::Checkbox("V-Sync On", &forceVsyncOn))
     {
-        const bool underProton = state.swapchainApi != Vulkan && state.vkPresentModeMask != 0;
-        const bool nativeDxgi = state.swapchainApi != Vulkan && state.vkPresentModeMask == 0;
-        SectionTitle(underProton ? "Present Mode (Proton)" : (nativeDxgi ? "Present Mode" : "V-Sync Settings"));
+        if (forceVsyncOn)
         {
-            ScopedID sectionId { "Vulkan Present Mode" };
-
-            const auto& forced = config->VulkanPresentMode;
-            const char* preview = forced.has_value() ? VulkanHooks::PresentModeName(forced.value()) : "Game's";
-            bool changed = false;
-
-            if (ImGui::BeginCombo("Present Mode", preview))
-            {
-                if (ImGui::Selectable("Game's", !forced.has_value()))
-                {
-                    config->VulkanPresentMode.reset();
-                    changed = true;
-                }
-
-                for (uint32_t i = 0; i < std::size(VulkanHooks::PresentModes); i++)
-                {
-                    const auto& entry = VulkanHooks::PresentModes[i];
-
-                    if (nativeDxgi
-                            ? (entry.mode != VK_PRESENT_MODE_IMMEDIATE_KHR &&
-                               entry.mode != VK_PRESENT_MODE_MAILBOX_KHR && entry.mode != VK_PRESENT_MODE_FIFO_KHR)
-                            : (state.vkPresentModeMask & (1u << i)) == 0)
-                        continue;
-
-                    if (ImGui::Selectable(entry.name, forced.has_value() && forced.value() == entry.mode))
-                    {
-                        config->VulkanPresentMode = (int) entry.mode;
-                        changed = true;
-                    }
-                }
-
-                ImGui::EndCombo();
-            }
-
-            ShowTooltip("Overrides the game's Vulkan present mode, the game recreates its swapchain to apply it.\n\n"
-                        "Immediate: no V-Sync, tears.\n"
-                        "Mailbox: no tearing, newest frame replaces the queued one.\n"
-                        "FIFO: V-Sync.\n"
-                        "FIFO Relaxed: V-Sync, tears when below the refresh rate.\n"
-                        "FIFO Latest Ready: V-Sync, shows the newest ready frame at each refresh.\n\n"
-                        "Mailbox and FIFO Latest Ready can drop generated frames above the refresh rate.\n"
-                        "Only modes the display supports are listed.\n\n"
-                        "D3D games on Windows: FIFO is V-Sync, Mailbox is no V-Sync without tearing (windowed or\n"
-                        "borderless), Immediate is no V-Sync with tearing. Applies at the next frame and takes\n"
-                        "priority over Override Vsync.");
-
-            if (state.vkGamePresentMode >= 0)
-                ImGui::Text("Game's present mode: %s", VulkanHooks::PresentModeName(state.vkGamePresentMode));
-
-            if (changed)
-                state.vkPresentModeChanged = true;
+            config->ForceVsync = true;
+            vsyncChanged = true;
+        }
+        else
+        {
+            config->ForceVsync.reset();
+            vsyncChanged = true;
         }
     }
+    ImGui::SameLine(0.0f, 16.0f);
+
+    if (ImGui::Checkbox("V-Sync Off", &forceVsyncOff))
+    {
+        if (forceVsyncOff)
+        {
+            config->ForceVsync = false;
+            vsyncChanged = true;
+        }
+        else
+        {
+            config->ForceVsync.reset();
+            vsyncChanged = true;
+        }
+    }
+    ImGui::SameLine(0.0f, 16.0f);
+
+    ImGui::BeginDisabled(!forceVsyncOn);
+
+    ImGui::PushItemWidth(50.0f * menuResScale);
+
+    auto vsyncBuf = StrFmt("%d", config->VsyncInterval.value_or_default());
+    if (ImGui::BeginCombo("Sync Int.", vsyncBuf.c_str()))
+    {
+        if (ImGui::Selectable("0", config->VsyncInterval.value_or_default() == 0))
+        {
+            config->VsyncInterval = 0;
+            vsyncChanged = true;
+        }
+
+        if (ImGui::Selectable("1", config->VsyncInterval.value_or_default() == 1))
+        {
+            config->VsyncInterval = 1;
+            vsyncChanged = true;
+        }
+
+        if (ImGui::Selectable("2", config->VsyncInterval.value_or_default() == 2))
+        {
+            config->VsyncInterval = 2;
+            vsyncChanged = true;
+        }
+
+        if (ImGui::Selectable("3", config->VsyncInterval.value_or_default() == 3))
+        {
+            config->VsyncInterval = 3;
+            vsyncChanged = true;
+        }
+
+        ImGui::EndCombo();
+    }
+    ImGui::PopItemWidth();
+
+    ShowTooltip("Controls the DXGI Present sync interval, which determines how\n"
+                "the swap chain waits for vertical refresh.\n\n"
+                "0  = Present immediately, no VSync wait.\n"
+                "1  = Sync to every refresh, normal VSync.\n"
+                "2+ = Present every N refreshes, reducing effective frame rate.\n\n"
+                "Higher values can reduce tearing but may increase latency and cap FPS.\n"
+                "For most games, use 0 for lowest latency or 1 for normal VSync.");
+
+    ImGui::EndDisabled();
+    ImGui::SameLine(0.0f, 16.0f);
+
+    if (ImGui::Button("Reset##10"))
+    {
+        config->ForceVsync.reset();
+        vsyncChanged = true;
+    }
+
+    ShowTooltip("Force V-Sync On/Off & Sync Interval options");
+
+    if (vsyncChanged && state.activeFgOutput == FGOutput::XeFG && state.currentFG != nullptr)
+    {
+        // To prevent XeLL issues
+        LOG_DEBUG("V-Sync change detected, forcing XeFG reset");
+        state.WAR_xefgRequestFGToggle = true;
+    }
+}
+
+void MenuCommon::RenderPresentModeSettings(RenderMenuContext& ctx)
+{
+    auto& state = ctx.state;
+    auto config = ctx.config;
+
+    const auto& forced = config->VulkanPresentMode;
+    const char* preview = forced.has_value() ? VulkanHooks::PresentModeName(forced.value()) : "Game's";
+    bool changed = false;
+
+    if (ImGui::BeginCombo("Present Mode", preview))
+    {
+        if (ImGui::Selectable("Game's", !forced.has_value()))
+        {
+            config->VulkanPresentMode.reset();
+            changed = true;
+        }
+
+        for (uint32_t i = 0; i < std::size(VulkanHooks::PresentModes); i++)
+        {
+            const auto& entry = VulkanHooks::PresentModes[i];
+
+            if ((state.vkPresentModeMask & (1u << i)) == 0)
+                continue;
+
+            if (ImGui::Selectable(entry.name, forced.has_value() && forced.value() == entry.mode))
+            {
+                config->VulkanPresentMode = (int) entry.mode;
+                changed = true;
+            }
+        }
+
+        ImGui::EndCombo();
+    }
+
+    ShowTooltip("Overrides the Vulkan swapchain's present mode, the swapchain is recreated to apply it.\n\n"
+                "Immediate: no V-Sync, tears.\n"
+                "Mailbox: no tearing, newest frame replaces the queued one.\n"
+                "FIFO: V-Sync.\n"
+                "FIFO Relaxed: V-Sync, tears when below the refresh rate.\n"
+                "FIFO Latest Ready: V-Sync, shows the newest ready frame at each refresh.\n\n"
+                "Mailbox and FIFO Latest Ready can drop generated frames above the refresh rate.\n"
+                "Only modes the display supports are listed.");
+
+    if (state.vkGamePresentMode >= 0)
+        ImGui::Text("Game's present mode: %s", VulkanHooks::PresentModeName(state.vkGamePresentMode));
+
+    if (changed)
+        state.vkPresentModeChanged = true;
 }
 
 void MenuCommon::RenderApiAndTextureSettings(RenderMenuContext& ctx)

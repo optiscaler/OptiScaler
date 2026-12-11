@@ -102,11 +102,148 @@ static VkDevice _fifoLatestReadyDevice = VK_NULL_HANDLE;
 // The game's swapchain, its presents ask the game to recreate it when the present mode override changes
 static VkSwapchainKHR _gameSwapchain = VK_NULL_HANDLE;
 
-// Present mode override for the swapchains dxvk/vkd3d-proton create for D3D games under Proton
-static VkPhysicalDevice _dxgiPD = VK_NULL_HANDLE;
-static VkSwapchainKHR _dxgiSwapchain = VK_NULL_HANDLE;
-static VkPresentModeKHR _dxgiForcedMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
-static VkPresentModeKHR _dxgiForcedModes[8] {};
+// dxvk/vkd3d-proton's devices with their physical device, for the present modes of their swapchains' surfaces
+static std::mutex _dxgiMutex;
+static std::unordered_map<VkDevice, VkPhysicalDevice> _dxgiDevices;
+
+// dxvk/vkd3d-proton's swapchains: the present mode forced at creation, and the override they were created for. A
+// different override asks them to recreate the swapchain.
+struct DxgiSwapchain
+{
+    VkPresentModeKHR forcedMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
+    std::optional<int> modeOverride;
+};
+
+static std::unordered_map<VkSwapchainKHR, DxgiSwapchain> _dxgiSwapchains;
+
+// The present mode override of dxvk/vkd3d-proton's swapchains, none while V-Sync goes through DXGI
+static std::optional<int> DxgiPresentModeOverride()
+{
+    auto config = Config::Instance();
+
+    if (!config->VsyncThroughVulkan.value_or_default() || !config->VulkanPresentMode.has_value())
+        return std::nullopt;
+
+    return config->VulkanPresentMode.value();
+}
+
+// Size of the structs dxvk/vkd3d-proton's swapchain create and present chains can have, 0 for unknown ones
+static size_t ChainStructSize(VkStructureType sType)
+{
+    switch (sType)
+    {
+    // VkSwapchainCreateInfoKHR
+    case VK_STRUCTURE_TYPE_DEVICE_GROUP_SWAPCHAIN_CREATE_INFO_KHR:
+        return sizeof(VkDeviceGroupSwapchainCreateInfoKHR);
+    case VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT:
+        return sizeof(VkImageCompressionControlEXT);
+    case VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO:
+        return sizeof(VkImageFormatListCreateInfo);
+    case VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT:
+        return sizeof(VkSurfaceFullScreenExclusiveInfoEXT);
+    case VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT:
+        return sizeof(VkSurfaceFullScreenExclusiveWin32InfoEXT);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_COUNTER_CREATE_INFO_EXT:
+        return sizeof(VkSwapchainCounterCreateInfoEXT);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_DISPLAY_NATIVE_HDR_CREATE_INFO_AMD:
+        return sizeof(VkSwapchainDisplayNativeHdrCreateInfoAMD);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV:
+        return sizeof(VkSwapchainLatencyCreateInfoNV);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_BARRIER_CREATE_INFO_NV:
+        return sizeof(VkSwapchainPresentBarrierCreateInfoNV);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR:
+        return sizeof(VkSwapchainPresentModesCreateInfoKHR);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_SCALING_CREATE_INFO_KHR:
+        return sizeof(VkSwapchainPresentScalingCreateInfoKHR);
+
+    // VkPresentInfoKHR
+    case VK_STRUCTURE_TYPE_DEVICE_GROUP_PRESENT_INFO_KHR:
+        return sizeof(VkDeviceGroupPresentInfoKHR);
+    case VK_STRUCTURE_TYPE_DISPLAY_PRESENT_INFO_KHR:
+        return sizeof(VkDisplayPresentInfoKHR);
+    case VK_STRUCTURE_TYPE_FRAME_BOUNDARY_EXT:
+        return sizeof(VkFrameBoundaryEXT);
+    case VK_STRUCTURE_TYPE_PRESENT_ID_KHR:
+        return sizeof(VkPresentIdKHR);
+    case VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR:
+        return sizeof(VkPresentId2KHR);
+    case VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR:
+        return sizeof(VkPresentRegionsKHR);
+    case VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE:
+        return sizeof(VkPresentTimesInfoGOOGLE);
+    case VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT:
+        return sizeof(VkPresentTimingsInfoEXT);
+    case VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV:
+        return sizeof(VkSetPresentConfigNV);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR:
+        return sizeof(VkSwapchainPresentFenceInfoKHR);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_KHR:
+        return sizeof(VkSwapchainPresentModeInfoKHR);
+
+    default:
+        return 0;
+    }
+}
+
+static bool ChainHas(const void* chain, VkStructureType sType)
+{
+    for (auto next = (const VkBaseInStructure*) chain; next != nullptr; next = next->pNext)
+    {
+        if (next->sType == sType)
+            return true;
+    }
+
+    return false;
+}
+
+// Changes a struct of a pNext chain that belongs to the caller: its structs up to that one are copied here, the
+// copies link to the rest of the caller's chain, which stays untouched
+class ChainCopy
+{
+  public:
+    // The copy of the struct, nullptr when the chain doesn't have it or a struct before it has an unknown size
+    template <typename T> T* CopyUpTo(const void* chain, VkStructureType sType)
+    {
+        _head = chain;
+        size_t used = 0;
+        VkBaseInStructure* last = nullptr;
+
+        for (auto next = (const VkBaseInStructure*) chain; next != nullptr; next = next->pNext)
+        {
+            const size_t size = next->sType == sType ? sizeof(T) : ChainStructSize(next->sType);
+            const size_t slot = (size + alignof(std::max_align_t) - 1) & ~(alignof(std::max_align_t) - 1);
+
+            if (size == 0 || used + slot > sizeof(_storage))
+            {
+                LOG_DEBUG("Can't copy the pNext chain, struct {} before {}", (int) next->sType, (int) sType);
+                break;
+            }
+
+            auto copy = reinterpret_cast<VkBaseInStructure*>(_storage + used);
+            used += slot;
+            std::memcpy(copy, next, size);
+
+            if (last == nullptr)
+                _head = copy;
+            else
+                last->pNext = copy;
+
+            last = copy;
+
+            if (next->sType == sType)
+                return reinterpret_cast<T*>(copy);
+        }
+
+        _head = chain;
+        return nullptr;
+    }
+
+    const void* Head() const { return _head; }
+
+  private:
+    alignas(std::max_align_t) std::byte _storage[1024];
+    const void* _head = nullptr;
+};
 
 // Set while the FG output handles a swapchain call
 static thread_local bool _inFGCall = false;
@@ -720,6 +857,11 @@ static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAll
         FSR2VkDeviceDestroyed(device);
         XeSSVkDeviceDestroyed(device);
 
+        {
+            std::scoped_lock lock(_dxgiMutex);
+            _dxgiDevices.erase(device);
+        }
+
         std::scoped_lock lock(_passThroughSwapchainsMutex);
         std::erase_if(_passThroughSwapchains, [device](const auto& entry) { return entry.first == device; });
     }
@@ -867,11 +1009,6 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
                 LOG_DEBUG("_device captured: {0:X}", (UINT64) _device);
                 MenuOverlayVk::DeviceCreated(_device, &localCreateInfo);
             }
-            else
-            {
-                // The D3D device's physical device, for the present mode override of its swapchain
-                _dxgiPD = physicalDevice;
-            }
         }
 
         ScopedSkipSpoofingThread skipSpoofingThread {};
@@ -932,6 +1069,15 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     if (result == VK_SUCCESS)
         hkvkGetDeviceProcAddr(*pDevice, "vkQueueSubmit2KHR");
 #endif
+
+    if (result == VK_SUCCESS && IsDxgiBackedCaller(_ReturnAddress()))
+    {
+        LOG_INFO("dxvk/vkd3d-proton device: {:X}", (size_t) *pDevice);
+        State::Instance().dxgiOnVulkan = true;
+
+        std::scoped_lock lock(_dxgiMutex);
+        _dxgiDevices[*pDevice] = physicalDevice;
+    }
 
     LOG_FUNC_RESULT(result);
 
@@ -1035,28 +1181,64 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
             fg->Present();
     }
 
-    // dxvk/vkd3d-proton switch present modes per present (VK_EXT_swapchain_maintenance1), keep the forced one
-    VkSwapchainPresentModeInfoEXT* dxgiModeInfo = nullptr;
-    const VkPresentModeKHR* dxgiModesOld = nullptr;
-    if (dxgiBacked && _dxgiForcedMode != VK_PRESENT_MODE_MAX_ENUM_KHR)
+    // dxvk/vkd3d-proton pick the present mode per present (VK_KHR/EXT_swapchain_maintenance1), a swapchain with a
+    // forced mode only has that one
+    ChainCopy presentChain {};
+    std::array<VkPresentModeKHR, 8> presentModes {};
+    bool dxgiRecreate = false;
+
+    if (dxgiBacked)
     {
-        for (auto next = (VkBaseOutStructure*) localPresentInfo.pNext; next != nullptr; next = next->pNext)
+        std::array<VkPresentModeKHR, presentModes.size()> forcedModes {};
+        forcedModes.fill(VK_PRESENT_MODE_MAX_ENUM_KHR);
+        const auto modeOverride = DxgiPresentModeOverride();
+        bool anyForced = false;
+
         {
-            if (next->sType != VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT)
-                continue;
+            std::scoped_lock lock(_dxgiMutex);
 
-            auto info = (VkSwapchainPresentModeInfoEXT*) next;
-            if (info->swapchainCount > std::size(_dxgiForcedModes) || info->pPresentModes == nullptr)
-                break;
+            for (uint32_t i = 0; i < localPresentInfo.swapchainCount; i++)
+            {
+                const auto it = _dxgiSwapchains.find(localPresentInfo.pSwapchains[i]);
+                if (it == _dxgiSwapchains.end())
+                    continue;
 
-            for (uint32_t i = 0; i < info->swapchainCount; i++)
-                _dxgiForcedModes[i] =
-                    localPresentInfo.pSwapchains[i] == _dxgiSwapchain ? _dxgiForcedMode : info->pPresentModes[i];
+                dxgiRecreate |= it->second.modeOverride != modeOverride;
 
-            dxgiModeInfo = info;
-            dxgiModesOld = info->pPresentModes;
-            info->pPresentModes = _dxgiForcedModes;
-            break;
+                if (i < forcedModes.size())
+                {
+                    forcedModes[i] = it->second.forcedMode;
+                    anyForced |= forcedModes[i] != VK_PRESENT_MODE_MAX_ENUM_KHR;
+                }
+            }
+        }
+
+        if (anyForced && ChainHas(localPresentInfo.pNext, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_KHR))
+        {
+            auto modeInfo = presentChain.CopyUpTo<VkSwapchainPresentModeInfoKHR>(
+                localPresentInfo.pNext, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_KHR);
+
+            if (modeInfo != nullptr && modeInfo->pPresentModes != nullptr &&
+                modeInfo->swapchainCount <= presentModes.size())
+            {
+                for (uint32_t i = 0; i < modeInfo->swapchainCount; i++)
+                {
+                    presentModes[i] =
+                        forcedModes[i] != VK_PRESENT_MODE_MAX_ENUM_KHR ? forcedModes[i] : modeInfo->pPresentModes[i];
+                }
+
+                modeInfo->pPresentModes = presentModes.data();
+                localPresentInfo.pNext = presentChain.Head();
+            }
+            else
+            {
+                static bool warned = false;
+
+                if (!warned)
+                    LOG_WARN("Can't change the per present mode of a swapchain with a forced present mode");
+
+                warned = true;
+            }
         }
     }
 
@@ -1073,9 +1255,6 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     {
         result = o_QueuePresentKHR(queue, &localPresentInfo);
     }
-
-    if (dxgiModeInfo != nullptr)
-        dxgiModeInfo->pPresentModes = dxgiModesOld;
 
     // dxvk/vkd3d-proton's are counted by the DXGI swapchain
     if (!dxgiBacked)
@@ -1096,11 +1275,9 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     }
 
     // Same for dxvk/vkd3d-proton, they recreate their swapchain on suboptimal
-    if (State::Instance().vkPresentModeChanged && result == VK_SUCCESS && dxgiBacked &&
-        _dxgiSwapchain != VK_NULL_HANDLE &&
-        std::find(localPresentInfo.pSwapchains, localPresentInfo.pSwapchains + localPresentInfo.swapchainCount,
-                  _dxgiSwapchain) != localPresentInfo.pSwapchains + localPresentInfo.swapchainCount)
+    if (dxgiRecreate && result == VK_SUCCESS)
     {
+        LOG_TRACE("Present mode override changed, asking dxvk/vkd3d-proton to recreate their swapchain");
         result = VK_SUBOPTIMAL_KHR;
     }
 
@@ -1160,14 +1337,25 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
     }
 
     // Present mode override, the FG outputs create their swapchains from this create info too. dxvk/vkd3d-proton's
-    // (D3D games under Proton) use the D3D device's physical device
-    const VkPhysicalDevice modePD = dxgiBacked ? _dxgiPD : _PD;
-    VkSwapchainPresentModesCreateInfoEXT* dxgiModeList = nullptr;
-    uint32_t dxgiModeListCount = 0;
-    const VkPresentModeKHR* dxgiModeListModes = nullptr;
-    static VkPresentModeKHR dxgiListMode = VK_PRESENT_MODE_FIFO_KHR;
+    // swapchains (D3D games) get it while V-Sync goes through Vulkan.
+    VkPhysicalDevice modePD = _PD;
+    std::optional<int> modeOverride;
+    VkPresentModeKHR dxgiForcedMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
+    ChainCopy createChain {};
+    VkPresentModeKHR modeListEntry = VK_PRESENT_MODE_FIFO_KHR;
+
     if (dxgiBacked)
-        _dxgiForcedMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
+    {
+        modeOverride = DxgiPresentModeOverride();
+
+        std::scoped_lock lock(_dxgiMutex);
+        const auto it = _dxgiDevices.find(device);
+        modePD = it != _dxgiDevices.end() ? it->second : VK_NULL_HANDLE;
+    }
+    else if (Config::Instance()->VulkanPresentMode.has_value())
+    {
+        modeOverride = Config::Instance()->VulkanPresentMode.value();
+    }
 
     if (pCreateInfo != nullptr && !State::Instance().vulkanSkipHooks && modePD != VK_NULL_HANDLE)
     {
@@ -1198,19 +1386,33 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
 
         state.vkPresentModeMask = mask;
 
-        // ponytail: games with VK_EXT_swapchain_maintenance1's present mode list keep their mode, the override would
-        // have to rewrite the list and the per present mode
-        bool gameModeList = false;
-        for (auto next = (const VkBaseInStructure*) pCreateInfo->pNext; next != nullptr; next = next->pNext)
-            gameModeList |= next->sType == VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_EXT;
+        // ponytail: Vulkan games with VK_KHR/EXT_swapchain_maintenance1's present mode list keep their mode, the
+        // override would have to rewrite the list and the per present mode as it does for dxvk/vkd3d-proton
+        const bool modeList = ChainHas(pCreateInfo->pNext, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR);
 
-        if (const auto& mode = Config::Instance()->VulkanPresentMode; mode.has_value() && (!gameModeList || dxgiBacked))
+        if (modeOverride.has_value() && (!modeList || dxgiBacked))
         {
-            const auto entry = std::ranges::find(VulkanHooks::PresentModes, (VkPresentModeKHR) mode.value(),
+            const auto entry = std::ranges::find(VulkanHooks::PresentModes, (VkPresentModeKHR) modeOverride.value(),
                                                  &VulkanHooks::PresentModeEntry::mode);
             const auto index = entry - std::begin(VulkanHooks::PresentModes);
 
-            if (entry != std::end(VulkanHooks::PresentModes) && (mask & (1u << index)) != 0)
+            // dxvk/vkd3d-proton's present mode list becomes the forced mode only
+            VkSwapchainPresentModesCreateInfoKHR* list = nullptr;
+            if (modeList && entry != std::end(VulkanHooks::PresentModes))
+            {
+                list = createChain.CopyUpTo<VkSwapchainPresentModesCreateInfoKHR>(
+                    pCreateInfo->pNext, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR);
+            }
+
+            if (entry == std::end(VulkanHooks::PresentModes) || (mask & (1u << index)) == 0)
+            {
+                LOG_WARN("Present mode override {} isn't supported, keeping the game's", modeOverride.value());
+            }
+            else if (modeList && list == nullptr)
+            {
+                LOG_WARN("Can't change the present mode list, keeping the game's present mode");
+            }
+            else
             {
                 LOG_INFO("Present mode {} -> {}", VulkanHooks::PresentModeName(pCreateInfo->presentMode), entry->name);
 
@@ -1222,32 +1424,19 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
 
                 localCreateInfo.presentMode = entry->mode;
 
-                if (dxgiBacked)
+                if (list != nullptr)
                 {
-                    _dxgiForcedMode = entry->mode;
-
-                    // dxvk/vkd3d-proton's present mode list becomes the forced mode only, restored after the call
-                    for (auto next = (VkBaseOutStructure*) pCreateInfo->pNext; next != nullptr; next = next->pNext)
-                    {
-                        if (next->sType != VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_EXT)
-                            continue;
-
-                        dxgiModeList = (VkSwapchainPresentModesCreateInfoEXT*) next;
-                        dxgiModeListCount = dxgiModeList->presentModeCount;
-                        dxgiModeListModes = dxgiModeList->pPresentModes;
-                        dxgiListMode = entry->mode;
-                        dxgiModeList->presentModeCount = 1;
-                        dxgiModeList->pPresentModes = &dxgiListMode;
-                        break;
-                    }
+                    modeListEntry = entry->mode;
+                    list->presentModeCount = 1;
+                    list->pPresentModes = &modeListEntry;
+                    localCreateInfo.pNext = createChain.Head();
                 }
-            }
-            else
-            {
-                LOG_WARN("Present mode override {} isn't supported, keeping the game's", mode.value());
+
+                if (dxgiBacked)
+                    dxgiForcedMode = entry->mode;
             }
         }
-        else if (gameModeList && mode.has_value())
+        else if (modeList && modeOverride.has_value())
         {
             LOG_WARN("Game uses a present mode list, keeping its present mode");
         }
@@ -1317,17 +1506,10 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
     if (result == VK_SUCCESS && lowLatencySwapchain)
         VulkanHooks::SetLowLatencySwapchain(*pSwapchain);
 
-    if (dxgiModeList != nullptr)
+    if (result == VK_SUCCESS && dxgiBacked && pSwapchain != nullptr && *pSwapchain != VK_NULL_HANDLE)
     {
-        dxgiModeList->presentModeCount = dxgiModeListCount;
-        dxgiModeList->pPresentModes = dxgiModeListModes;
-    }
-
-    if (result == VK_SUCCESS && dxgiBacked && pSwapchain != nullptr && *pSwapchain != VK_NULL_HANDLE &&
-        !State::Instance().vulkanSkipHooks)
-    {
-        _dxgiSwapchain = *pSwapchain;
-        State::Instance().vkPresentModeChanged = false;
+        std::scoped_lock lock(_dxgiMutex);
+        _dxgiSwapchains[*pSwapchain] = { dxgiForcedMode, modeOverride };
     }
 
     if (result == VK_SUCCESS && device != VK_NULL_HANDLE && pCreateInfo != nullptr && *pSwapchain != VK_NULL_HANDLE &&
@@ -1369,6 +1551,9 @@ static void hkvkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, c
     {
         VulkanHooks::ForgetLowLatencySwapchain(swapchain);
         MenuOverlayVk::DestroySwapchain(device, swapchain);
+
+        std::scoped_lock lock(_dxgiMutex);
+        _dxgiSwapchains.erase(swapchain);
     }
 
     if (auto fg = State::Instance().currentVkFG; fg != nullptr)
