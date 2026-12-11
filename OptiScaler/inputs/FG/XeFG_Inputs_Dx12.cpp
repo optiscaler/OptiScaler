@@ -10,15 +10,17 @@
 // Without the game's own XeFG the hooked library is OptiScaler's, its XeFG output's calls aren't the game's
 static bool FromOptiScaler(void* returnAddress) { return Util::GetCallerModule(returnAddress) == dllModule; }
 
-// With an FG output other than XeFG the game's own XeFG must not run for real, it would take the FG output's swapchain.
-// Its calls are answered like the XeFG input does, minus the game's tags. Same gate as the FG output's swapchain
-// (CheckForFGStatus): no FG input or no FG output means there's no FG swapchain to take, the game's XeFG stays native
+// FGXeFGEmulateGame: with another FG input the game's XeFG would run for real and take the FG output's swapchain.
+// Some games can't do without it, so it's answered like the XeFG input does, minus the game's tags. Same gate as the FG
+// output's swapchain (CheckForFGStatus): no FG input or no FG output means there's no FG swapchain to take, the game's
+// XeFG stays native
 static bool EmulatesGameXeFG()
 {
     auto& state = State::Instance();
 
-    return state.activeFgInput != FGInput::NoFG && state.activeFgInput != FGInput::XeFG &&
-           state.activeFgOutput != FGOutput::NoFG && state.activeFgOutput != FGOutput::XeFG;
+    return Config::Instance()->FGXeFGEmulateGame.value_or_default() && state.activeFgInput != FGInput::NoFG &&
+           state.activeFgInput != FGInput::XeFG && state.activeFgOutput != FGOutput::NoFG &&
+           state.activeFgOutput != FGOutput::XeFG;
 }
 
 void XeFGInputs::PassApply(xefg_swapchain_handle_t context)
