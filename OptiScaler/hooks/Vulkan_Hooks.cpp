@@ -1146,10 +1146,17 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     memcpy(&localPresentInfo, pPresentInfo, sizeof(VkPresentInfoKHR));
 
     // render menu if needed
-    if (!dxgiBacked && !MenuOverlayVk::QueuePresent(queue, &localPresentInfo))
+    if (!dxgiBacked)
     {
-        LOG_ERROR("QueuePresent: false!");
-        return VK_ERROR_OUT_OF_DATE_KHR;
+        const auto menuResult = MenuOverlayVk::QueuePresent(queue, &localPresentInfo);
+        if (menuResult != VK_SUCCESS)
+        {
+            if (pPresentInfo->pResults != nullptr)
+                std::fill_n(pPresentInfo->pResults, pPresentInfo->swapchainCount, menuResult);
+            if (menuResult != VK_ERROR_DEVICE_LOST)
+                LOG_ERROR("Menu overlay did not submit: {}", (int32_t) menuResult);
+            return menuResult;
+        }
     }
 
     ReflexHooks::update(false, true);
@@ -1261,7 +1268,8 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
         DeferredRelease::Process();
 
     // The limit counts presented frames, the FG output presents its generated frames from the game's present
-    if (!State::Instance().reflexLimitsFps && !InputCommon::can_limit_fps())
+    // A failed present has nothing to limit
+    if (result >= VK_SUCCESS && !State::Instance().reflexLimitsFps && !InputCommon::can_limit_fps())
         FrameLimit::sleep(fgPresent && fg->IsActive() && !fg->IsPaused());
 
     // A changed present mode override needs a new swapchain. Out of date from acquire crashes Enshrouded,
