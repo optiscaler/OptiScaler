@@ -78,6 +78,15 @@ class D3d12Proxy
     }
     static PFN_D3D12CreateVersionedRootSignatureDeserializer D3D12CreateVersionedRootSignatureDeserializer_()
     {
+        // Init() doesn't run when a device gets hooked through D3D12Hooks::HookDevice(), d3d12.dll is loaded by then
+        if (_D3D12CreateVersionedRootSignatureDeserializer == nullptr)
+        {
+            if (auto d3d12 = KernelBaseProxy::GetModuleHandleW_()(L"d3d12.dll"))
+                _D3D12CreateVersionedRootSignatureDeserializer =
+                    (PFN_D3D12CreateVersionedRootSignatureDeserializer) KernelBaseProxy::GetProcAddress_()(
+                        d3d12, "D3D12CreateVersionedRootSignatureDeserializer");
+        }
+
         return _D3D12CreateVersionedRootSignatureDeserializer;
     }
     static PFN_D3D12GetDebugInterface D3D12GetDebugInterface_() { return _D3D12GetDebugInterface; }
