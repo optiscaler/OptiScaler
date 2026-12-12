@@ -408,6 +408,7 @@ class State
     {
         std::string name;
         std::string version;
+        std::string folder;
     };
     std::vector<LoadedAsiPlugin> loadedAsiPlugins {};
     std::mutex loadedAsiPluginsMutex;
