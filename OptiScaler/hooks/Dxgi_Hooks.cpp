@@ -10,6 +10,7 @@
 
 #include <DllNames.h>
 #include <misc/IdentifyGpu.h>
+#include <plugins/PatcherRetry.h>
 #include <with_dx12/with_dx12.h>
 
 #include "Hook_Utils.h"
@@ -126,6 +127,8 @@ inline static HRESULT hkCreateDXGIFactory(REFIID riid, IDXGIFactory** ppFactory)
         return o_CreateDXGIFactory(riid, ppFactory);
     }
 
+    RetryPendingPatchers();
+
     if (Config::Instance()->DxgiFactoryWrapping.value_or_default() && CheckDllName(&caller, &skipDxgiWrappingNames))
     {
         LOG_INFO("Skipping wrapping for: {}", caller);
@@ -189,6 +192,8 @@ inline static HRESULT hkCreateDXGIFactory1(REFIID riid, IDXGIFactory1** ppFactor
         return o_CreateDXGIFactory1(riid, ppFactory);
     }
 
+    RetryPendingPatchers();
+
     if (Config::Instance()->DxgiFactoryWrapping.value_or_default() && CheckDllName(&caller, &skipDxgiWrappingNames))
     {
         LOG_INFO("Skipping wrapping for: {}", caller);
@@ -251,6 +256,8 @@ inline static HRESULT hkCreateDXGIFactory2(UINT Flags, REFIID riid, IDXGIFactory
         LOG_DEBUG("Bypassing hooking/wrapping during Luma D3D12 device creation");
         return o_CreateDXGIFactory2(Flags, riid, ppFactory);
     }
+
+    RetryPendingPatchers();
 
     if (Config::Instance()->DxgiFactoryWrapping.value_or_default() && CheckDllName(&caller, &skipDxgiWrappingNames))
     {
@@ -316,7 +323,7 @@ void DxgiHooks::Hook()
     if (!Config::Instance()->OverlayMenu.value_or_default() &&
         (Config::Instance()->FGInput.value_or_default() == FGInput::NoFG ||
          Config::Instance()->FGInput.value_or_default() == FGInput::NvngxFG) &&
-        !Config::Instance()->DxgiSpoofing.value_or_default())
+        !Config::Instance()->DxgiSpoofing.value_or_default() && !HasPendingPatchers())
     {
         return;
     }
