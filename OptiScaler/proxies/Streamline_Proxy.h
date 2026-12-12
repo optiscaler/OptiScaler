@@ -311,19 +311,16 @@ class StreamlineProxy
         return true;
     }
 
-    // Streamline's NGX has to use the device the game gives NGX. With ReShade above Opti the game gives the real
-    // one, with ReShade loaded by Opti (or Special K) the game and Opti both get ReShade's proxy.
+    // ReShade always passes the real queue to swapchain creation, so Streamline has to be on the real device.
+    // Depending on the hook order Opti gets either the real device or ReShade's proxy.
     static sl::Result SetD3D12Device(void* device, bool bind)
     {
-        Microsoft::WRL::ComPtr<IUnknown> original;
+        auto real = Util::WithoutReShade((IUnknown*) device);
 
-        if (reshadeModule == nullptr)
-            original.Attach(Util::GetReShadeOriginal((IUnknown*) device));
-
-        if (original != nullptr)
+        if (real != device)
         {
-            LOG_INFO("Using the real device behind ReShade's proxy");
-            device = original.Get();
+            LOG_INFO("Using the real device {:X} behind ReShade's proxy {:X}", (size_t) real, (size_t) device);
+            device = real;
         }
 
         return bind ? SetD3DDeviceAndBind(device) : _slSetD3DDevice(device);

@@ -781,6 +781,7 @@ class NVNGXProxy
     inline static bool _cudaInited = false;
     inline static bool _dx11Inited = false;
     inline static bool _dx12Inited = false;
+    inline static bool _dx12WithoutReShade = false;
     inline static bool _vulkanInited = false;
 
     inline static void LogCallback(const char* message, NVSDK_NGX_Logging_Level loggingLevel,
@@ -1038,10 +1039,28 @@ class NVNGXProxy
     }
 
     // DirectX12
+    // DLSSG output's Streamline shares NGX with the game and is on the real device. NGX's descriptors don't work
+    // on ReShade's command lists then, so the game's device and command lists are unwrapped for NGX too.
+    // Stays as it was at NGX's init, the output can change later.
+    static ID3D12Device* NgxDevice(ID3D12Device* device)
+    {
+        if (!_dx12Inited)
+            _dx12WithoutReShade = State::Instance().activeFgOutput == FGOutput::DLSSG;
+
+        return _dx12WithoutReShade ? Util::WithoutReShade(device) : device;
+    }
+
+    static ID3D12GraphicsCommandList* NgxCommandList(ID3D12GraphicsCommandList* cmdList)
+    {
+        return _dx12WithoutReShade ? Util::WithoutReShade(cmdList) : cmdList;
+    }
+
     static bool InitDx12(ID3D12Device* InDevice)
     {
         if (_dx12Inited)
             return true;
+
+        InDevice = NgxDevice(InDevice);
 
         InitNVNGX();
 

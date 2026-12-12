@@ -357,6 +357,8 @@ void DLSSG_Dx12::ReleaseObjects()
 
 void DLSSG_Dx12::CreateObjects(ID3D12Device* InDevice)
 {
+    // The game's queue is the real one, it can't execute command lists of ReShade's device
+    InDevice = Util::WithoutReShade(InDevice);
     _device = InDevice;
 
     if (_uiCommandAllocator[0] != nullptr)
@@ -664,6 +666,9 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
         LOG_TRACE("Distortion field is not supported by XeFG");
         return false;
     }
+
+    // Streamline and our shaders are on the real device
+    inputResource->cmdList = Util::WithoutReShade(inputResource->cmdList);
 
     auto fResource = &_frameResources[fIndex][type];
     fResource->type = type;
