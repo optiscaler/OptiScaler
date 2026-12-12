@@ -5335,25 +5335,26 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
                 if ((outputSettings && gameInput) || nvngxInput)
                 {
-                    if (!nvngxInput)
+                    // With Nvngx as input there's no Opti FG output to tell if the game sends these
+                    bool disableUI = config->FGDisableUI.value_or_default();
+                    ImGui::BeginDisabled(!nvngxInput && !fgOutput->IsUsingUIAny() && !disableUI);
+
+                    if (ImGui::Checkbox("Disable UI texture", &disableUI))
                     {
-                        bool disableUI = config->FGDisableUI.value_or_default();
-                        ImGui::BeginDisabled(!fgOutput->IsUsingUIAny() && !disableUI);
+                        config->FGDisableUI = disableUI;
 
-                        if (ImGui::Checkbox("Disable UI texture", &disableUI))
-                        {
-                            config->FGDisableUI = disableUI;
+                        if (!nvngxInput)
                             fgOutput->UpdateTarget();
-                        }
-
-                        ShowTooltip("For when the game sends a UI texture, but you want to disable it\n"
-                                    "Greyed out while the game doesn't send one");
-
-                        ImGui::EndDisabled();
-                        ImGui::SameLine(0.0f, 16.0f);
                     }
 
-                    // With Nvngx as input there's no Opti FG output to tell if the game sends one
+                    ShowTooltip(nvngxInput ? "For when the game sends a UI texture, but you want to disable it\n"
+                                             "Might help when parts of generated frames look frozen"
+                                           : "For when the game sends a UI texture, but you want to disable it\n"
+                                             "Greyed out while the game doesn't send one");
+
+                    ImGui::EndDisabled();
+                    ImGui::SameLine(0.0f, 16.0f);
+
                     bool disableHudless = config->FGDisableHudless.value_or_default();
                     ImGui::BeginDisabled(!nvngxInput && !fgOutput->IsUsingHudlessAny() && !disableHudless);
 

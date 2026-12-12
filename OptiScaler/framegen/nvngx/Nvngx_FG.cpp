@@ -1570,6 +1570,20 @@ class ScopedFrameCountLimit
     }
 };
 
+void DropDisabledInputs(NVSDK_NGX_Parameter* InParameters)
+{
+    auto config = Config::Instance();
+
+    if (config->FGDisableHudless.value_or_default())
+        InParameters->Set("DLSSG.HUDLess", (void*) nullptr);
+
+    if (config->FGDisableUI.value_or_default())
+    {
+        InParameters->Set("DLSSG.UI", (void*) nullptr);
+        InParameters->Set("DLSSG.UIAlpha", (void*) nullptr);
+    }
+}
+
 // Whether a replacement's evaluate goes ahead: Streamline limits the count it gets, an evaluate past the provider's
 // maximum that slipped through gets ScopedFrameCountLimit, or doesn't reach the provider at all. A skipped one leaves
 // its output as the caller had it and reports success, a failed generated frame can make Streamline stop.
@@ -2269,8 +2283,8 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
     NvngxReprojection_Dx12::Evaluate reprojection(InCmdList, InParameters, frameIndex, moved,
                                                   entry->provider->supportsInterpolationTime(), !IsProcessExiting());
 
-    if (!entry->IsNative() && Config::Instance()->FGDisableHudless.value_or_default())
-        InParameters->Set("DLSSG.HUDLess", (void*) nullptr);
+    if (!entry->IsNative())
+        DropDisabledInputs(InParameters);
 
     std::optional<ScopedFrameCountLimit> countLimit;
 
@@ -2500,8 +2514,7 @@ NVSDK_NGX_Result Nvngx_FG::VULKAN_EvaluateFeature(VkCommandBuffer InCmdList, con
         }
     }
 
-    if (Config::Instance()->FGDisableHudless.value_or_default())
-        InParameters->Set("DLSSG.HUDLess", (void*) nullptr);
+    DropDisabledInputs(InParameters);
 
     static constexpr const char* trackedImages[] = {
         "DLSSG.Backbuffer",
