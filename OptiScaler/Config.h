@@ -801,6 +801,7 @@ class Config
 
     // XeFG
     CustomOptional<bool> FGXeFGIgnoreInitChecks { false };
+    CustomOptional<bool> FGXeFGEmulateGame { false }; // Answer the game's own XeFG when FG Input isn't XeFG
     CustomOptional<int> FGXeFGInterpolationCount { 1 };
     CustomOptional<bool> FGXeFGDynamicMFG { false };          // Count picked up to FGXeFGInterpolationCount
     CustomOptional<float> FGXeFGFramerateTargetDMFG { 0.0f }; // 0 = the FPS limit, else just under the refresh rate

@@ -76,6 +76,7 @@ GAME_SETTING(FGAlwaysCaptureFSRFGSwapchain);
 GAME_SETTING(FGDisableHUDFix);
 GAME_SETTING(FGPreserveSwapChain);
 GAME_SETTING(FGSkipResizeBuffers);
+GAME_SETTING(FGXeFGEmulateGame);
 GAME_SETTING(FGXeFGForceBorderless);
 GAME_SETTING(FGXeFGIgnoreInitChecks);
 GAME_SETTING(Fsr2Pattern);
@@ -574,6 +575,13 @@ const std::vector<GameConfig> gameConfigs = {
     {
         .ueExes = { "lop" },
         .defaults = { DxgiSpoofing = false },
+    },
+
+    // Manor Lords
+    // Creates its swapchain through XeFG and exits without it, the real one breaks the FG output's swapchain
+    {
+        .ueExes = { "manorlords" },
+        .defaults = { FGXeFGEmulateGame = true },
     },
 
     // Crimson Desert
