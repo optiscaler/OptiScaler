@@ -21,6 +21,9 @@ class DxgiFactoryHooks
     // Real Dx11 swapchain is on a hidden window, 0 must mean the game window's client size
     static void ResolveInteropSize(HWND hWnd, UINT& width, UINT& height);
 
+    // Swapchains of a marked factory are created natively, see misc/AuxiliaryModules.h
+    static void MarkAuxiliaryFactory(IUnknown* factory);
+
   private:
     using PFN_EnumAdapterByGpuPreference =
         rewrite_signature<decltype(&IDXGIFactory6::EnumAdapterByGpuPreference)>::type;
