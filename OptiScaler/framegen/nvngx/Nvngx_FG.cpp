@@ -2281,7 +2281,8 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
 
     // Takes HUDLess before it can be dropped below, the reprojection needs it whatever the provider gets
     NvngxReprojection_Dx12::Evaluate reprojection(InCmdList, InParameters, frameIndex, moved,
-                                                  entry->provider->supportsInterpolationTime(), !IsProcessExiting());
+                                                  entry->provider->supportsInterpolationTime(),
+                                                  entry->provider->dx12OutputsWrittenLater(), !IsProcessExiting());
 
     if (!entry->IsNative())
         DropDisabledInputs(InParameters);

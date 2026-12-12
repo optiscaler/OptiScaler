@@ -32,6 +32,10 @@ class IFGNvngx
     // in (0, 1) then places a generated frame instead of MultiFrameIndex / (MultiFrameCount + 1)
     virtual bool supportsInterpolationTime() { return false; }
 
+    // Whether the provider fills the DLSSG outputs on D3D12 with a command list of its own, which runs after the one
+    // the evaluate got. What is recorded into that one after the evaluate can't read or change the outputs then
+    virtual bool dx12OutputsWrittenLater() { return false; }
+
     // Layout the provider reads DLSSG.Depth, MVecs and HUDLess in on Vulkan. Streamline hands them over as copy
     // destinations.
     virtual VkImageLayout vkInputLayout() { return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; }

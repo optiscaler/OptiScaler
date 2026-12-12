@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "NvngxReprojection_Dx12.h"
+#include "FollowUpLists_Dx12.h"
 #include "Nvngx_FG.h"
 
 #include <Config.h>
@@ -28,6 +29,10 @@ constexpr auto OutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 // A longer gap between sets is a pause of the frame generation, the transform from before it says nothing
 constexpr int64_t SetGapUs = 250'000;
 
+// Sets in a row whose follow-up lists didn't run until the frames aren't warped anymore. One can come from a list that
+// was thrown away
+constexpr uint32_t MaxLostSets = 3;
+
 struct Host
 {
     std::mutex mutex;
@@ -39,6 +44,10 @@ struct Host
     std::unique_ptr<Reproject_Dx12> reproject;
     std::unique_ptr<FT_Dx12> convert;
     std::unique_ptr<CameraGate_Dx12> cameraGate;
+
+    // For the providers that write their outputs after the evaluate's command list
+    std::unique_ptr<FollowUpLists_Dx12> followUps;
+    uint32_t lostSets = 0;
 
     // HUDLess in the backbuffer's format, handed to the providers as DLSSG.Backbuffer. Two of them, a provider can
     // keep the previous set's one for its history. Kept in BackbufferState
@@ -65,7 +74,8 @@ struct Host
     // The first frame of a set is recorded as soon as the game has submitted the rendered frame, the last one up to a
     // rendered frame's time later. Whether a newer camera than the rendered one came is seen at the last one
     uint32_t renderedSeq = 0;
-    int newerSeenLate = -1; // for the previous set, -1 = not known
+    bool cameraHeld = false; // the GPU waits for the newer camera before it runs the set, see CameraGate_Dx12
+    int newerSeenLate = -1;  // for the previous set, -1 = not known
     int64_t lastSetUs = 0;
 
     // Camera of the previous set, for the motion vector statistics and the mouse calibration
@@ -105,6 +115,8 @@ void ReleaseClean(Host& host)
 void ReleaseAll(Host& host)
 {
     host.cameraGate.reset();
+    host.followUps.reset();
+    host.lostSets = 0;
     host.reproject.reset();
     host.convert.reset();
     ReleaseClean(host);
@@ -367,9 +379,39 @@ std::string CheckResources(Host& host, NVSDK_NGX_Parameter* parameters, ID3D12Re
     return {};
 }
 
+// Lets the follow-up lists be tried again, with none left over that wait for a list that never runs
+void ForgetLostSets(Host& host)
+{
+    if (host.lostSets == 0)
+        return;
+
+    host.followUps.reset();
+    host.lostSets = 0;
+}
+
+// Whether the passes for a provider that writes its outputs later still reach the frames, checked when a list is about
+// to get the first evaluate of a set
+bool FollowUpsRun(Host& host, ID3D12GraphicsCommandList* cmdList)
+{
+    if (host.lostSets >= MaxLostSets)
+        return false;
+
+    if (FollowUpLists_Dx12::Drop(cmdList) == 0)
+    {
+        host.lostSets = 0;
+        return true;
+    }
+
+    host.lostSets++;
+    LOG_WARN("Reprojection over Nvngx FG: the previous set's command list wasn't seen being executed, {} of {}",
+             host.lostSets, MaxLostSets);
+
+    return host.lostSets < MaxLostSets;
+}
+
 // First evaluate of a set: sets up the rendered frame's warp and hands the providers the image without UI
 void StartSet(Host& host, ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* parameters, uint32_t count,
-              bool historyReset)
+              bool historyReset, bool outputsWrittenLater)
 {
     host.inSet = false;
     host.warping = false;
@@ -589,6 +631,7 @@ void StartSet(Host& host, ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Paramete
         data.newerCameraSeen = host.newerSeenLate;
 
     host.renderedSeq = data.renderedCameraSeq;
+    host.cameraHeld = cameraHeld;
     host.newerSeenLate = -1;
 
     host.params = {};
@@ -623,12 +666,14 @@ void StartSet(Host& host, ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Paramete
 
     const auto hudlessDesc = host.hudless->GetDesc();
     const auto setup = std::format(
-        "backbuffer {}x{} {}, hudless {}, depth {}x{} {} (used {}x{}), motion vectors {}, rendered frame goes into {}",
+        "backbuffer {}x{} {}, hudless {}, depth {}x{} {} (used {}x{}), motion vectors {}, rendered frame goes into {}, "
+        "the passes run {}",
         backbufferDesc.Width, backbufferDesc.Height, magic_enum::enum_name(backbufferDesc.Format),
         magic_enum::enum_name(hudlessDesc.Format), depthDesc.Width, depthDesc.Height,
         magic_enum::enum_name(depthDesc.Format), data.depthWidth, data.depthHeight,
         host.velocity != nullptr ? std::format("{}x{}", data.mvWidth, data.mvHeight) : std::string("none"),
-        host.outputReal != nullptr ? "DLSSG.OutputReal" : "DLSSG.Backbuffer");
+        host.outputReal != nullptr ? "DLSSG.OutputReal" : "DLSSG.Backbuffer",
+        outputsWrittenLater ? "after the provider's own command list" : "on the command list of the evaluate");
 
     if (setup != host.lastSetup)
     {
@@ -656,8 +701,10 @@ bool NvngxReprojection_Dx12::WantsRenderedCameras()
 }
 
 NvngxReprojection_Dx12::Evaluate::Evaluate(ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* parameters,
-                                           uint32_t frameIndex, bool historyReset, bool interpolationTime, bool allowed)
-    : _cmdList(cmdList), _parameters(parameters), _frameIndex(frameIndex), _interpolationTime(interpolationTime)
+                                           uint32_t frameIndex, bool historyReset, bool interpolationTime,
+                                           bool outputsWrittenLater, bool allowed)
+    : _cmdList(cmdList), _parameters(parameters), _frameIndex(frameIndex), _interpolationTime(interpolationTime),
+      _outputsWrittenLater(outputsWrittenLater)
 {
     auto& host = GetHost();
 
@@ -678,12 +725,26 @@ NvngxReprojection_Dx12::Evaluate::Evaluate(ID3D12GraphicsCommandList* cmdList, N
             host.previousShown = false;
             host.reprojectionActive = false;
             host.engaged = false;
+            ForgetLostSets(host);
             _lock.unlock();
             return;
         }
 
         host.engaged = true;
-        StartSet(host, cmdList, parameters, count, historyReset);
+
+        if (!outputsWrittenLater)
+            ForgetLostSets(host);
+
+        if (!outputsWrittenLater || FollowUpsRun(host, cmdList))
+        {
+            StartSet(host, cmdList, parameters, count, historyReset, outputsWrittenLater);
+        }
+        else
+        {
+            // The provider's frames would be shown without UI
+            host.inSet = false;
+            NotFollowed(host, "nothing can be run after the provider writes its frames");
+        }
     }
     else if (host.inSet && (frameIndex != host.lastIndex + 1 || count != host.count))
     {
@@ -736,7 +797,46 @@ void NvngxReprojection_Dx12::Evaluate::Done(bool evaluated, bool succeeded)
     if (!host.inSet || host.reproject == nullptr)
         return;
 
-    auto cmdList = _cmdList;
+    // While nothing is warped the passes only read the inputs, which are there on the evaluate's list
+    if (!_outputsWrittenLater || !host.warping)
+    {
+        Record(_cmdList, providerGotClean, succeeded);
+        return;
+    }
+
+    if (host.followUps == nullptr)
+        host.followUps = std::make_unique<FollowUpLists_Dx12>(host.device);
+
+    auto followUp = host.followUps->Begin(_cmdList);
+
+    if (followUp == nullptr)
+    {
+        host.lostSets = MaxLostSets;
+        host.inSet = false;
+        host.previousShown = false;
+        return;
+    }
+
+    // Where the rendered frame goes doesn't change within a set, the generated ones can each have their own output
+    const FollowUpLists_Dx12::Resource resources[] = {
+        { host.backbuffer, BackbufferState }, { host.hudless, InputState },
+        { host.depth, InputState },           { host.velocity, InputState },
+        { host.outputReal, OutputState },     { GetResource(_parameters, "DLSSG.OutputInterpolated"), OutputState },
+    };
+
+    Record(followUp, providerGotClean, succeeded);
+
+    if (!host.followUps->End(resources))
+    {
+        host.lostSets = MaxLostSets;
+        host.inSet = false;
+        host.previousShown = false;
+    }
+}
+
+void NvngxReprojection_Dx12::Evaluate::Record(ID3D12GraphicsCommandList* cmdList, bool providerGotClean, bool succeeded)
+{
+    auto& host = GetHost();
 
     // The rendered frame's analysis and latch, before the first generated frame is warped
     if (_frameIndex == 1)
@@ -760,7 +860,7 @@ void NvngxReprojection_Dx12::Evaluate::Done(bool evaluated, bool succeeded)
                  host.count);
     }
 
-    if (host.warping && evaluated && succeeded)
+    if (host.warping && providerGotClean && succeeded)
     {
         // The flip meter gives each generated frame its own buffer
         auto output = GetResource(_parameters, "DLSSG.OutputInterpolated");
@@ -807,9 +907,13 @@ void NvngxReprojection_Dx12::Evaluate::Done(bool evaluated, bool succeeded)
         return;
     }
 
+    // All the evaluates of a set can be recorded at once, before a camera the GPU waits for has come. It counts like in
+    // StartSet, a camera that keeps missing the wait ends the waiting
     if (host.count > 1 && host.renderedSeq != 0)
     {
-        host.newerSeenLate = camerawait::Newer(CameraLatch::getInstance().newestSeq(), host.renderedSeq) ? 1 : 0;
+        const bool newer =
+            host.cameraHeld || camerawait::Newer(CameraLatch::getInstance().newestSeq(), host.renderedSeq);
+        host.newerSeenLate = newer ? 1 : 0;
     }
 
     // The last evaluate of the set: the rendered frame goes where it is shown from

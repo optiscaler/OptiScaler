@@ -18,6 +18,8 @@ class Reproject;
 // - a generated frame in DLSSG.OutputInterpolated is warped with the blend of the previous rendered frame's transform
 //   and this one's, and gets the UI of the real backbuffer over it
 // - the last index: the rendered frame is warped into DLSSG.OutputReal, or into DLSSG.Backbuffer when there is none
+// A provider that writes its outputs after the evaluate's command list (IFGNvngx::dx12OutputsWrittenLater) gets its
+// passes recorded the same way into a list that runs after its writes, see FollowUpLists_Dx12.
 // Without HUDLess or Depth, or while the reprojection pauses, the providers get the parameters as they are and nothing
 // they read or write is touched.
 class NvngxReprojection_Dx12
@@ -31,6 +33,7 @@ class NvngxReprojection_Dx12
         NVSDK_NGX_Parameter* _parameters = nullptr;
         uint32_t _frameIndex = 0;
         bool _interpolationTime = false;
+        bool _outputsWrittenLater = false;
 
         // DLSSG.Backbuffer and DLSSG.UI as the caller had them, put back after the provider's evaluate
         bool _swapped = false;
@@ -39,12 +42,15 @@ class NvngxReprojection_Dx12
 
         void Restore();
 
+        // The passes of Done into cmdList, providerGotClean: the provider's evaluate ran on the image without UI
+        void Record(ID3D12GraphicsCommandList* cmdList, bool providerGotClean, bool succeeded);
+
       public:
         // frameIndex: the caller's DLSSG.MultiFrameIndex. historyReset: the provider has no history of the frames
-        // before. interpolationTime: the provider follows FrameInterpolation.InterpolationTime. allowed: false while
-        // the process exits
+        // before. interpolationTime: the provider follows FrameInterpolation.InterpolationTime. outputsWrittenLater:
+        // see IFGNvngx::dx12OutputsWrittenLater. allowed: false while the process exits
         Evaluate(ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* parameters, uint32_t frameIndex,
-                 bool historyReset, bool interpolationTime, bool allowed);
+                 bool historyReset, bool interpolationTime, bool outputsWrittenLater, bool allowed);
 
         // After the provider's evaluate (evaluated), or in place of it when it was skipped. The index and count in the
         // parameters are still the ones the provider got
