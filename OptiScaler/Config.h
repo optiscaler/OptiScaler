@@ -440,8 +440,8 @@ class Config
     CustomOptional<int> BabaNeuralDebugView { 0 };         // 0 = normal, 1 = sharpening map, 2 = residual map
 
     // OptiSharpen
-    // 0 / 1 = Natural / Crisp D10, 2 / 3 the same in fp16 packed (own pipeline)
-    CustomOptional<int> OptiSharpenModel { 3 };
+    // 0 = Natural D10, 1 = B50-E1, 2 = Crisp D10 p50 (fp32 on Dx11, fp16 packed on Dx12 / Vulkan)
+    CustomOptional<int> OptiSharpenModel { 0 };
     CustomOptional<int> OptiSharpenDebugView { 0 }; // 0 = normal, 1 = sharpening map, 2 = change magnitude
 
     // MAS

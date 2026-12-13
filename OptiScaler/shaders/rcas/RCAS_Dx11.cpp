@@ -10,8 +10,10 @@
 #include "precompile/baba_neural_sharpen_Shader_Dx11.h"
 #include "precompile/opti_sharpen_fp32_crisp_Shader_Dx11.h"
 #include "precompile/opti_sharpen_fp32_natural_Shader_Dx11.h"
+#include "precompile/opti_sharpen_fp32_b50_Shader_Dx11.h"
 
 #include "shaders/OPTI_SHARPEN_FP32_Shader.h"
+#include "shaders/OPTI_SHARPEN_NV4P2_B50_FP32_Shader.h"
 
 #include <Config.h>
 
@@ -249,13 +251,28 @@ bool RCAS_Dx11::EnsureNeuralShader(SharpenShader InShader, OptiVariant InVariant
     {
         shaderName = std::format("OptiSharpen ({})", OptiVariantName(InVariant));
 
-        // GetOptiVariant gives only the fp32 ones on Dx11
-        const bool crisp = IsCrisp(InVariant);
-        bytecode = crisp ? opti_sharpen_fp32_crisp_cso : opti_sharpen_fp32_natural_cso;
-        bytecodeSize = crisp ? sizeof(opti_sharpen_fp32_crisp_cso) : sizeof(opti_sharpen_fp32_natural_cso);
+        const std::string* code = &optiSharpenFp32Code;
+
+        // Dx11 runs the fp32 shaders
+        switch (InVariant)
+        {
+        case OptiVariant::Crisp:
+            bytecode = opti_sharpen_fp32_crisp_cso;
+            bytecodeSize = sizeof(opti_sharpen_fp32_crisp_cso);
+            break;
+        case OptiVariant::B50:
+            bytecode = opti_sharpen_fp32_b50_cso;
+            bytecodeSize = sizeof(opti_sharpen_fp32_b50_cso);
+            code = &optiSharpenNv4p2B50Fp32Code;
+            break;
+        default:
+            bytecode = opti_sharpen_fp32_natural_cso;
+            bytecodeSize = sizeof(opti_sharpen_fp32_natural_cso);
+            break;
+        }
 
         // The runtime compiled one gets the preset the way the precompiled ones do
-        source = std::format("#define OPTI_MODEL {}\n", crisp ? 1 : 0) + optiSharpenFp32Code;
+        source = std::format("#define OPTI_MODEL {}\n", OptiModel(InVariant)) + *code;
     }
 
     LOG_INFO("[{0}] Creating {1} sharpening shader", _name, shaderName);
@@ -360,7 +377,7 @@ bool RCAS_Dx11::Dispatch(ID3D11Device* InDevice, ID3D11DeviceContext* InContext,
 
     // Read once, the menu can change it meanwhile. FillMotionConstants takes the shader's Model from it.
     _optiModel = OptiModelSetting();
-    const auto optiVariant = GetOptiVariant(_optiModel, true);
+    const auto optiVariant = (OptiVariant) _optiModel;
 
     // Neural shaders fall back to plain RCAS when their shader can't be created
     const bool isNeural = sharpnessShader == SharpenShader::BabaNeural || sharpnessShader == SharpenShader::OptiSharpen;

@@ -8046,19 +8046,19 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                     ScopedIndent indent {};
                     ImGui::Spacing();
 
-                    const char* optiModels[] = { "Natural D10", "Crisp D10 p50", "Natural D10 (fp16 packed)",
-                                                 "Crisp D10 p50 (fp16 packed)" };
-                    int optiModel = std::clamp(config->OptiSharpenModel.value_or_default(), 0, 3);
+                    const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50" };
+                    int optiModel = std::clamp(config->OptiSharpenModel.value_or_default(), 0, 2);
 
                     if (ImGui::Combo("Model", &optiModel, optiModels, IM_ARRAYSIZE(optiModels)))
                         config->OptiSharpenModel = optiModel;
 
                     ShowTooltip("Natural D10 (default): Natural sharpening.\n"
+                                "B50-E1: Natural, blended with a model taught by DLSS M, fewer dark outlines.\n"
+                                "Weaker on XeSS / DLSS, reaches twice the usual strength at the top of the slider.\n"
                                 "Crisp D10 p50: Stronger.\n"
-                                "(fp16 packed): The same networks in half precision, written for packed math.\n"
-                                "Faster on Dx12 / Vulkan, Dx11 runs them in fp32.\n"
+                                "Dx11 runs them in fp32, Dx12 / Vulkan in half precision written for packed math.\n"
                                 "All use a 25 tap (5x5) window and overshoot the local range by up to 15%.\n"
-                                "Each model scales the strength, the top of the slider is its best point.");
+                                "Each model scales the strength (Natural x0.85, B50-E1 x2.0, Crisp x1.075).");
 
                     const char* optiViews[] = { "Normal", "Sharpening map", "Change magnitude" };
                     int optiView = std::clamp(config->OptiSharpenDebugView.value_or_default(), 0, 2);

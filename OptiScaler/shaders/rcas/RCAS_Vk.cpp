@@ -9,8 +9,7 @@
 #include "precompile/baba_neural_sharpen_Shader_Vk.h"
 #include "precompile/opti_sharpen_fp16p_crisp_Shader_Vk.h"
 #include "precompile/opti_sharpen_fp16p_natural_Shader_Vk.h"
-#include "precompile/opti_sharpen_fp32_crisp_Shader_Vk.h"
-#include "precompile/opti_sharpen_fp32_natural_Shader_Vk.h"
+#include "precompile/opti_sharpen_fp16p_b50_Shader_Vk.h"
 
 RCAS_Vk::RCAS_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevice InPhysicalDevice)
     : Shader_Vk(InName, InDevice, InPhysicalDevice)
@@ -247,16 +246,14 @@ bool RCAS_Vk::EnsureOptiPipeline(OptiVariant InVariant)
 
     auto assign = [&code](const auto& spv) { code.assign(spv, spv + sizeof(spv)); };
 
+    // Vulkan runs the fp16 packed shaders
     switch (InVariant)
     {
-    case OptiVariant::Fp32Natural:
-        assign(opti_sharpen_fp32_natural_spv);
-        break;
-    case OptiVariant::Fp32Crisp:
-        assign(opti_sharpen_fp32_crisp_spv);
-        break;
-    case OptiVariant::Fp16PackedNatural:
+    case OptiVariant::Natural:
         assign(opti_sharpen_fp16p_natural_spv);
+        break;
+    case OptiVariant::B50:
+        assign(opti_sharpen_fp16p_b50_spv);
         break;
     default:
         assign(opti_sharpen_fp16p_crisp_spv);
@@ -361,7 +358,7 @@ bool RCAS_Vk::Dispatch(VkDevice InDevice, VkCommandBuffer InCmdList, RcasConstan
 
     // Read once, the menu can change it meanwhile. FillMotionConstants takes the shader's Model from it.
     _optiModel = OptiModelSetting();
-    const auto optiVariant = GetOptiVariant(_optiModel, false);
+    const auto optiVariant = (OptiVariant) _optiModel;
 
     // No pipeline for the neural shader, plain RCAS instead
     if ((sharpnessShader == SharpenShader::BabaNeural && _pipelineBaba == VK_NULL_HANDLE) ||
