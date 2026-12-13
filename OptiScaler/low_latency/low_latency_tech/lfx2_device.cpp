@@ -389,6 +389,11 @@ void Lfx2Device::dx12_end_implicit_frame()
             return;
 
         last_present_frame_id = present_frame_id;
+
+        // Frame generation presents from its own thread, the sleep of the next game frame can already have queued it.
+        // Ending that one here leaves every later frame without its GPU work, and the pacing with a stale frame time.
+        if (implicit_frame == nullptr && reflex.implicit_context().queued_frames() <= 1)
+            return;
     }
 
     dx12_begin_implicit_frame_locked(true);

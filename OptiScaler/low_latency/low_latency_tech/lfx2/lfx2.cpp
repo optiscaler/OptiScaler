@@ -530,6 +530,12 @@ FramePtr ImplicitContext::dequeue(bool critical)
     return frame;
 }
 
+size_t ImplicitContext::queued_frames()
+{
+    std::scoped_lock lock(mutex);
+    return frame_queue.size();
+}
+
 void ImplicitContext::reset()
 {
     std::scoped_lock lock(mutex);

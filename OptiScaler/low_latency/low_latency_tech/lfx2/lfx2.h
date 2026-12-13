@@ -219,6 +219,7 @@ class ImplicitContext
     std::pair<FramePtr, Timestamp> enqueue(Timestamp not_before);
     // nullptr when there's none, critical: a present needs one, resets if there's none
     FramePtr dequeue(bool critical);
+    size_t queued_frames();
     // The swapchain changed
     void reset();
     void clear_queue();
