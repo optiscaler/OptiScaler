@@ -105,8 +105,24 @@ void VKAPI_CALL InputReflexVk::GetLatencyTimings(VkDevice device, VkSwapchainKHR
     }
 
     FrameReport reports[NVAPI_BUFFER_SIZE] {};
-    auto result = InputCommon::get_frame_reports(Context(_ReturnAddress()), (IUnknown*) device, reports);
-    LogResult(result, "get_frame_reports");
+    auto result = InputResult::NotEnoughReports;
+
+    // LatencyFleX 2's own, with the GPU's times. Oldest first, all zero until it has enough frames.
+    NV_LATENCY_RESULT_PARAMS lfx2Reports {};
+    lfx2Reports.version = NV_LATENCY_RESULT_PARAMS_VER;
+    static_assert(sizeof(lfx2Reports.frameReport) == sizeof(reports));
+
+    if (InputCommon::active_output() == LowLatencyMode::LatencyFlex2 && InputCommon::output_latency(&lfx2Reports) &&
+        lfx2Reports.frameReport[NVAPI_BUFFER_SIZE - 1].frameID != 0)
+    {
+        std::memcpy(reports, lfx2Reports.frameReport, sizeof(reports));
+        result = InputResult::Ok;
+    }
+    else
+    {
+        result = InputCommon::get_frame_reports(Context(_ReturnAddress()), (IUnknown*) device, reports);
+        LogResult(result, "get_frame_reports");
+    }
 
     // Oldest first, the empty ones are at the start
     uint32_t available = 0;

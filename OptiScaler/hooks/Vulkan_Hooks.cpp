@@ -44,6 +44,7 @@
 #include <low_latency/input/input_common.h>
 #include <low_latency/input/input_reflex_vk.h>
 #include <low_latency/input/input_antilag_vk.h>
+#include <low_latency/low_latency_tech/lfx2_device.h>
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -56,6 +57,10 @@ static HWND _hwnd = nullptr;
 // Devices created while hooked, their destroy goes through the hook too
 static std::mutex _hookedDevicesMutex;
 static std::unordered_set<uint64_t> _hookedDevices;
+
+// The game's own devices, for LatencyFleX 2
+static std::mutex _gameDevicesMutex;
+static std::unordered_map<VkDevice, struct VulkanHooks::GameDevice> _gameDevices;
 
 static std::mutex _vkApiVersionMutex;
 static std::unordered_map<VkInstance, uint32_t> _instanceApiVersions;
@@ -269,6 +274,7 @@ static bool FromFGOutput(void* returnAddress)
 static VkResult FGOutputQueuePresent(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
 {
     MenuCommon::FGOutputPresent();
+    Lfx2Device::vk_driver_present();
     return o_QueuePresentKHR(queue, pPresentInfo);
 }
 
@@ -335,6 +341,125 @@ static bool TimelineSemaphoresEnabled(const VkDeviceCreateInfo* pCreateInfo)
     }
 
     return false;
+}
+
+static bool Synchronization2Enabled(const VkDeviceCreateInfo* pCreateInfo)
+{
+    for (auto next = (const VkBaseInStructure*) pCreateInfo->pNext; next != nullptr; next = next->pNext)
+    {
+        if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES &&
+            ((const VkPhysicalDeviceVulkan13Features*) next)->synchronization2)
+        {
+            return true;
+        }
+
+        if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES &&
+            ((const VkPhysicalDeviceSynchronization2Features*) next)->synchronization2)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool HasExtension(const VkDeviceCreateInfo* pCreateInfo, const char* extension)
+{
+    return std::ranges::any_of(std::span(pCreateInfo->ppEnabledExtensionNames, pCreateInfo->enabledExtensionCount),
+                               [extension](const char* ext) { return std::strcmp(ext, extension) == 0; });
+}
+
+// LatencyFleX 2 reads its GPU timestamps back with calibrated timestamps. The extension goes after spoofing's list
+// into extensions, which has to outlive the create. false when nothing is added.
+static bool AddCalibratedTimestamps(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo,
+                                    std::vector<const char*>& extensions)
+{
+    if (HasExtension(&createInfo, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) ||
+        HasExtension(&createInfo, VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME))
+    {
+        return false;
+    }
+
+    std::vector<VkExtensionProperties> supported;
+    {
+        // The driver's, not the spoofed ones
+        ScopedSkipSpoofingThread skipSpoofingThread {};
+        uint32_t count = 0;
+
+        if (vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, nullptr) != VK_SUCCESS)
+            return false;
+
+        supported.resize(count);
+
+        if (vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, supported.data()) != VK_SUCCESS)
+            return false;
+
+        supported.resize(count);
+    }
+
+    const char* extension = nullptr;
+
+    for (auto name : { VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME, VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME })
+    {
+        if (std::ranges::any_of(supported, [name](const VkExtensionProperties& ext)
+                                { return std::strcmp(ext.extensionName, name) == 0; }))
+        {
+            extension = name;
+            break;
+        }
+    }
+
+    if (extension == nullptr)
+        return false;
+
+    LOG_INFO("Adding {} for LatencyFleX 2", extension);
+
+    extensions.assign(createInfo.ppEnabledExtensionNames,
+                      createInfo.ppEnabledExtensionNames + createInfo.enabledExtensionCount);
+    extensions.push_back(extension);
+
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+    createInfo.ppEnabledExtensionNames = extensions.data();
+    return true;
+}
+
+// From the create info passed to the driver, while the features spoofing enabled are still set
+static void TrackGameDevice(VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device,
+                            const VkDeviceCreateInfo* pCreateInfo)
+{
+    struct VulkanHooks::GameDevice info {};
+    info.instance = instance;
+    info.physicalDevice = physicalDevice;
+    info.device = device;
+    info.timelineSemaphores = TimelineSemaphoresEnabled(pCreateInfo);
+    info.calibratedTimestamps = HasExtension(pCreateInfo, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) ||
+                                HasExtension(pCreateInfo, VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+    info.synchronization2 = Synchronization2Enabled(pCreateInfo);
+
+    // Queues with flags need vkGetDeviceQueue2
+    for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++)
+    {
+        const auto& queueInfo = pCreateInfo->pQueueCreateInfos[i];
+
+        if (queueInfo.flags != 0)
+            continue;
+
+        for (uint32_t index = 0; index < queueInfo.queueCount; index++)
+        {
+            VkQueue queue = VK_NULL_HANDLE;
+            vkGetDeviceQueue(device, queueInfo.queueFamilyIndex, index, &queue);
+
+            if (queue != VK_NULL_HANDLE)
+                info.queues.emplace_back(queue, queueInfo.queueFamilyIndex);
+        }
+    }
+
+    LOG_INFO("Game device {:X}, timeline semaphores: {}, calibrated timestamps: {}, synchronization2: {}, queues: {}",
+             (size_t) device, info.timelineSemaphores, info.calibratedTimestamps, info.synchronization2,
+             info.queues.size());
+
+    std::scoped_lock lock(_gameDevicesMutex);
+    _gameDevices[device] = std::move(info);
 }
 
 // Forward declaration
@@ -852,6 +977,13 @@ static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAll
 
         ReflexHooks::deviceDestroyed(device);
         InputCommon::vk_device_destroyed(device);
+
+        // After the low latency output released its objects on the device
+        {
+            std::scoped_lock lock(_gameDevicesMutex);
+            _gameDevices.erase(device);
+        }
+
         NVNGXVkDeviceDestroyed(device);
         FfxApiVkDeviceDestroyed(device);
         FSR2VkDeviceDestroyed(device);
@@ -912,12 +1044,16 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     IFGFeature_Vk* fg = nullptr;
     VulkanDeviceFeatureState fgFeatures(&localCreateInfo, getPhysicalDeviceFeatures2);
 
+    // The game's own device, FG and LatencyFleX 2 need its timeline semaphores. Spoofing adds VK_KHR_timeline_semaphore
+    // for the feature struct below Vulkan 1.2.
+    const bool gameDevice = !State::Instance().vulkanSkipHooks && !State::Instance().creatingD3DDevice &&
+                            getPhysicalDeviceFeatures2 != nullptr && !IsDxgiBackedCaller(_ReturnAddress());
+    const bool timelineSemaphoresSupported = gameDevice && fgFeatures.EnableTimelineSemaphores(physicalDevice);
+
     // Before spoofing, which drops the extensions it only pretends to have
-    if (!State::Instance().vulkanSkipHooks && !State::Instance().creatingD3DDevice &&
-        getPhysicalDeviceFeatures2 != nullptr && !IsDxgiBackedCaller(_ReturnAddress()) &&
-        (fg = CreateFGFeature()) != nullptr)
+    if (gameDevice && (fg = CreateFGFeature()) != nullptr)
     {
-        if (fgFeatures.EnableTimelineSemaphores(physicalDevice))
+        if (timelineSemaphoresSupported)
         {
             fg->PrepareDevice(physicalDevice, localCreateInfo);
         }
@@ -931,6 +1067,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     VkResult result;
     bool timelineSemaphoresEnabled = false;
     bool antiLagFeatureEnabled = false;
+    std::vector<const char*> lfx2Extensions;
     {
         VulkanDeviceFeatureState deviceFeatures(&localCreateInfo, getPhysicalDeviceFeatures2);
         VulkanDeviceFeatureState* featureState = nullptr;
@@ -955,7 +1092,25 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             }
         }
 
+        const uint32_t extensionCount = localCreateInfo.enabledExtensionCount;
+        const auto extensionNames = localCreateInfo.ppEnabledExtensionNames;
+        const bool lfx2Added = gameDevice && timelineSemaphoresEnabled &&
+                               AddCalibratedTimestamps(physicalDevice, localCreateInfo, lfx2Extensions);
+
         result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
+
+        if (result != VK_SUCCESS && lfx2Added)
+        {
+            LOG_WARN("vkCreateDevice failed with the calibrated timestamps extension: {}, retrying without it",
+                     (int) result);
+
+            localCreateInfo.enabledExtensionCount = extensionCount;
+            localCreateInfo.ppEnabledExtensionNames = extensionNames;
+            result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
+        }
+
+        if (result == VK_SUCCESS && gameDevice)
+            TrackGameDevice(physicalDeviceInstance, physicalDevice, *pDevice, &localCreateInfo);
     }
 
     if (result == VK_SUCCESS && !State::Instance().creatingD3DDevice &&
@@ -1242,17 +1397,25 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
         }
     }
 
+    // The frame's GPU work ends here, before the FG output's. dxvk/vkd3d-proton's frames are LatencyFleX 2's D3D ones.
+    if (!dxgiBacked)
+        Lfx2Device::vk_game_present(queue);
+
     // original call
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     VkResult result;
 
     if (fgPresent)
     {
+        // The FG output's presents are counted in FGOutputQueuePresent
         ScopedFGCall fgCall {};
         result = fg->QueuePresent(queue, &localPresentInfo);
     }
     else
     {
+        if (!dxgiBacked)
+            Lfx2Device::vk_driver_present();
+
         result = o_QueuePresentKHR(queue, &localPresentInfo);
     }
 
@@ -1526,6 +1689,7 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
 
         _gameSwapchain = *pSwapchain;
         State::Instance().vkPresentModeChanged = false;
+        Lfx2Device::vk_swapchain_changed();
 
         auto hwnd = VulkanHooks::SurfaceWindow(pCreateInfo->surface);
         MenuOverlayVk::CreateSwapchain(device, _PD, _instance, hwnd != nullptr ? hwnd : _hwnd, pCreateInfo, pAllocator,
@@ -1850,6 +2014,28 @@ HWND VulkanHooks::SurfaceWindow(VkSurfaceKHR surface)
 VkDevice VulkanHooks::GameDevice() { return _device; }
 
 VkPhysicalDevice VulkanHooks::GamePhysicalDevice() { return _device != VK_NULL_HANDLE ? _PD : VK_NULL_HANDLE; }
+
+bool VulkanHooks::GetGameDevice(VkDevice device, struct GameDevice& info)
+{
+    std::scoped_lock lock(_gameDevicesMutex);
+
+    auto it = _gameDevices.find(device);
+    if (it == _gameDevices.end())
+        return false;
+
+    info = it->second;
+    return true;
+}
+
+bool VulkanHooks::Lfx2Capable()
+{
+    std::scoped_lock lock(_gameDevicesMutex);
+
+    return std::ranges::any_of(_gameDevices, [](const auto& entry)
+                               { return entry.second.timelineSemaphores && entry.second.calibratedTimestamps; });
+}
+
+bool VulkanHooks::InFGCall() { return _inFGCall; }
 
 PFN_vkVoidFunction VulkanHooks::GetDeviceProcAddr(VkDevice device, const char* pName)
 {

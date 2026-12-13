@@ -7738,7 +7738,6 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
         lowLatencyOutput[(uint32_t) LowLatencyMode::XeLL].hidden =
             !outputForced && !optiXefg && (vulkan || api == API::DX11);
         lowLatencyOutput[(uint32_t) LowLatencyMode::AntiLagVk].hidden = !vulkan;
-        lowLatencyOutput[(uint32_t) LowLatencyMode::LatencyFlex2].hidden = vulkan;
 
         auto disable = [](MenuOption<LowLatencyMode>& option, bool condition, const char* reason)
         {
@@ -7757,7 +7756,8 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
 
         lowLatencyOutput[(uint32_t) LowLatencyMode::Auto].label = "Auto";
         lowLatencyOutput[(uint32_t) LowLatencyMode::Auto].tooltip =
-            vulkan             ? "The GPU's own: AntiLag on AMD, Reflex on Nvidia, LatencyFlex otherwise"
+            vulkan             ? "The GPU's own: AntiLag on AMD, Reflex on Nvidia, otherwise LatencyFleX 2 "
+                                 "(LatencyFlex without the device features it needs)"
             : api == API::DX11 ? "LatencyFleX 2 on DXVK without Nvidia's Reflex, otherwise the GPU's own: "
                                  "AntiLag 2 on AMD, Reflex on Nvidia, LatencyFlex otherwise"
                                : "LatencyFleX 2 on vkd3d-proton without Nvidia's Reflex, otherwise the GPU's own: "

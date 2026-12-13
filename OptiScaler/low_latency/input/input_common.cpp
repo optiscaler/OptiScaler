@@ -114,7 +114,7 @@ bool InputCommon::init_tech(IUnknown* pDevice, API api, LowLatencyMode desiredMo
             isInitialized = try_init(std::make_shared<LatencyFlex>(), "LatencyFlex");
             break;
         case LowLatencyMode::LatencyFlex2:
-            isInitialized = try_init(std::make_shared<LatencyFlex2>(), "LatencyFleX 2");
+            isInitialized = try_init(std::make_shared<LatencyFlex2>(api), "LatencyFleX 2");
             break;
         case LowLatencyMode::FpsLimiter:
             isInitialized = try_init(std::make_shared<FpsLimiter>(), "FPS Limiter");
@@ -156,7 +156,7 @@ LowLatencyMode InputCommon::default_output(API api)
     // TODO: add avaliableOutput, somehow ?
     auto vendorId = IdentifyGpu::getPrimaryGpu().vendorId;
 
-    // Only the device's extensions, there's no XeLL for Vulkan
+    // Only the device's extensions, there's no XeLL for Vulkan. LatencyFleX 2 needs the device's features.
     if (api == API::Vulkan)
     {
         if (vendorId == VendorId::AMD && VulkanHooks::o_vkAntiLagUpdateAMD != nullptr)
@@ -164,6 +164,9 @@ LowLatencyMode InputCommon::default_output(API api)
 
         if (driver_reflex_available(api))
             return LowLatencyMode::Reflex;
+
+        if (output_unavailable(LowLatencyMode::LatencyFlex2, api) == nullptr)
+            return LowLatencyMode::LatencyFlex2;
 
         return LowLatencyMode::LatencyFlex;
     }
@@ -200,7 +203,11 @@ const char* InputCommon::output_unavailable(LowLatencyMode output, API api)
     if (output == LowLatencyMode::LatencyFlex2)
     {
         if (api == API::Vulkan)
-            return "D3D11 and D3D12 only";
+        {
+            return VulkanHooks::Lfx2Capable()
+                       ? nullptr
+                       : "Needs timeline semaphores and calibrated timestamps on the game's device";
+        }
 
         // D3D11 is timed through DXVK's Vulkan device, D3D12 on any D3D12
         if (api == API::DX11 && !IdentifyGpu::getPrimaryGpu().dxgiIsDxvk)
@@ -230,9 +237,6 @@ LowLatencyMode InputCommon::for_api(LowLatencyMode mode, API api)
         return LowLatencyMode::AntiLag2;
 
     if (api != API::DX12 && mode == LowLatencyMode::XeLL)
-        return default_output(api);
-
-    if (api == API::Vulkan && mode == LowLatencyMode::LatencyFlex2)
         return default_output(api);
 
     return mode;
@@ -723,6 +727,11 @@ InputResult InputCommon::set_marker(const InputContext& inputContext, IUnknown* 
         if (auto own = xefg_xell.load())
             own->set_marker(pDevice, marker_params);
     }
+
+    // LatencyFleX 2 paces explicitly from the first simulation start on and then needs every marker of each frame.
+    // Inputs that don't send them all leave it on implicit pacing from their sleep calls.
+    if (activeOutput == LowLatencyMode::LatencyFlex2 && inputContext.markerMode != InputMarkerMode::FullMarkers)
+        return InputResult::Ok;
 
     // Markers without a frame id only let AntiLag 2 and LatencyFlex follow the sleep calls, Reflex and XeLL use ids
     if (marker_params.frame_id == 0 &&
@@ -1678,7 +1687,17 @@ void InputCommon::vk_device_destroyed(void* device)
     {
         auto tech = currently_active_tech.load();
 
-        return tech != nullptr && tech->get_tech_context() == device &&
+        if (tech == nullptr)
+            return false;
+
+        // LatencyFleX 2's context is its Lfx2Device
+        if (tech->get_mode() == LowLatencyMode::LatencyFlex2)
+        {
+            auto lfx2 = static_cast<Lfx2Device*>(tech->get_tech_context());
+            return lfx2 != nullptr && lfx2->uses_vk_device((VkDevice) device);
+        }
+
+        return tech->get_tech_context() == device &&
                (tech->get_mode() == LowLatencyMode::Reflex || tech->get_mode() == LowLatencyMode::AntiLagVk);
     };
 

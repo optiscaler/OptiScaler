@@ -3,7 +3,9 @@
 
 #include <State.h>
 #include <detours/detours.h>
+#include <hooks/Vulkan_Hooks.h>
 
+#include <algorithm>
 #include <unordered_set>
 #include <vector>
 
@@ -11,6 +13,7 @@ namespace
 {
 constexpr uint32_t MARKER_RENDERSUBMIT_START = 2;
 constexpr uint32_t MARKER_RENDERSUBMIT_END = 3;
+constexpr uint32_t MARKER_PRESENT_START = 4;
 constexpr uint32_t MARKER_OUT_OF_BAND_PRESENT_START = 10;
 constexpr uint32_t MARKER_OUT_OF_BAND_PRESENT_END = 11;
 
@@ -29,22 +32,97 @@ std::atomic<std::shared_ptr<Lfx2Device>> active_instance;
 std::mutex out_of_band_mutex;
 std::unordered_set<ID3D12CommandQueue*> out_of_band_queues;
 
+// Presents in a row with most of the frame's submissions on another queue that make it the tracked one
+constexpr uint32_t QUEUE_SWITCH_PRESENTS = 8;
+
 using PFN_ExecuteCommandLists = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
 PFN_ExecuteCommandLists o_ExecuteCommandLists = nullptr;
-PFN_vkQueueSubmit2 o_QueueSubmit2 = nullptr;
-PFN_vkQueuePresentKHR o_QueuePresentKHR = nullptr;
 std::mutex hook_mutex;
 
-template <typename T> void detour(T& original, void* hook, const char* name)
+// A Vulkan device function, detoured once for the process at the address the device gave
+template <typename T> struct DeviceHook
+{
+    PFN_vkVoidFunction target = nullptr;
+    T original = nullptr;
+};
+
+DeviceHook<PFN_vkQueueSubmit> submit_hook;
+DeviceHook<PFN_vkQueueSubmit2> submit2_hook;
+DeviceHook<PFN_vkQueueSubmit2> submit2_khr_hook; // Where a device's vkQueueSubmit2KHR isn't its vkQueueSubmit2
+DeviceHook<PFN_vkQueuePresentKHR> present_hook;
+
+template <typename T> bool detour(T& original, void* hook, const char* name)
 {
     DetourTransactionBegin();
     DetourUpdateThread(GetCurrentThread());
     DetourAttach(&(PVOID&) original, hook);
 
     if (DetourTransactionCommit() == NO_ERROR)
+    {
         LOG_INFO("LatencyFleX 2: hooked {}", name);
-    else
-        LOG_ERROR("LatencyFleX 2: can't hook {}", name);
+        return true;
+    }
+
+    LOG_ERROR("LatencyFleX 2: can't hook {}", name);
+    return false;
+}
+
+// true when the function at that address is detoured, by this call or an earlier one (DXVK and a native device in
+// one process, an output switch)
+template <typename T>
+bool hook_device_function(DeviceHook<T>& hook, PFN_vkVoidFunction target, void* detour_function, const char* name)
+{
+    if (target == nullptr)
+        return false;
+
+    if (hook.target != nullptr)
+    {
+        if (hook.target != target)
+            LOG_ERROR("LatencyFleX 2: {} of another driver is hooked already", name);
+
+        return hook.target == target;
+    }
+
+    hook.original = (T) target;
+
+    if (!detour(hook.original, detour_function, name))
+    {
+        hook.original = nullptr;
+        return false;
+    }
+
+    hook.target = target;
+    return true;
+}
+
+bool hook_submit2(PFN_vkVoidFunction target, void* detour_function, void* detour_function_khr)
+{
+    if (target != nullptr && (target == submit2_hook.target || target == submit2_khr_hook.target))
+        return true;
+
+    if (submit2_hook.target == nullptr)
+        return hook_device_function(submit2_hook, target, detour_function, "vkQueueSubmit2");
+
+    return hook_device_function(submit2_khr_hook, target, detour_function_khr, "vkQueueSubmit2KHR");
+}
+
+// The first batch takes the timestamp command buffer in front of its own. Not one with per command buffer device
+// masks or a protected one.
+bool can_extend(const VkSubmitInfo& info)
+{
+    for (auto next = (const VkBaseInStructure*) info.pNext; next != nullptr; next = next->pNext)
+    {
+        if (next->sType == VK_STRUCTURE_TYPE_DEVICE_GROUP_SUBMIT_INFO)
+            return false;
+
+        if (next->sType == VK_STRUCTURE_TYPE_PROTECTED_SUBMIT_INFO &&
+            ((const VkProtectedSubmitInfo*) next)->protectedSubmit)
+        {
+            return false;
+        }
+    }
+
+    return true;
 }
 } // namespace
 
@@ -71,6 +149,15 @@ std::shared_ptr<Lfx2Device> Lfx2Device::create(IUnknown* device)
     }
 
     return initialized ? instance : nullptr;
+}
+
+std::shared_ptr<Lfx2Device> Lfx2Device::create(VkDevice device)
+{
+    if (device == VK_NULL_HANDLE)
+        return nullptr;
+
+    std::shared_ptr<Lfx2Device> instance(new Lfx2Device());
+    return instance->init_vulkan(device) ? instance : nullptr;
 }
 
 bool Lfx2Device::init_d3d12(ID3D12Device* device)
@@ -115,9 +202,11 @@ bool Lfx2Device::init_d3d11(ID3D11Device* device)
         return false;
     }
 
+    VkQueue queue = VK_NULL_HANDLE;
     interop->GetVulkanHandles(&vk_instance, &vk_physical_device, &vk_device);
-    interop->GetSubmissionQueue(&vk_queue, &vk_queue_family);
+    interop->GetSubmissionQueue(&queue, &vk_queue_family);
     interop->Release();
+    vk_queue.store(queue, std::memory_order_release);
 
     // DXVK loads winevulkan directly under Wine
     HMODULE loader = GetModuleHandleW(L"winevulkan.dll");
@@ -128,39 +217,79 @@ bool Lfx2Device::init_d3d11(ID3D11Device* device)
     if (loader != nullptr)
         vk_gipa = (PFN_vkGetInstanceProcAddr) GetProcAddress(loader, "vkGetInstanceProcAddr");
 
-    if (vk_gipa == nullptr || vk_device == VK_NULL_HANDLE || vk_queue == VK_NULL_HANDLE)
+    if (vk_gipa == nullptr || vk_device == VK_NULL_HANDLE || queue == VK_NULL_HANDLE)
     {
         LOG_ERROR("LatencyFleX 2: can't get DXVK's Vulkan device");
         return false;
     }
 
-    auto gdpa = (PFN_vkGetDeviceProcAddr) vk_gipa(vk_instance, "vkGetDeviceProcAddr");
+    vk_gdpa = (PFN_vkGetDeviceProcAddr) vk_gipa(vk_instance, "vkGetDeviceProcAddr");
+
+    if (vk_gdpa == nullptr)
+        return false;
 
     std::scoped_lock guard(hook_mutex);
 
-    if (o_QueueSubmit2 == nullptr && gdpa != nullptr)
+    bool submitHooked =
+        hook_submit2(vk_gdpa(vk_device, "vkQueueSubmit2"), (void*) &hkQueueSubmit2, (void*) &hkQueueSubmit2KHR);
+
+    if (!submitHooked)
     {
-        o_QueueSubmit2 = (PFN_vkQueueSubmit2) gdpa(vk_device, "vkQueueSubmit2");
-
-        if (o_QueueSubmit2 == nullptr)
-            o_QueueSubmit2 = (PFN_vkQueueSubmit2) gdpa(vk_device, "vkQueueSubmit2KHR");
-
-        if (o_QueueSubmit2 != nullptr)
-            detour(o_QueueSubmit2, (void*) &hkQueueSubmit2, "vkQueueSubmit2");
+        submitHooked =
+            hook_submit2(vk_gdpa(vk_device, "vkQueueSubmit2KHR"), (void*) &hkQueueSubmit2, (void*) &hkQueueSubmit2KHR);
     }
 
-    if (o_QueuePresentKHR == nullptr && gdpa != nullptr)
-    {
-        o_QueuePresentKHR = (PFN_vkQueuePresentKHR) gdpa(vk_device, "vkQueuePresentKHR");
+    bool presentHooked = hook_device_function(present_hook, vk_gdpa(vk_device, "vkQueuePresentKHR"),
+                                              (void*) &hkQueuePresentKHR, "vkQueuePresentKHR");
 
-        if (o_QueuePresentKHR != nullptr)
-            detour(o_QueuePresentKHR, (void*) &hkQueuePresentKHR, "vkQueuePresentKHR");
-    }
-
-    if (o_QueueSubmit2 == nullptr || o_QueuePresentKHR == nullptr)
+    if (!submitHooked || !presentHooked)
         return false;
 
     LOG_INFO("LatencyFleX 2: timing DXVK's Vulkan submissions");
+    return true;
+}
+
+bool Lfx2Device::init_vulkan(VkDevice device)
+{
+    api = Api::Vulkan;
+
+    struct VulkanHooks::GameDevice info;
+
+    if (!VulkanHooks::GetGameDevice(device, info))
+    {
+        LOG_INFO("LatencyFleX 2 needs a Vulkan device the game created through OptiScaler's hooks");
+        return false;
+    }
+
+    if (!info.timelineSemaphores || !info.calibratedTimestamps)
+    {
+        LOG_INFO("LatencyFleX 2 needs timeline semaphores and calibrated timestamps on the game's Vulkan device, "
+                 "timeline semaphores: {}, calibrated timestamps: {}",
+                 info.timelineSemaphores, info.calibratedTimestamps);
+        return false;
+    }
+
+    // Without OptiScaler's hooks
+    vk_gipa = &VulkanHooks::GetInstanceProcAddr;
+    vk_gdpa = &VulkanHooks::GetDeviceProcAddr;
+    vk_instance = info.instance;
+    vk_physical_device = info.physicalDevice;
+    vk_device = device;
+    vk_synchronization2 = info.synchronization2;
+    vk_queues = std::move(info.queues);
+    vk_submits = std::make_unique<std::atomic_uint32_t[]>(vk_queues.size());
+    vk_marked_submits = std::make_unique<std::atomic_uint32_t[]>(vk_queues.size());
+
+    std::scoped_lock guard(hook_mutex);
+
+    // The presents come from OptiScaler's Vulkan hooks. Only a device with synchronization2 has vkQueueSubmit2.
+    if (!hook_device_function(submit_hook, vk_gdpa(device, "vkQueueSubmit"), (void*) &hkQueueSubmit, "vkQueueSubmit"))
+        return false;
+
+    hook_submit2(vk_gdpa(device, "vkQueueSubmit2"), (void*) &hkQueueSubmit2, (void*) &hkQueueSubmit2KHR);
+    hook_submit2(vk_gdpa(device, "vkQueueSubmit2KHR"), (void*) &hkQueueSubmit2, (void*) &hkQueueSubmit2KHR);
+
+    LOG_INFO("LatencyFleX 2: timing the game's Vulkan submissions, synchronization2: {}", vk_synchronization2);
     return true;
 }
 
@@ -174,6 +303,14 @@ bool Lfx2Device::start_tracking_locked()
     if (is_tracking())
         return true;
 
+    // Native Vulkan times the queue the game submits its frames to, its context comes with the next present
+    // (vk_game_present_locked)
+    if (api == Api::Vulkan)
+    {
+        vk_wanted = true;
+        return true;
+    }
+
     if (api == Api::D3D12 && dx12 == nullptr && (dx12 = lfx2::Dx12Context::create(device12)) == nullptr)
     {
         LOG_ERROR("LatencyFleX 2: can't create the D3D12 context");
@@ -181,8 +318,8 @@ bool Lfx2Device::start_tracking_locked()
     }
 
     if (api == Api::D3D11Vulkan && vk == nullptr &&
-        (vk = lfx2::VulkanContext::create(vk_gipa, vk_instance, vk_physical_device, vk_device, vk_queue_family)) ==
-            nullptr)
+        (vk = lfx2::VulkanContext::create(vk_gipa, vk_gdpa, vk_instance, vk_physical_device, vk_device, vk_queue_family,
+                                          true)) == nullptr)
     {
         LOG_ERROR("LatencyFleX 2: can't create the Vulkan context");
         return false;
@@ -235,6 +372,31 @@ void Lfx2Device::set_marker(uint64_t frame_id, uint32_t marker)
         return;
     }
 
+    // The game marks its present right before it calls it, the frame's GPU work ends there. The presents themselves
+    // can come later and more than once: the game's own DLSSG paces them from its thread, into the next frame's
+    // submissions.
+    if (api == Api::Vulkan && marker == MARKER_PRESENT_START)
+    {
+        std::scoped_lock guard(lock);
+        vk_present_marked = true;
+
+        if (vk_frame != nullptr)
+        {
+            vk->end_frame(vk_frame);
+            vk_frame.reset();
+        }
+
+        // The next submission starts the frame after this one. Frames up to it that no submission took would have
+        // every later frame take the GPU work of a newer one.
+        while (!vk_pending_frames.empty() && vk_pending_frames.front().first <= frame_id)
+            vk_pending_frames.pop_front();
+    }
+
+    // The thread that submits the frame's work between its render submit markers shows which queue is the game's
+    if (api == Api::Vulkan && (marker == MARKER_RENDERSUBMIT_START || marker == MARKER_RENDERSUBMIT_END))
+        vk_marker_thread.store(marker == MARKER_RENDERSUBMIT_START ? GetCurrentThreadId() : 0,
+                               std::memory_order_release);
+
     // Markers are tracked with low latency off too, for the reports
     auto frame = reflex.set_marker(frame_id, marker);
 
@@ -263,12 +425,12 @@ void Lfx2Device::set_marker(uint64_t frame_id, uint32_t marker)
         return;
     }
 
-    // DXVK submits the frame's work later from its own thread, the first submission after its previous present
-    // starts it (vk_begin_frame_locked)
+    // On Vulkan the first submission after the previous present starts the frame (vk_begin_frame_locked), DXVK
+    // submits the frame's work later from its own thread
     if (marker == MARKER_RENDERSUBMIT_START)
     {
         std::scoped_lock guard(lock);
-        vk_pending_frames.push_back(std::move(frame));
+        vk_pending_frames.emplace_back(frame_id, std::move(frame));
 
         // Frames that never reach a present (loading screens) don't hold up the later ones
         while (vk_pending_frames.size() > 4)
@@ -282,7 +444,8 @@ void Lfx2Device::swapchain_present()
 {
     auto self = active_instance.load();
 
-    if (self == nullptr)
+    // Native Vulkan presents come from the Vulkan hooks
+    if (self == nullptr || self->api == Api::Vulkan)
         return;
 
     if (self->api == Api::D3D12)
@@ -303,7 +466,86 @@ void Lfx2Device::swapchain_changed()
 {
     auto self = active_instance.load();
 
-    if (self == nullptr || !self->uses_implicit_frames())
+    if (self == nullptr || self->api == Api::Vulkan || !self->uses_implicit_frames())
+        return;
+
+    self->reflex.implicit_context().reset();
+}
+
+// From OptiScaler's Vulkan hooks
+
+void Lfx2Device::vk_game_present(VkQueue queue)
+{
+    auto self = active_instance.load();
+
+    if (self == nullptr || self->api != Api::Vulkan || queue == VK_NULL_HANDLE)
+        return;
+
+    std::scoped_lock guard(self->lock);
+    self->vk_game_present_locked();
+    self->log_stats();
+}
+
+// Once a second: what the pacing was given and what it did with it
+void Lfx2Device::log_stats()
+{
+    auto now = lfx2::timestamp_now();
+
+    if (now - stats_logged < 1'000'000'000)
+        return;
+
+    stats_logged = now;
+
+    auto& s = lfx2::stats;
+    auto take = [](auto& value) { return value.exchange(0, std::memory_order_relaxed); };
+    auto ms = [](uint64_t ns, uint32_t count) { return count != 0 ? (double) ns / count / 1e6 : 0.0; };
+
+    auto sleeps = take(s.sleeps);
+    auto timed = take(s.frames_timed);
+    auto sleepNs = take(s.sleep_ns);
+    auto gpuNs = take(s.gpu_ns);
+    auto activeNs = take(s.gpu_active_ns);
+    auto delayNs = take(s.queue_delay_ns);
+    auto firstDelayNs = take(s.first_delay_ns);
+    auto maxDelayNs = take(s.max_delay_ns);
+    auto idleNs = take(s.gpu_idle_ns);
+    auto retired = take(s.retired);
+    auto simNs = take(s.sim_ns);
+    auto simToSubmitNs = take(s.sim_to_submit_ns);
+    auto submitNs = take(s.submit_ns);
+    auto submitToGpuNs = take(s.submit_to_gpu_ns);
+    auto gpuSpanNs = take(s.gpu_span_ns);
+    auto totalNs = take(s.total_ns);
+
+    LOG_DEBUG("LatencyFleX 2 stats: enabled {}, explicit {}, frames {}, sleeps {} (skipped {}) avg {:.2f} ms, "
+              "timed frames {} (untimed {}), submissions {} (in frames {}), avg GPU {:.2f} ms, active {:.2f} ms, "
+              "queue delay {:.2f} ms, predicted {:.2f} ms, reference delay {:.2f} ms, error {:.2f} ms, in flight {}, "
+              "pending {}",
+              reflex.is_enabled(), !uses_implicit_frames(), take(s.frames_started), sleeps, take(s.sleeps_skipped),
+              ms(sleepNs, sleeps), timed, take(s.frames_untimed), take(s.submissions), take(s.frame_submissions),
+              ms(gpuNs, timed), ms(activeNs, timed), ms(delayNs, timed), s.predicted_duration.load() / 1e6,
+              s.reference_delay.load() / 1e6, s.error.load() / 1e6, s.in_flight.load(), vk_pending_frames.size());
+
+    LOG_DEBUG("LatencyFleX 2 stages: GPU idle {:.2f} ms, submission delay first {:.2f} ms, longest {:.2f} ms, retired "
+              "frames {}, "
+              "simulation {:.2f} ms, to render submit {:.2f} ms, render submit {:.2f} ms, its start to GPU start "
+              "{:.2f} ms, GPU start to end {:.2f} ms, simulation start to GPU end {:.2f} ms",
+              ms(idleNs, timed), ms(firstDelayNs, timed), ms(maxDelayNs, timed), retired, ms(simNs, retired),
+              ms(simToSubmitNs, retired), ms(submitNs, retired), ms(submitToGpuNs, retired), ms(gpuSpanNs, retired),
+              ms(totalNs, retired));
+}
+
+void Lfx2Device::vk_driver_present()
+{
+    if (auto self = active_instance.load(); self != nullptr && self->api == Api::Vulkan)
+        self->notify_present();
+}
+
+void Lfx2Device::vk_swapchain_changed()
+{
+    auto self = active_instance.load();
+
+    if (self == nullptr || self->api != Api::Vulkan || !self->uses_implicit_frames())
         return;
 
     self->reflex.implicit_context().reset();
@@ -461,12 +703,38 @@ void STDMETHODCALLTYPE Lfx2Device::hkExecuteCommandLists(ID3D12CommandQueue* que
     self->dx12_execute(queue, count, lists);
 }
 
-// D3D11 on DXVK
+// D3D11 on DXVK and native Vulkan
 
 bool Lfx2Device::vk_tracks_queue(VkQueue queue) const
 {
-    return api == Api::D3D11Vulkan && queue == vk_queue && is_tracking() &&
-           State::Instance().swapchainInteropApi != SwapchainInteropApi::Dx11wDx12;
+    if (queue != vk_queue.load(std::memory_order_acquire) || !is_tracking())
+        return false;
+
+    // The FG output's own work in its present call doesn't belong to the game's frame
+    if (api == Api::Vulkan)
+        return !VulkanHooks::InFGCall();
+
+    return api == Api::D3D11Vulkan && State::Instance().swapchainInteropApi != SwapchainInteropApi::Dx11wDx12;
+}
+
+// Which of the device's queues the game's frames are submitted to, for vk_game_present_locked
+void Lfx2Device::vk_count_submit(VkQueue queue, uint32_t command_buffers)
+{
+    if (api != Api::Vulkan || VulkanHooks::InFGCall())
+        return;
+
+    for (size_t i = 0; i < vk_queues.size(); i++)
+    {
+        if (vk_queues[i].first != queue)
+            continue;
+
+        vk_submits[i].fetch_add(command_buffers, std::memory_order_relaxed);
+
+        if (vk_marker_thread.load(std::memory_order_acquire) == GetCurrentThreadId())
+            vk_marked_submits[i].fetch_add(command_buffers, std::memory_order_relaxed);
+
+        return;
+    }
 }
 
 void Lfx2Device::vk_begin_frame_locked()
@@ -480,7 +748,7 @@ void Lfx2Device::vk_begin_frame_locked()
     }
     else if (!vk_pending_frames.empty())
     {
-        vk_frame = std::move(vk_pending_frames.front());
+        vk_frame = std::move(vk_pending_frames.front().second);
         vk_pending_frames.pop_front();
     }
 
@@ -505,16 +773,158 @@ void Lfx2Device::vk_end_frame()
     }
 }
 
-VkResult Lfx2Device::vk_submit(VkQueue queue, uint32_t count, const VkSubmitInfo2* submits, VkFence fence)
+void Lfx2Device::vk_game_present_locked()
+{
+    if (!vk_wanted)
+        return;
+
+    // The queue with the frame's work isn't always the one that presents: the game's own DLSSG presents from
+    // Streamline's queue, which also gets about as many submissions. The command buffers submitted between the
+    // render submit markers on their thread decide, without those the queue with the most command buffers since the
+    // last present: the frame's work is many, the frame generation's and the overlay's a few.
+    size_t candidate = vk_queues.size();
+    uint32_t most = 0;
+    bool marked = false;
+
+    for (size_t i = 0; i < vk_queues.size(); i++)
+    {
+        auto markedCount = vk_marked_submits[i].exchange(0, std::memory_order_relaxed);
+        auto count = vk_submits[i].exchange(0, std::memory_order_relaxed);
+
+        // A transfer queue gets the marker thread's uploads while a level loads
+        if (std::find(vk_untimed_queues.begin(), vk_untimed_queues.end(), vk_queues[i].first) !=
+            vk_untimed_queues.end())
+        {
+            continue;
+        }
+
+        if (markedCount != 0 && (!marked || markedCount > most))
+        {
+            candidate = i;
+            most = markedCount;
+            marked = true;
+        }
+        else if (!marked && count > most)
+        {
+            candidate = i;
+            most = count;
+        }
+    }
+
+    auto tracked = vk_queue.load(std::memory_order_acquire);
+
+    if (candidate == vk_queues.size())
+    {
+        // No submissions since the last present, the game's own DLSSG presents twice per frame
+    }
+    else if (vk_queues[candidate].first == tracked)
+    {
+        vk_other_presents = 0;
+    }
+    else if (tracked == VK_NULL_HANDLE)
+    {
+        vk_use_queue_locked(vk_queues[candidate].first, marked);
+    }
+    else if (vk_queue_marked && !marked)
+    {
+        // The count also has OptiScaler's and Streamline's on the queue that presents
+    }
+    else if (vk_queues[candidate].first != vk_other_queue)
+    {
+        vk_other_queue = vk_queues[candidate].first;
+        vk_other_presents = 1;
+    }
+    else if (++vk_other_presents >= QUEUE_SWITCH_PRESENTS)
+    {
+        vk_use_queue_locked(vk_queues[candidate].first, marked);
+    }
+
+    // Without the context the frames are paced without their GPU times, nothing takes them at a submission
+    if (vk == nullptr)
+    {
+        if (uses_implicit_frames())
+            reflex.implicit_context().dequeue(false);
+        else if (!vk_pending_frames.empty())
+            vk_pending_frames.pop_front();
+
+        return;
+    }
+
+    // Frames with a present marker ended at it
+    if (vk_present_marked && !uses_implicit_frames())
+        return;
+
+    // A present without a frame started since the last one ends nothing: the game's own DLSSG presents more than
+    // once per game frame. Implicit frames don't pile up without the critical dequeue: the game submits work for
+    // each of its frames, and the first submission after a present takes the oldest queued one. One without any
+    // work leaves the queue a frame behind, the next one's submissions take it. More than 16 queued reset it.
+    if (vk_frame != nullptr)
+    {
+        vk->end_frame(vk_frame);
+        vk_frame.reset();
+    }
+}
+
+// The context signals a single timeline semaphore in the order its values are handed out, so it times a single
+// queue
+void Lfx2Device::vk_use_queue_locked(VkQueue queue, bool marked)
+{
+    auto it = std::find_if(vk_queues.begin(), vk_queues.end(), [queue](const auto& q) { return q.first == queue; });
+
+    if (it == vk_queues.end())
+        return;
+
+    // The current queue stays when the other one can't be timed
+    auto context = lfx2::VulkanContext::create(vk_gipa, vk_gdpa, vk_instance, vk_physical_device, vk_device, it->second,
+                                               vk_synchronization2);
+
+    if (context == nullptr)
+    {
+        LOG_INFO("LatencyFleX 2: can't time the Vulkan queue {:X} of family {}", (size_t) queue, it->second);
+        vk_untimed_queues.push_back(queue);
+        return;
+    }
+
+    if (vk_queue.load(std::memory_order_acquire) != VK_NULL_HANDLE)
+        LOG_INFO("LatencyFleX 2: the frame's work is on another Vulkan queue, timing that one");
+
+    // The old context waits for the submissions it handed out
+    tracking.store(false, std::memory_order_release);
+
+    if (vk_frame != nullptr)
+    {
+        vk->end_frame(vk_frame);
+        vk_frame.reset();
+    }
+
+    vk = std::move(context);
+
+    vk_queue.store(queue, std::memory_order_release);
+    vk_queue_marked = marked;
+    vk_queue_family = it->second;
+    vk_other_queue = VK_NULL_HANDLE;
+    vk_other_presents = 0;
+
+    tracking.store(true, std::memory_order_release);
+    LOG_INFO("LatencyFleX 2: timing the game's Vulkan queue {:X}, family {}, picked by its {}", (size_t) queue,
+             vk_queue_family, marked ? "submissions between the render submit markers" : "command buffer count");
+}
+
+VkResult Lfx2Device::vk_submit(PFN_vkQueueSubmit2 submit, VkQueue queue, uint32_t count, const VkSubmitInfo2* submits,
+                               VkFence fence)
 {
     std::scoped_lock guard(lock);
+
+    // The tracked queue can have changed while this waited
+    if (!vk_tracks_queue(queue))
+        return submit(queue, count, submits, fence);
 
     vk_begin_frame_locked();
 
     auto aux = vk->before_submit();
 
     if (!aux)
-        return o_QueueSubmit2(queue, count, submits, fence);
+        return submit(queue, count, submits, fence);
 
     // The timestamps go after the first submission's waits and with the last one's command buffers, the semaphore
     // signals the end of the last one
@@ -543,25 +953,116 @@ VkResult Lfx2Device::vk_submit(VkQueue queue, uint32_t count, const VkSubmitInfo
     last.signalSemaphoreInfoCount = (uint32_t) lastSignals.size();
     last.pSignalSemaphoreInfos = lastSignals.data();
 
-    return o_QueueSubmit2(queue, (uint32_t) infos.size(), infos.data(), fence);
+    return submit(queue, (uint32_t) infos.size(), infos.data(), fence);
+}
+
+VkResult Lfx2Device::vk_submit(PFN_vkQueueSubmit submit, VkQueue queue, uint32_t count, const VkSubmitInfo* submits,
+                               VkFence fence)
+{
+    std::scoped_lock guard(lock);
+
+    if (!vk_tracks_queue(queue))
+        return submit(queue, count, submits, fence);
+
+    vk_begin_frame_locked();
+
+    auto aux = vk->before_submit();
+
+    if (!aux)
+        return submit(queue, count, submits, fence);
+
+    // The begin timestamp goes after the first batch's waits, a batch of its own after the last one has the end
+    // timestamp and the semaphore signal. The game's batches keep their semaphores and pNext chains.
+    std::vector<VkSubmitInfo> infos(submits, submits + count);
+    std::vector<VkCommandBuffer> firstCommands;
+
+    auto& first = infos.front();
+    firstCommands.reserve(first.commandBufferCount + 1);
+    firstCommands.push_back(aux->submit_before);
+    firstCommands.insert(firstCommands.end(), first.pCommandBuffers, first.pCommandBuffers + first.commandBufferCount);
+    first.commandBufferCount = (uint32_t) firstCommands.size();
+    first.pCommandBuffers = firstCommands.data();
+
+    VkTimelineSemaphoreSubmitInfo timeline { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
+    timeline.signalSemaphoreValueCount = 1;
+    timeline.pSignalSemaphoreValues = &aux->signal_sem_value;
+
+    VkSubmitInfo after { VK_STRUCTURE_TYPE_SUBMIT_INFO, &timeline };
+    after.commandBufferCount = 1;
+    after.pCommandBuffers = &aux->submit_after;
+    after.signalSemaphoreCount = 1;
+    after.pSignalSemaphores = &aux->signal_sem;
+    infos.push_back(after);
+
+    return submit(queue, (uint32_t) infos.size(), infos.data(), fence);
+}
+
+VkResult VKAPI_CALL Lfx2Device::hkQueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits, VkFence fence)
+{
+    auto self = active_instance.load();
+
+    if (self != nullptr && submits != nullptr)
+    {
+        uint32_t buffers = 0;
+
+        for (uint32_t i = 0; i < count; i++)
+            buffers += submits[i].commandBufferCount;
+
+        self->vk_count_submit(queue, buffers);
+    }
+
+    if (self == nullptr || count == 0 || submits == nullptr || !can_extend(submits[0]) || !self->vk_tracks_queue(queue))
+        return submit_hook.original(queue, count, submits, fence);
+
+    return self->vk_submit(submit_hook.original, queue, count, submits, fence);
+}
+
+VkResult Lfx2Device::vk_hooked_submit(PFN_vkQueueSubmit2 submit, VkQueue queue, uint32_t count,
+                                      const VkSubmitInfo2* submits, VkFence fence)
+{
+    auto self = active_instance.load();
+
+    if (self != nullptr && submits != nullptr)
+    {
+        uint32_t buffers = 0;
+
+        for (uint32_t i = 0; i < count; i++)
+            buffers += submits[i].commandBufferInfoCount;
+
+        self->vk_count_submit(queue, buffers);
+    }
+
+    // The timestamps' command buffers aren't protected
+    if (self == nullptr || count == 0 || submits == nullptr ||
+        ((submits[0].flags | submits[count - 1].flags) & VK_SUBMIT_PROTECTED_BIT) != 0 || !self->vk_tracks_queue(queue))
+    {
+        return submit(queue, count, submits, fence);
+    }
+
+    return self->vk_submit(submit, queue, count, submits, fence);
 }
 
 VkResult VKAPI_CALL Lfx2Device::hkQueueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2* submits,
                                                VkFence fence)
 {
-    auto self = active_instance.load();
+    return vk_hooked_submit(submit2_hook.original, queue, count, submits, fence);
+}
 
-    if (self == nullptr || count == 0 || submits == nullptr || !self->vk_tracks_queue(queue))
-        return o_QueueSubmit2(queue, count, submits, fence);
-
-    return self->vk_submit(queue, count, submits, fence);
+VkResult VKAPI_CALL Lfx2Device::hkQueueSubmit2KHR(VkQueue queue, uint32_t count, const VkSubmitInfo2* submits,
+                                                  VkFence fence)
+{
+    return vk_hooked_submit(submit2_khr_hook.original, queue, count, submits, fence);
 }
 
 VkResult VKAPI_CALL Lfx2Device::hkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* info)
 {
-    // DXVK presents on its submission thread after the frame's submissions
-    if (auto self = active_instance.load(); self != nullptr && self->vk_tracks_queue(queue))
+    // DXVK presents on its submission thread after the frame's submissions, native presents come from the Vulkan
+    // hooks
+    if (auto self = active_instance.load();
+        self != nullptr && self->api == Api::D3D11Vulkan && self->vk_tracks_queue(queue))
+    {
         self->vk_end_frame();
+    }
 
-    return o_QueuePresentKHR(queue, info);
+    return present_hook.original(queue, info);
 }

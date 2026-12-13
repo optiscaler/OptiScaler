@@ -9,15 +9,23 @@ namespace
 {
 bool same_frame(const std::weak_ptr<Frame>& a, const FramePtr& b) { return !a.owner_before(b) && !b.owner_before(a); }
 
+// A GPU that idles less than this between two frames' work is saturated
+constexpr Interval GPU_IDLE_TARGET_NS = 2'000'000;
+// The wait reported per missing idle time. The pacing lengthens a frame by 15% of the wait it sees beyond its 2 ms
+// bias, and a frame has to get longer than the GPU's work by the idle time asked for: 1 ms of idle takes about 10 ms.
+constexpr Interval GPU_IDLE_GAIN = 10;
+// Frames further apart aren't consecutive work (loading, a paused game)
+constexpr Interval MAX_FRAME_CYCLE_NS = 100'000'000;
+
 // A semaphore value handed out but never signalled (a failed submission) doesn't hold up the rest for long
 constexpr uint64_t WAIT_TIMEOUT_NS = 5'000'000'000;
 } // namespace
 
-std::unique_ptr<VulkanContext> VulkanContext::create(PFN_vkGetInstanceProcAddr gipa, VkInstance instance,
-                                                     VkPhysicalDevice physical_device, VkDevice device,
-                                                     uint32_t queue_family_index)
+std::unique_ptr<VulkanContext> VulkanContext::create(PFN_vkGetInstanceProcAddr gipa, PFN_vkGetDeviceProcAddr gdpa,
+                                                     VkInstance instance, VkPhysicalDevice physical_device,
+                                                     VkDevice device, uint32_t queue_family_index,
+                                                     bool synchronization2)
 {
-    auto gdpa = (PFN_vkGetDeviceProcAddr) gipa(instance, "vkGetDeviceProcAddr");
     auto getProperties = (PFN_vkGetPhysicalDeviceProperties) gipa(instance, "vkGetPhysicalDeviceProperties");
     auto getQueueFamilies =
         (PFN_vkGetPhysicalDeviceQueueFamilyProperties) gipa(instance, "vkGetPhysicalDeviceQueueFamilyProperties");
@@ -43,16 +51,20 @@ std::unique_ptr<VulkanContext> VulkanContext::create(PFN_vkGetInstanceProcAddr g
     bool loaded = true;
     loaded &= load(vk.CreateQueryPool, "vkCreateQueryPool");
     loaded &= load(vk.DestroyQueryPool, "vkDestroyQueryPool");
-    loaded &= load(vk.ResetQueryPool, "vkResetQueryPool", "vkResetQueryPoolEXT");
+    loaded &= load(vk.CmdResetQueryPool, "vkCmdResetQueryPool");
     loaded &= load(vk.GetQueryPoolResults, "vkGetQueryPoolResults");
     loaded &= load(vk.CreateCommandPool, "vkCreateCommandPool");
     loaded &= load(vk.DestroyCommandPool, "vkDestroyCommandPool");
     loaded &= load(vk.AllocateCommandBuffers, "vkAllocateCommandBuffers");
     loaded &= load(vk.FreeCommandBuffers, "vkFreeCommandBuffers");
-    loaded &= load(vk.ResetCommandBuffer, "vkResetCommandBuffer");
     loaded &= load(vk.BeginCommandBuffer, "vkBeginCommandBuffer");
     loaded &= load(vk.EndCommandBuffer, "vkEndCommandBuffer");
-    loaded &= load(vk.CmdWriteTimestamp2, "vkCmdWriteTimestamp2", "vkCmdWriteTimestamp2KHR");
+
+    if (synchronization2)
+        loaded &= load(vk.CmdWriteTimestamp2, "vkCmdWriteTimestamp2", "vkCmdWriteTimestamp2KHR");
+    else
+        loaded &= load(vk.CmdWriteTimestamp, "vkCmdWriteTimestamp");
+
     loaded &= load(vk.CreateSemaphore, "vkCreateSemaphore");
     loaded &= load(vk.DestroySemaphore, "vkDestroySemaphore");
     loaded &= load(vk.WaitSemaphores, "vkWaitSemaphores", "vkWaitSemaphoresKHR");
@@ -82,6 +94,13 @@ std::unique_ptr<VulkanContext> VulkanContext::create(PFN_vkGetInstanceProcAddr g
     if (queue_family_index >= family_count || families[queue_family_index].timestampValidBits == 0)
     {
         LOG_ERROR("LFX2: The Vulkan queue has no timestamps");
+        return nullptr;
+    }
+
+    // vkCmdResetQueryPool needs one of them
+    if ((families[queue_family_index].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) == 0)
+    {
+        LOG_ERROR("LFX2: The Vulkan queue is neither graphics nor compute");
         return nullptr;
     }
 
@@ -145,7 +164,6 @@ bool VulkanContext::get_query(Query& query)
 
     query = free_queries.back();
     free_queries.pop_back();
-    vk.ResetQueryPool(device, query.pool, query.index, 1);
     return true;
 }
 
@@ -183,8 +201,15 @@ std::optional<VulkanSubmitAux> VulkanContext::before_submit()
         if (vk.BeginCommandBuffer(cmd, &begin) != VK_SUCCESS)
             return std::nullopt;
 
-        vk.CmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, submission.queries[i].pool,
-                              submission.queries[i].index);
+        auto& query = submission.queries[i];
+
+        // Reset on the queue, host query reset isn't enabled on every device
+        vk.CmdResetQueryPool(cmd, query.pool, query.index, 1);
+
+        if (vk.CmdWriteTimestamp2 != nullptr)
+            vk.CmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, query.pool, query.index);
+        else
+            vk.CmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query.pool, query.index);
 
         if (vk.EndCommandBuffer(cmd) != VK_SUCCESS)
             return std::nullopt;
@@ -263,11 +288,10 @@ bool VulkanContext::complete(Submission& submission, Timestamp& begin_ts, Timest
     for (auto& query : submission.queries)
         free_queries.push_back(query);
 
+    // Beginning them again resets them, in before_submit on the submitting thread. A reset from this thread would
+    // use the command pool while that thread's submission is in the driver with other buffers of the pool.
     for (auto buffer : submission.command_buffers)
-    {
-        vk.ResetCommandBuffer(buffer, 0);
         command_buffers.push_back(buffer);
-    }
 
     return success;
 }
@@ -285,9 +309,13 @@ void VulkanContext::handle(Message& message)
         Timestamp begin_ts = 0;
         Timestamp end_ts = 0;
 
-        if (!complete(*submission, begin_ts, end_ts) || !tracker)
+        bool completed = complete(*submission, begin_ts, end_ts);
+        stats.submissions += completed ? 1 : 0;
+
+        if (!completed || !tracker)
             return;
 
+        stats.frame_submissions++;
         auto& tr = *tracker;
         auto submission_ts = submission->submission_ts;
 
@@ -300,7 +328,17 @@ void VulkanContext::handle(Message& message)
         tr.end_ts = tr.end_ts ? std::max(*tr.end_ts, end_ts) : end_ts;
 
         Interval queueing_delay = last_finish > submission_ts ? last_finish - submission_ts : 0;
-        tr.queuing_delay = tr.queuing_delay ? std::min(*tr.queuing_delay, queueing_delay) : queueing_delay;
+
+        // How long the frame's first submission waited for the work ahead of it. The shortest wait of all its
+        // submissions is 0 as soon as one of them finds the queue idle, which a submission after a wait on the CPU
+        // (the upscaler's D3D12 interop) always does.
+        if (!tr.queuing_delay)
+        {
+            tr.first_delay = queueing_delay;
+            tr.queuing_delay = queueing_delay;
+        }
+
+        tr.max_delay = std::max(tr.max_delay, queueing_delay);
 
         auto from = std::max(last_finish, submission_ts);
         tr.duration += end_ts > from ? end_ts - from : 0;
@@ -314,8 +352,48 @@ void VulkanContext::handle(Message& message)
     if (!tracker || !same_frame(tracker->frame, frame))
     {
         tracker.reset();
+        stats.frames_untimed++;
         LOG_DEBUG("LFX2: Frame ended without a matching begin");
         return;
+    }
+
+    // A saturated GPU has frames waiting for it, but games often hold them where no submission waits: the threads
+    // ahead block inside their own stages until the stage after takes the frame, and the stages' times then look
+    // like work. Without a wait to measure the pacing would start frames faster than the GPU finishes them forever.
+    // The GPU's missing idle time between frames stands in for the wait, so the pacing backs off until the GPU
+    // just idles.
+    if (tracker->end_ts)
+    {
+        auto end = *tracker->end_ts;
+
+        if (last_frame_end != 0 && end > last_frame_end && end - last_frame_end < MAX_FRAME_CYCLE_NS)
+        {
+            auto cycle = end - last_frame_end;
+            auto idle = cycle > tracker->duration ? cycle - tracker->duration : 0;
+            stats.gpu_idle_ns += idle;
+
+            if (idle < GPU_IDLE_TARGET_NS)
+            {
+                auto saturated = GPU_IDLE_GAIN * (GPU_IDLE_TARGET_NS - idle);
+                tracker->queuing_delay = std::max(tracker->queuing_delay.value_or(0), saturated);
+            }
+        }
+
+        last_frame_end = end;
+    }
+
+    if (tracker->begin_ts)
+    {
+        stats.frames_timed++;
+        stats.gpu_ns += tracker->duration;
+        stats.gpu_active_ns += tracker->gpu_active;
+        stats.queue_delay_ns += tracker->queuing_delay.value_or(0);
+        stats.first_delay_ns += tracker->first_delay;
+        stats.max_delay_ns += tracker->max_delay;
+    }
+    else
+    {
+        stats.frames_untimed++;
     }
 
     if (tracker->begin_ts)

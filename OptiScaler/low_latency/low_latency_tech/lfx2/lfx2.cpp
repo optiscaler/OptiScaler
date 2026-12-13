@@ -140,6 +140,19 @@ void ReportLog::record_retired(const RetiredFrame& frame)
         retired.pop_front();
 
     retired.push_back(frame);
+
+    if (frame.sim_start != 0 && frame.sim_end >= frame.sim_start && frame.render_submit_start >= frame.sim_end &&
+        frame.render_submit_end >= frame.render_submit_start && frame.gpu_start >= frame.render_submit_start &&
+        frame.gpu_end >= frame.gpu_start)
+    {
+        stats.retired++;
+        stats.sim_ns += frame.sim_end - frame.sim_start;
+        stats.sim_to_submit_ns += frame.render_submit_start - frame.sim_end;
+        stats.submit_ns += frame.render_submit_end - frame.render_submit_start;
+        stats.submit_to_gpu_ns += frame.gpu_start - frame.render_submit_start;
+        stats.gpu_span_ns += frame.gpu_end - frame.gpu_start;
+        stats.total_ns += frame.gpu_end - frame.sim_start;
+    }
 }
 
 template <typename F> void ReportLog::update_present(uint64_t frame_id, F update)
@@ -416,6 +429,11 @@ std::pair<FramePtr, Timestamp> Context::prepare_frame_locked(Timestamp not_befor
     for (const auto& [section, estimator] : bandwidth_estimator)
         predicted_duration = std::max(predicted_duration, (uint64_t) std::max(estimator.get(), 0.));
 
+    stats.reference_delay = reference_delay.value_or(-1);
+    stats.error = error;
+    stats.predicted_duration = predicted_duration;
+    stats.in_flight = (uint32_t) frames.size();
+
     auto predicted_error_delta = -(int64_t) (ALPHA * (double) clamped_error);
     // Negative when the correction outweighs the predicted frame time
     auto target_frame_time = (int64_t) predicted_duration - predicted_error_delta;
@@ -675,12 +693,20 @@ void ReflexContext::sleep()
     {
         // One frame at a time waits for its SIMULATION_START marker
         if (next_frame != nullptr)
+        {
+            stats.sleeps_skipped++;
             return;
+        }
 
         auto [frame, target] = context->prepare_frame(not_before);
         next_frame = std::move(frame);
         limiter_next = target + interval;
         lock.unlock();
+
+        auto now = timestamp_now();
+        stats.sleeps++;
+        stats.sleep_ns += target > now ? target - now : 0;
+
         sleep_until(target);
         return;
     }
@@ -755,6 +781,7 @@ FramePtr ReflexContext::set_marker(uint64_t frame_id, uint32_t marker)
 
     if (marker == MARKER_SIMULATION_START)
     {
+        stats.frames_started++;
         frame = std::move(next_frame);
 
         // The game didn't sleep before this frame: tracked without pacing

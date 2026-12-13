@@ -1,6 +1,9 @@
 #pragma once
 #include "SysUtils.h"
 
+#include <utility>
+#include <vector>
+
 class VulkanHooks
 {
     inline static std::atomic<VkSwapchainKHR> lowLatencySwapchain = VK_NULL_HANDLE;
@@ -64,6 +67,28 @@ class VulkanHooks
 
     // vkGetDeviceProcAddr without OptiScaler's hooks
     static PFN_vkVoidFunction GetDeviceProcAddr(VkDevice device, const char* pName);
+
+    // A device the game created through the hooks (not dxvk/vkd3d-proton's), with what LatencyFleX 2 needs to know
+    struct GameDevice
+    {
+        VkInstance instance = VK_NULL_HANDLE;
+        VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+        VkDevice device = VK_NULL_HANDLE;
+        bool timelineSemaphores = false;                  // The feature is enabled
+        bool calibratedTimestamps = false;                // VK_KHR/EXT_calibrated_timestamps is enabled
+        bool synchronization2 = false;                    // The feature is enabled
+        std::vector<std::pair<VkQueue, uint32_t>> queues; // Every queue of the device with its family
+    };
+
+    // false for devices the hooks didn't see created, dxvk/vkd3d-proton's and destroyed ones.
+    // GameDevice() below hides the struct's name, it's struct VulkanHooks::GameDevice outside the class.
+    static bool GetGameDevice(VkDevice device, struct GameDevice& info);
+
+    // A live game device has timeline semaphores and calibrated timestamps enabled
+    static bool Lfx2Capable();
+
+    // The calling thread is inside the FG output's swapchain call (ScopedFGCall)
+    static bool InFGCall();
 
     // The game's device and its physical device, VK_NULL_HANDLE before the device is created or after it's destroyed
     static VkDevice GameDevice();

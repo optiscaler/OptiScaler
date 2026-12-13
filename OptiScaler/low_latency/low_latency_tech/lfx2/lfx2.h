@@ -2,9 +2,12 @@
 //
 // Original: https://github.com/ishitatsuyuki/latencyflex2 (core/), Copyright Tatsuyuki Ishi and the LatencyFleX 2
 // contributors, licensed under the Apache License, Version 2.0 (LICENSE in this folder). Changed from the original:
-// translated to C++, the C API replaced by these classes, and the profiler's JSON output left out.
+// translated to C++, the C API replaced by these classes and the profiler's JSON output left out. The Vulkan timing
+// differs: its queries are reset on the queue and written without synchronization2 on devices that don't enable it, a
+// frame's queueing delay is its first submission's wait, and a GPU without idle time between frames counts as
+// queueing. Stats collects what the pacing did for a log line.
 //
-// The pacing, the Reflex translation, the reports and the D3D12 and Vulkan GPU timing work as in the original.
+// The pacing, the Reflex translation, the reports and the D3D12 GPU timing work as in the original.
 
 #pragma once
 
@@ -43,6 +46,39 @@ constexpr SectionId SECTION_GPU = 1000;
 Timestamp timestamp_now();
 Timestamp timestamp_from_qpc(uint64_t qpc);
 void sleep_until(Timestamp target);
+
+// What the pacing did since the last log line of it (Lfx2Device::log_stats)
+struct Stats
+{
+    std::atomic_uint32_t sleeps = 0;         // Explicit sleeps that prepared a frame
+    std::atomic_uint32_t sleeps_skipped = 0; // The frame of the sleep before wasn't started yet
+    std::atomic_uint64_t sleep_ns = 0;       // Time those sleeps waited
+    std::atomic_uint32_t frames_started = 0; // SIMULATION_START markers
+    std::atomic_uint32_t frames_timed = 0;   // Frames the GPU timing ended with submissions
+    std::atomic_uint32_t frames_untimed = 0; // Ended without any, or without their begin
+    std::atomic_uint32_t submissions = 0;    // Timed submissions, of a frame or not
+    std::atomic_uint32_t frame_submissions = 0;
+    std::atomic_uint64_t gpu_ns = 0; // The timed frames' GPU duration, GPU active time and queueing delay
+    std::atomic_uint64_t gpu_active_ns = 0;
+    std::atomic_uint64_t queue_delay_ns = 0;
+    std::atomic_uint64_t first_delay_ns = 0; // How long the frames' first and their longest waiting submission waited
+    std::atomic_uint64_t max_delay_ns = 0;
+    std::atomic_uint64_t gpu_idle_ns = 0; // Time between the timed frames' GPU ends their work didn't fill
+    // Retired frames with all their marks: the stages from the simulation's start to the GPU's end
+    std::atomic_uint32_t retired = 0;
+    std::atomic_uint64_t sim_ns = 0;           // Simulation
+    std::atomic_uint64_t sim_to_submit_ns = 0; // Its end to the render submit's start
+    std::atomic_uint64_t submit_ns = 0;        // Render submit
+    std::atomic_uint64_t submit_to_gpu_ns = 0; // Its start to the GPU's start
+    std::atomic_uint64_t gpu_span_ns = 0;      // The GPU's start to its end
+    std::atomic_uint64_t total_ns = 0;         // The simulation's start to the GPU's end
+    std::atomic_int64_t reference_delay = -1;  // Of the latest prepared frame: the estimates it was paced with
+    std::atomic_int64_t error = 0;
+    std::atomic_uint64_t predicted_duration = 0;
+    std::atomic_uint32_t in_flight = 0;
+};
+
+inline Stats stats;
 // The CPU time of a CPU/GPU clock calibration, checked against times taken around it: upstream Wine can read it from
 // a clock other than QueryPerformanceCounter's
 Timestamp checked_calibration(Timestamp reported, Timestamp before, Timestamp after);
@@ -446,10 +482,11 @@ struct VulkanSubmitAux
 class VulkanContext
 {
   public:
-    // The device needs timeline semaphores, synchronization2, host query reset and calibrated timestamps enabled
-    static std::unique_ptr<VulkanContext> create(PFN_vkGetInstanceProcAddr gipa, VkInstance instance,
-                                                 VkPhysicalDevice physical_device, VkDevice device,
-                                                 uint32_t queue_family_index);
+    // The device needs timeline semaphores and calibrated timestamps enabled, the queue family graphics or compute
+    // with timestamps. synchronization2: the feature is enabled, the timestamps are written with it then.
+    static std::unique_ptr<VulkanContext> create(PFN_vkGetInstanceProcAddr gipa, PFN_vkGetDeviceProcAddr gdpa,
+                                                 VkInstance instance, VkPhysicalDevice physical_device, VkDevice device,
+                                                 uint32_t queue_family_index, bool synchronization2);
     ~VulkanContext();
 
     // Submit submit_before first and submit_after last, signal the semaphore after, in the order they were handed out
@@ -493,22 +530,24 @@ class VulkanContext
         std::optional<Interval> queuing_delay;
         std::optional<Timestamp> first_submission;
         Interval gpu_active = 0;
+        Interval first_delay = 0;
+        Interval max_delay = 0;
     };
 
     struct Functions
     {
         PFN_vkCreateQueryPool CreateQueryPool;
         PFN_vkDestroyQueryPool DestroyQueryPool;
-        PFN_vkResetQueryPool ResetQueryPool;
+        PFN_vkCmdResetQueryPool CmdResetQueryPool;
         PFN_vkGetQueryPoolResults GetQueryPoolResults;
         PFN_vkCreateCommandPool CreateCommandPool;
         PFN_vkDestroyCommandPool DestroyCommandPool;
         PFN_vkAllocateCommandBuffers AllocateCommandBuffers;
         PFN_vkFreeCommandBuffers FreeCommandBuffers;
-        PFN_vkResetCommandBuffer ResetCommandBuffer;
         PFN_vkBeginCommandBuffer BeginCommandBuffer;
         PFN_vkEndCommandBuffer EndCommandBuffer;
-        PFN_vkCmdWriteTimestamp2 CmdWriteTimestamp2;
+        PFN_vkCmdWriteTimestamp2 CmdWriteTimestamp2; // With synchronization2, CmdWriteTimestamp without
+        PFN_vkCmdWriteTimestamp CmdWriteTimestamp;
         PFN_vkCreateSemaphore CreateSemaphore;
         PFN_vkDestroySemaphore DestroySemaphore;
         PFN_vkWaitSemaphores WaitSemaphores;
@@ -538,6 +577,7 @@ class VulkanContext
     // Worker thread only
     std::optional<Tracker> tracker;
     Timestamp last_finish = 0;
+    Timestamp last_frame_end = 0; // GPU end of the frame before
 
     Worker<Message> worker; // Last, stops first
 };
