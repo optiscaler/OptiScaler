@@ -192,7 +192,6 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClInclude Include="framegen\nvngx\Nvngx_Combo.h" />
     <ClInclude Include="framegen\reprojection\swapchain\reprojectionSwapchain.h" />
     <ClInclude Include="fsr4\FSR4DriverProvider.h" />
     <ClInclude Include="fsr4\FSR4DriverProviderVk.h" />
@@ -623,7 +622,6 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="NVNGX_Parameter.h" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="framegen\nvngx\Nvngx_Combo.cpp" />
     <ClCompile Include="framegen\reprojection\swapchain\reprojectionSwapchain.cpp" />
     <ClCompile Include="fsr4\FSR4DriverProvider.cpp" />
     <ClCompile Include="fsr4\FSR4DriverProviderVk.cpp" />

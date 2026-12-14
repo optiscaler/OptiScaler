@@ -3067,10 +3067,6 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             {
                 fgText = formatFg("FFX", Nvngx_FG::getMaxFakeFramesCount());
             }
-            else if (activeNvngxFg == FGNvngxReplacement::Combo)
-            {
-                fgText = formatFg("Combo", Nvngx_FG::getMaxFakeFramesCount());
-            }
             else if (activeNvngxFg == FGNvngxReplacement::Custom)
             {
                 fgText = formatFg(ActiveNvngxCustomName(state), Nvngx_FG::getMaxFakeFramesCount());
@@ -4834,10 +4830,6 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         { FGNvngxReplacement::FFX, "FSR 3/4 FG", "FSR 3/4 FG using the FFX upgrade\n\n"
                                                  "Partially based on Nukems, uses SL swapchain\n"
                                                  "Possibly better performance and frame pacing compared to FSR-FG output"},
-        { FGNvngxReplacement::Combo, "FFX + Enabler", "Use if FSR4-FG is supported, otherwise stick to Enabler\n\n"
-                                                      "FFX used for the middle fake frame, Enabler for the rest\n\n"
-                                                      "2x - FFX\n3x - Enabler\n4x - FFX + Enabler\n5x - Enabler\n6x - FFX + Enabler\n\n"
-                                                      "Due to pacing, only odd number of fake frames are able to use FFX"},
     };
 
     // clang-format on
@@ -4913,12 +4905,6 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
     else
         nvngxOptions[fgNvngxFfxIndex].set_disabled(!FfxApiProxy::IsFGReady(false),
                                                    "Missing amd_fidelityfx_framegeneration_dx12.dll");
-
-    auto constexpr fgNvngxComboIndex = (uint32_t) FGNvngxReplacement::Combo;
-    nvngxOptions[fgNvngxComboIndex].set_disabled(state.swapchainApi == API::Vulkan, "Unsupported API");
-    nvngxOptions[fgNvngxComboIndex].set_disabled(
-        !FfxApiProxy::IsFGReady(false) || !state.artursFgFileAvailable,
-        "Missing amd_fidelityfx_framegeneration_dx12.dll\nor missing dlss-enabler-headless.dll");
 
     // TODO: Automatically switch to any other option
 
@@ -7113,7 +7099,7 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         activeNvngxFg == FGNvngxReplacement::Arturs ||
         (activeNvngxFg == FGNvngxReplacement::Nukems && !state.nukemsFgFileAvailable) ||
         (nvngxLoaded && (Nvngx_FG::supportsDispatchFlags() || activeNvngxFg == FGNvngxReplacement::Nukems ||
-                         activeNvngxFg == FGNvngxReplacement::FFX || activeNvngxFg == FGNvngxReplacement::Combo));
+                         activeNvngxFg == FGNvngxReplacement::FFX));
 
     if (ScopedCard::Shows("fg_nvngx") && activeNvngxFg != FGNvngxReplacement::None && nvngxHasSettings)
     {
@@ -7150,12 +7136,6 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             SeparatorWithHelpMarker(StrFmt("Frame Generation (%s)", ActiveNvngxCustomName(state).c_str()).c_str(),
                                     "Custom DLSSG from the custom folder");
         }
-        else if (activeNvngxFg == FGNvngxReplacement::Combo)
-        {
-            SeparatorWithHelpMarker("Frame Generation (Enabler + FFX)",
-                                    "FFX for middle fake frames, and Enabler for the rest\n\n2x - FFX\n"
-                                    "3x - Enabler\n4x - FFX + Enabler\n5x - Enabler\n6x - FFX + Enabler");
-        }
 
         if (nvngxLoaded)
         {
@@ -7164,7 +7144,7 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             {
                 auto antighostingVer = Nvngx_FG::extraVersion();
 
-                if (activeNvngxFg == FGNvngxReplacement::Arturs || activeNvngxFg == FGNvngxReplacement::Combo)
+                if (activeNvngxFg == FGNvngxReplacement::Arturs)
                 {
                     auto featureVer = Nvngx_FG::version();
                     ImGui::Text("DE Ver: %d.%d.%d.%d   GB Ver: %d.%d", featureVer.major, featureVer.minor,
@@ -7266,7 +7246,7 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
                 }
             }
 
-            if (activeNvngxFg == FGNvngxReplacement::FFX || activeNvngxFg == FGNvngxReplacement::Combo)
+            if (activeNvngxFg == FGNvngxReplacement::FFX)
             {
                 if (_ffxFGIndex < 0 || _ffxFGIndex >= (int) state.ffxFGVersionNames.size())
                     _ffxFGIndex = config->FfxFGIndex.value_or_default();

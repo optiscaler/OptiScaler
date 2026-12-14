@@ -10,7 +10,6 @@
 #include "Nvngx_Nukems.h"
 #include "Nvngx_Arturs.h"
 #include "Nvngx_FFX.h"
-#include "Nvngx_Combo.h"
 #include "Nvngx_Custom.h"
 #include "Nvngx_Native.h"
 #include "NvngxVkLayouts.h"
@@ -56,8 +55,6 @@ const char* ProviderName(FGNvngxReplacement type)
         return "Nvngx FFX";
     case FGNvngxReplacement::Nukems:
         return "Nukems";
-    case FGNvngxReplacement::Combo:
-        return "Combo";
     case FGNvngxReplacement::Custom:
         return "Custom DLSSG";
     default:
@@ -73,9 +70,6 @@ struct ProviderEntry
     // Never deleted: Streamline and features released later may still point into it, and a dll unloaded under them
     // crashes
     IFGNvngx* provider = nullptr;
-
-    // Providers this one runs on (Combo: Arturs and FFX), inited before it
-    std::vector<ProviderEntry*> dependencies;
 
     // The provider's own DLSSG callbacks, the first ones seen
     std::atomic<void*> getCurrentSettings = nullptr;
@@ -361,17 +355,6 @@ ProviderEntry* CreateEntryLocked(FGNvngxReplacement type, const std::string& cus
         entry->provider = new Nvngx_FFX();
         break;
 
-    case FGNvngxReplacement::Combo:
-    {
-        // The shared instances, two on one dll would share its global state
-        auto arturs = CreateEntryLocked(FGNvngxReplacement::Arturs, {});
-        auto ffx = CreateEntryLocked(FGNvngxReplacement::FFX, {});
-        entry->dependencies = { arturs, ffx };
-        entry->provider =
-            new Nvngx_Combo(static_cast<Nvngx_Arturs*>(arturs->provider), static_cast<Nvngx_FFX*>(ffx->provider));
-        break;
-    }
-
     case FGNvngxReplacement::Custom:
         entry->customName = customName;
         entry->provider = new Nvngx_Custom(customName);
@@ -463,7 +446,6 @@ ProviderEntry* StartupEntry()
             entry = nullptr;
 
             // The selected provider cannot be used, try the remaining providers as fallback, try in order
-            // FGNvngxReplacement::Combo doesn't make sense to try as it's Arturs + FFX
             const FGNvngxReplacement fallbacks[] = {
                 FGNvngxReplacement::Arturs,
                 FGNvngxReplacement::FFX,
@@ -570,12 +552,6 @@ InitState EnsureInited(ProviderEntry* entry, API api)
     // Its runtime's lifetime stays with the NGX entry points
     if (entry->IsNative())
         return Available(entry, api) ? InitState::Ready : InitState::Failed;
-
-    for (auto* dependency : entry->dependencies)
-    {
-        if (auto state = EnsureInited(dependency, api); state != InitState::Ready)
-            return state;
-    }
 
     const auto args = GetInitArgs(api);
 
@@ -806,29 +782,13 @@ void DrainRetired(std::optional<API> api)
         });
 }
 
-// Whether the two run on a provider instance in common (Combo runs on Arturs' and FFX's)
-bool SharesInstances(const ProviderEntry* a, const ProviderEntry* b)
-{
-    if (a == b)
-        return true;
-
-    for (auto* dependency : a->dependencies)
-    {
-        if (dependency == b || std::ranges::find(b->dependencies, dependency) != b->dependencies.end())
-            return true;
-    }
-
-    return std::ranges::find(b->dependencies, a) != b->dependencies.end();
-}
-
-// A feature waits in the retire queue on an instance the entry runs on, of either API. A new one isn't made next to
-// it, the queue drains with the base frames.
-bool RetiredOnSharedInstances(const ProviderEntry* entry)
+// A feature waits in the retire queue on the entry's provider, of either API. A new one isn't made next to it, the
+// queue drains with the base frames.
+bool HasRetiredFeatures(const ProviderEntry* entry)
 {
     std::scoped_lock lock(retireMutex);
 
-    return std::ranges::any_of(retiredFeatures,
-                               [&](const RetiredFeature& retired) { return SharesInstances(retired.entry, entry); });
+    return std::ranges::any_of(retiredFeatures, [&](const RetiredFeature& retired) { return retired.entry == entry; });
 }
 
 // Whose callbacks answer for features without a proxy handle: the active provider's while FrameGeneration features are
@@ -1096,8 +1056,8 @@ ProviderEntry* UpdateActive(API api)
         return active;
     }
 
-    // Stays pending until the retired features on its instances are released, no feature is made next to them
-    if (RetiredOnSharedInstances(entry))
+    // Stays pending until its retired features are released, no feature is made next to them
+    if (HasRetiredFeatures(entry))
         return active;
 
     const auto state = EnsureInited(entry, api);
@@ -1183,8 +1143,8 @@ bool SwitchHandle(const CommandContext& context, ProxyHandle* handle, uint32_t f
     if ((int64_t) frameCount > (int64_t) MaxFakeFrames(active))
         return false;
 
-    // Held while a feature retired on its instances waits for its release, the base frames drain it
-    if (RetiredOnSharedInstances(active))
+    // Held while a retired feature of it waits for its release, the base frames drain it
+    if (HasRetiredFeatures(active))
         return false;
 
     const auto state = EnsureInited(active, context.api);

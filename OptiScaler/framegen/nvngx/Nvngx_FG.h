@@ -7,7 +7,7 @@
 #include "IFGNvngx.h"
 
 // Dispatcher between the NGX FrameGeneration entry points and the DLSSG providers: the replacements (Nukem's, DLSS
-// Enabler, FFX, Combo, custom ones) and NVIDIA's own DLSSG (Nvngx_Native).
+// Enabler, FFX, custom ones) and NVIDIA's own DLSSG (Nvngx_Native).
 //
 // Managed mode (Managed()): FG input NvngxFG, or FG output DLSSG or FlipMeter. Every FrameGeneration feature then goes
 // through here, real DLSSG included, and callers get proxy handles (Id >= NVNGX_PROVIDER_ID_OFFSET). It stays on after
@@ -26,9 +26,9 @@
 // command list, its first evaluate gets DLSSG.Reset, and the old one is released by its own provider after
 // RetireDelayBaseFrames base frames. A switch that can't be done rolls the config back to the provider in use and shows
 // a notification. A handle isn't moved while the evaluate's DLSSG.MultiFrameCount is over the active provider's
-// getMaxFakeFramesCount(), nor onto a provider while a feature retired on its instances (Combo's are Arturs' and FFX's)
-// waits for its release. On Vulkan the inputs of the set a handle moves in are laid out for the provider it left, the
-// evaluates of that set put them in the new provider's layout and back.
+// getMaxFakeFramesCount(), nor onto a provider while a retired feature of it waits for its release. On Vulkan the
+// inputs of the set a handle moves in are laid out for the provider it left, the evaluates of that set put them in the
+// new provider's layout and back.
 class Nvngx_FG
 {
   public:

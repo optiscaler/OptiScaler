@@ -84,7 +84,6 @@ enum class FGNvngxReplacement : uint32_t
     Nukems,
     Arturs,
     FFX,
-    Combo,
     Custom, // State::fgNvngxCustom folder in custom
 };
 
@@ -94,9 +93,13 @@ template <> struct EnumConfig<FGNvngxReplacement>
     static constexpr auto default_value = FGNvngxReplacement::Custom;
 
     static constexpr std::pair<FGNvngxReplacement, std::string_view> mapping[] = {
-        { FGNvngxReplacement::None, "None" },     { FGNvngxReplacement::Nukems, "Nukems" },
-        { FGNvngxReplacement::Arturs, "Arturs" }, { FGNvngxReplacement::FFX, "FFX" },
-        { FGNvngxReplacement::Combo, "Combo" },
+        { FGNvngxReplacement::None, "None" },
+        { FGNvngxReplacement::Nukems, "Nukems" },
+        { FGNvngxReplacement::Arturs, "Arturs" },
+        { FGNvngxReplacement::FFX, "FFX" },
+
+        // FFX + Enabler in older configs, only read: EnumToCode returns the first match, so "Arturs" is what gets saved
+        { FGNvngxReplacement::Arturs, "Combo" },
     };
 };
 
