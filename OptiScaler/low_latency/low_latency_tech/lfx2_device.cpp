@@ -483,7 +483,7 @@ void Lfx2Device::vk_game_present(VkQueue queue)
 
     std::scoped_lock guard(self->lock);
     self->vk_game_present_locked();
-    self->log_stats();
+    // self->log_stats();
 }
 
 // Once a second: what the pacing was given and what it did with it
