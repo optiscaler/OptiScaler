@@ -866,7 +866,7 @@
     <ClInclude Include="low_latency\low_latency_tech\ll_antilag_vk.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="low_latency\low_latency_tech\ll_latencyflex.h">
+    <ClInclude Include="low_latency\low_latency_tech\ll_latencyflex1.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="low_latency\low_latency_tech\ll_latencyflex2.h">
@@ -1790,7 +1790,7 @@
     <ClCompile Include="low_latency\low_latency_tech\ll_antilag_vk.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="low_latency\low_latency_tech\ll_latencyflex.cpp">
+    <ClCompile Include="low_latency\low_latency_tech\ll_latencyflex1.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="low_latency\low_latency_tech\ll_latencyflex2.cpp">

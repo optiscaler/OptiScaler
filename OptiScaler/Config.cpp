@@ -781,10 +781,10 @@ bool Config::Reload(std::filesystem::path iniPath)
         {
             UseFakenvapi.set_from_config(readBool("fakenvapi", "UseFakenvapi"));
 
-            if (auto v = readEnum<LFXMode>("fakenvapi", "LatencyFlexMode"))
-                FN_LatencyFlexMode.set_from_config(*v);
+            if (auto v = readEnum<LFX1Mode>("fakenvapi", "LatencyFlex1Mode"))
+                FN_LatencyFlex1Mode.set_from_config(*v);
             else
-                FN_LatencyFlexMode.reset();
+                FN_LatencyFlex1Mode.reset();
 
             if (auto v = readEnum<ForceReflex>("fakenvapi", "ForceReflex"))
                 FN_ForceReflex.set_from_config(*v);
@@ -895,6 +895,13 @@ bool Config::Reload(std::filesystem::path iniPath)
             {
                 if (auto v = readEnum<FSR4Support>("FSR", "Fsr4ForceModel"))
                     Fsr4GpuSupport.set_from_config(*v);
+            }
+
+            // Named LatencyFlexMode before LatencyFleX 2
+            if (!FN_LatencyFlex1Mode.has_value())
+            {
+                if (auto v = readEnum<LFX1Mode>("fakenvapi", "LatencyFlexMode"))
+                    FN_LatencyFlex1Mode.set_from_config(*v);
             }
         }
 
@@ -2073,8 +2080,8 @@ bool Config::SaveIni()
     // fakenvapi
     {
         ini.SetValue("fakenvapi", "UseFakenvapi", GetBoolValue(Instance()->UseFakenvapi.value_for_config()).c_str());
-        ini.SetValue("fakenvapi", "LatencyFlexMode",
-                     GetIntValue(Instance()->FN_LatencyFlexMode.value_for_config()).c_str());
+        ini.SetValue("fakenvapi", "LatencyFlex1Mode",
+                     GetIntValue(Instance()->FN_LatencyFlex1Mode.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "ForceReflex", GetIntValue(Instance()->FN_ForceReflex.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "LowLatencyInput",
                      GetIntValue(Instance()->LowLatencyInput.value_for_config()).c_str());
@@ -2167,6 +2174,7 @@ bool Config::SaveIni()
     {
         ini.Delete("FSR", "Fsr4ForceEnableInt8");
         ini.Delete("FSR", "Fsr4ForceModel");
+        ini.Delete("fakenvapi", "LatencyFlexMode");
         ini.Delete("Nukems", "MakeDepthCopy", true);
     }
 

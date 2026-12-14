@@ -7482,8 +7482,8 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
                 currentMethod = "Game's XeLL";
             else if (activeOutput == LowLatencyMode::AntiLag2)
                 currentMethod = "FSR Anti-Lag 2.0";
-            else if (activeOutput == LowLatencyMode::LatencyFlex)
-                currentMethod = "LatencyFlex";
+            else if (activeOutput == LowLatencyMode::LatencyFlex1)
+                currentMethod = "LatencyFleX 1";
             else if (activeOutput == LowLatencyMode::AntiLagVk)
                 currentMethod = "Vulkan AntiLag";
             else if (activeOutput == LowLatencyMode::Reflex)
@@ -7598,17 +7598,21 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
         { LowLatencyInput::OptiScaler, "OptiScaler" },
     };
 
+    // In the order they are shown, not the enum's: its values are saved in the ini
     static std::vector<MenuOption<LowLatencyMode>> lowLatencyOutput = {
         { LowLatencyMode::None, "None" },
         { LowLatencyMode::Auto, "Auto" },
-        { LowLatencyMode::LatencyFlex, "LatencyFlex" },
+        { LowLatencyMode::LatencyFlex1, "LatencyFleX 1" },
+        { LowLatencyMode::LatencyFlex2, "LatencyFleX 2" },
         { LowLatencyMode::AntiLag2, "FSR Anti-Lag 2.0" },
         { LowLatencyMode::XeLL, "XeLL" },
         { LowLatencyMode::AntiLagVk, "AntiLag Vk" },
         { LowLatencyMode::Reflex, "Reflex" },
         { LowLatencyMode::FpsLimiter, "FPS Limiter", "Only limits the FPS" },
-        { LowLatencyMode::LatencyFlex2, "LatencyFleX 2" },
     };
+
+    auto outputOption = [](LowLatencyMode mode) -> MenuOption<LowLatencyMode>&
+    { return *std::ranges::find(lowLatencyOutput, mode, &MenuOption<LowLatencyMode>::value); };
 
     LowLatencyInput activeInput {};
     LowLatencyMode activeOutput {};
@@ -7673,7 +7677,7 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
 
         ImGui::TableNextColumn();
 
-        lowLatencyOutput[(uint32_t) LowLatencyMode::None].set_hidden(true);
+        outputOption(LowLatencyMode::None).set_hidden(true);
 
         // Each API has its own, the other API's selection maps to it. The API can change, so no sticky setters.
         const auto api = InputCommon::uses_api();
@@ -7684,10 +7688,9 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
         // AntiLag 2 output can sleep instead while XeFG keeps an XeLL context of its own
         const bool optiXefg = state.activeFgOutput == FGOutput::XeFG;
 
-        lowLatencyOutput[(uint32_t) LowLatencyMode::AntiLag2].hidden = vulkan;
-        lowLatencyOutput[(uint32_t) LowLatencyMode::XeLL].hidden =
-            !outputForced && !optiXefg && (vulkan || api == API::DX11);
-        lowLatencyOutput[(uint32_t) LowLatencyMode::AntiLagVk].hidden = !vulkan;
+        outputOption(LowLatencyMode::AntiLag2).hidden = vulkan;
+        outputOption(LowLatencyMode::XeLL).hidden = !outputForced && !optiXefg && (vulkan || api == API::DX11);
+        outputOption(LowLatencyMode::AntiLagVk).hidden = !vulkan;
 
         auto disable = [](MenuOption<LowLatencyMode>& option, bool condition, const char* reason)
         {
@@ -7699,31 +7702,31 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
                            LowLatencyMode::LatencyFlex2 })
         {
             auto reason = InputCommon::output_unavailable(mode, api);
-            disable(lowLatencyOutput[(uint32_t) mode], reason != nullptr, reason);
+            disable(outputOption(mode), reason != nullptr, reason);
         }
 
-        disable(lowLatencyOutput[(uint32_t) LowLatencyMode::LatencyFlex], optiXefg, "Not with XeFG");
+        disable(outputOption(LowLatencyMode::LatencyFlex1), optiXefg, "Not with XeFG");
 
-        lowLatencyOutput[(uint32_t) LowLatencyMode::Auto].label = "Auto";
-        lowLatencyOutput[(uint32_t) LowLatencyMode::Auto].tooltip =
+        outputOption(LowLatencyMode::Auto).label = "Auto";
+        outputOption(LowLatencyMode::Auto).tooltip =
             vulkan             ? "The GPU's own: AntiLag on AMD, Reflex on Nvidia, otherwise LatencyFleX 2 "
-                                 "(LatencyFlex without the device features it needs)"
+                                 "(LatencyFleX 1 without the device features it needs)"
             : api == API::DX11 ? "LatencyFleX 2 on DXVK without Nvidia's Reflex, otherwise the GPU's own: "
-                                 "AntiLag 2 on AMD, Reflex on Nvidia, LatencyFlex otherwise"
+                                 "AntiLag 2 on AMD, Reflex on Nvidia, LatencyFleX 1 otherwise"
                                : "LatencyFleX 2 on vkd3d-proton without Nvidia's Reflex, otherwise the GPU's own: "
-                                 "AntiLag 2 on AMD, Reflex on Nvidia, XeLL on Intel, LatencyFlex otherwise";
+                                 "AntiLag 2 on AMD, Reflex on Nvidia, XeLL on Intel, LatencyFleX 1 otherwise";
 
         if (optiXefg)
         {
-            auto& autoTooltip = lowLatencyOutput[(uint32_t) LowLatencyMode::Auto].tooltip;
+            auto& autoTooltip = outputOption(LowLatencyMode::Auto).tooltip;
             autoTooltip = "XeLL, XeFG paces with it.";
 
-            if (!lowLatencyOutput[(uint32_t) LowLatencyMode::Reflex].disabled)
+            if (!outputOption(LowLatencyMode::Reflex).disabled)
                 autoTooltip += "\nReflex can do the sleeping instead, XeFG keeps an XeLL context of its own.";
-            else if (!lowLatencyOutput[(uint32_t) LowLatencyMode::AntiLag2].disabled)
+            else if (!outputOption(LowLatencyMode::AntiLag2).disabled)
                 autoTooltip += "\nAntiLag 2 can do the sleeping instead, XeFG keeps an XeLL context of its own.";
 
-            if (!lowLatencyOutput[(uint32_t) LowLatencyMode::LatencyFlex2].disabled)
+            if (!outputOption(LowLatencyMode::LatencyFlex2).disabled)
                 autoTooltip += "\nLatencyFleX 2 can do the sleeping instead, XeFG keeps an XeLL context of its own.";
         }
 
@@ -7773,18 +7776,18 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
         ImGui::PopStyleColor();
     }
 
-    if (activeOutput == LowLatencyMode::LatencyFlex)
+    if (activeOutput == LowLatencyMode::LatencyFlex1)
     {
-        static const std::vector<MenuOption<LFXMode>> lfx_modes = {
-            { LFXMode::Conservative, "Conservative", "The safest, but might not reduce latency well" },
-            { LFXMode::Aggressive, "Aggressive",
+        static const std::vector<MenuOption<LFX1Mode>> lfx_modes = {
+            { LFX1Mode::Conservative, "Conservative", "The safest, but might not reduce latency well" },
+            { LFX1Mode::Aggressive, "Aggressive",
               "Improves latency, but in some cases will lower FPS more than expected" },
-            { LFXMode::ReflexIDs, "Reflex ID",
+            { LFX1Mode::ReflexIDs, "Reflex ID",
               "Best when can be used, some games are not compatible (e.g. Cyberpunk)\n"
               "and will fallback to Aggressive" }
         };
 
-        PopulateCombo("LatencyFlex mode", config->FN_LatencyFlexMode, lfx_modes);
+        PopulateCombo("LatencyFleX 1 mode", config->FN_LatencyFlex1Mode, lfx_modes);
     }
 
     static std::vector<MenuOption<ForceReflex>> lowlatency_states = { { ForceReflex::InGame, "Follow in-game" },

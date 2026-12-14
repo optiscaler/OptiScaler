@@ -305,7 +305,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="nvapi\fakenvapi\log.h" />
     <ClInclude Include="low_latency\low_latency_tech\ll_antilag2.h" />
     <ClInclude Include="low_latency\low_latency_tech\ll_antilag_vk.h" />
-    <ClInclude Include="low_latency\low_latency_tech\ll_latencyflex.h" />
+    <ClInclude Include="low_latency\low_latency_tech\ll_latencyflex1.h" />
     <ClInclude Include="low_latency\low_latency_tech\ll_latencyflex2.h" />
     <ClInclude Include="low_latency\low_latency_tech\lfx2_device.h" />
     <ClInclude Include="low_latency\low_latency_tech\lfx2\lfx2.h" />
@@ -699,7 +699,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="nvapi\fakenvapi\log.cpp" />
     <ClCompile Include="low_latency\low_latency_tech\ll_antilag2.cpp" />
     <ClCompile Include="low_latency\low_latency_tech\ll_antilag_vk.cpp" />
-    <ClCompile Include="low_latency\low_latency_tech\ll_latencyflex.cpp" />
+    <ClCompile Include="low_latency\low_latency_tech\ll_latencyflex1.cpp" />
     <ClCompile Include="low_latency\low_latency_tech\ll_latencyflex2.cpp" />
     <ClCompile Include="low_latency\low_latency_tech\lfx2_device.cpp" />
     <ClCompile Include="low_latency\low_latency_tech\lfx2\lfx2.cpp" />

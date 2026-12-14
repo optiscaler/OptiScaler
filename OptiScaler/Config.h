@@ -226,7 +226,7 @@ enum class ForceReflex : uint32_t
     Count
 };
 
-enum class LFXMode : uint32_t
+enum class LFX1Mode : uint32_t
 {
     Conservative,
     Aggressive,
@@ -250,7 +250,7 @@ enum class LowLatencyMode : uint32_t
 {
     None,
     Auto,
-    LatencyFlex,
+    LatencyFlex1, // The original LatencyFleX
     AntiLag2,
     XeLL,
     AntiLagVk,
@@ -850,7 +850,7 @@ class Config
 
     // fakenvapi
     CustomOptional<bool, SoftDefault> UseFakenvapi { true };
-    CustomOptional<LFXMode> FN_LatencyFlexMode { LFXMode::Conservative };
+    CustomOptional<LFX1Mode> FN_LatencyFlex1Mode { LFX1Mode::Conservative };
     CustomOptional<ForceReflex> FN_ForceReflex { ForceReflex::InGame };
     CustomOptional<LowLatencyInput> LowLatencyInput { LowLatencyInput::Auto };
     CustomOptional<LowLatencyMode> LowLatencyOutput { LowLatencyMode::Auto };

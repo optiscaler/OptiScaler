@@ -302,10 +302,10 @@ NvAPI_Status InputReflex::Vulkan_Sleep(HANDLE vkDevice, NvU64 signalValue)
         return NVAPI_INVALID_ARGUMENT;
 
     // OptiScaler's Streamline sleeps for its DLSSG output too. Outputs that limit in their sleep call (FPS Limiter,
-    // LatencyFlex) would sleep a second time per frame, the others (AntiLag Vulkan, Reflex) follow it as before.
+    // LatencyFleX 1) would sleep a second time per frame, the others (AntiLag Vulkan, Reflex) follow it as before.
     bool own = FromOptiScaler(_ReturnAddress());
     auto output = InputCommon::active_output();
-    bool sleepLimits = output == LowLatencyMode::FpsLimiter || output == LowLatencyMode::LatencyFlex;
+    bool sleepLimits = output == LowLatencyMode::FpsLimiter || output == LowLatencyMode::LatencyFlex1;
     auto& context = own && sleepLimits ? optiScalerVulkanContext : vulkanContext;
     auto result = InputCommon::sleep(context, (IUnknown*) vkDevice);
 
