@@ -2543,8 +2543,14 @@ static void HookToDevice(ID3D12Device* InDevice)
                 }
             }
         }
-        else
+        // Its Streamline device follows the game's device creations (hkD3D12CreateDevice)
+        else if (State::Instance().gameQuirks & GameQuirk::CreateSLOnThe2ndDevice)
             StreamlineProxy::InitWithD3D12(InDevice);
+
+        // Only slInit here, this can be a device the game probes with. The swapchain's device is the one Streamline
+        // gets (DLSSG_Dx12).
+        else
+            StreamlineProxy::PrepareD3D12();
     }
 }
 

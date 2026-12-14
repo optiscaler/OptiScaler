@@ -15,6 +15,27 @@
 
 HWND DLSSG_Dx12::Hwnd() { return _hwnd; }
 
+// Streamline gets the device the swapchain is created on, the one the game renders with
+static bool InitStreamlineDevice(ID3D12CommandQueue* cmdQueue)
+{
+    if (StreamlineProxy::IsD3D12Inited())
+        return true;
+
+    ID3D12Device* device = nullptr;
+
+    if (cmdQueue == nullptr || cmdQueue->GetDevice(IID_PPV_ARGS(&device)) != S_OK || device == nullptr)
+    {
+        LOG_ERROR("Can't get the device of the swapchain's command queue");
+        return false;
+    }
+
+    // Streamline holds its own reference
+    auto result = StreamlineProxy::InitWithD3D12(device);
+    device->Release();
+
+    return result;
+}
+
 bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueue* cmdQueue,
                                          DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** swapChain)
 {
@@ -24,14 +45,8 @@ bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
         return false;
     }
 
-    if (!StreamlineProxy::IsD3D12Inited())
-    {
-        if (State::Instance().currentD3D12Device != nullptr &&
-            !StreamlineProxy::InitWithD3D12(State::Instance().currentD3D12Device))
-        {
-            return false;
-        }
-    }
+    if (!InitStreamlineDevice(cmdQueue))
+        return false;
 
     _width = desc->BufferDesc.Width;
     _height = desc->BufferDesc.Height;
@@ -86,14 +101,8 @@ bool DLSSG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQu
         return false;
     }
 
-    if (!StreamlineProxy::IsD3D12Inited())
-    {
-        if (State::Instance().currentD3D12Device != nullptr &&
-            !StreamlineProxy::InitWithD3D12(State::Instance().currentD3D12Device))
-        {
-            return false;
-        }
-    }
+    if (!InitStreamlineDevice(cmdQueue))
+        return false;
 
     _width = desc->Width;
     _height = desc->Height;
