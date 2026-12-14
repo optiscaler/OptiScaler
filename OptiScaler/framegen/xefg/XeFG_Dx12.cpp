@@ -350,9 +350,6 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
     if (_framesToInterpolate > intTarget)
         Config::Instance()->FGXeFGInterpolationCount.set_volatile_value(intTarget);
 
-    if (Config::Instance()->ForceXeLL.value_or_default())
-        params.maxInterpolatedFrames = 1;
-
     params.maxInterpolatedFrames = intTarget;
 
     params.initFlags = XEFG_SWAPCHAIN_INIT_FLAG_NONE;
@@ -402,12 +399,6 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
     {
         LOG_ERROR("D3D12GetSwapChainPtr error: {} ({})", magic_enum::enum_name(result), (UINT) result);
         return false;
-    }
-
-    // When forcing XeLL, always tell XeFG that FG is active, even tho we don't send anything
-    if (State::Instance().activeFgInput == FGInput::ForceXeLL)
-    {
-        XeFGProxy::SetEnabled()(_swapChainContext, true);
     }
 
     _gameCommandQueue = realQueue;
@@ -481,9 +472,6 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
     if (_framesToInterpolate > intTarget)
         Config::Instance()->FGXeFGInterpolationCount.set_volatile_value(intTarget);
 
-    if (Config::Instance()->ForceXeLL.value_or_default())
-        params.maxInterpolatedFrames = 1;
-
     params.maxInterpolatedFrames = intTarget;
 
     params.initFlags = XEFG_SWAPCHAIN_INIT_FLAG_NONE;
@@ -535,12 +523,6 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
     {
         LOG_ERROR("D3D12GetSwapChainPtr error: {} ({})", magic_enum::enum_name(result), (UINT) result);
         return false;
-    }
-
-    // When forcing XeLL, always tell XeFG that FG is active, even tho we don't send anything
-    if (State::Instance().activeFgInput == FGInput::ForceXeLL)
-    {
-        XeFGProxy::SetEnabled()(_swapChainContext, true);
     }
 
     _gameCommandQueue = realQueue;

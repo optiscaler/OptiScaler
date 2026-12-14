@@ -1859,8 +1859,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
         // Ensure valid FG configuration
         if (State::Instance().activeFgOutput == FGOutput::NoFG && State::Instance().activeFgInput != FGInput::NoFG &&
-            State::Instance().activeFgInput != FGInput::NvngxFG &&
-            State::Instance().activeFgInput != FGInput::ForceXeLL)
+            State::Instance().activeFgInput != FGInput::NvngxFG)
         {
             spdlog::warn("FG Input {} without an FG Output, using none",
                          magic_enum::enum_name(State::Instance().activeFgInput));

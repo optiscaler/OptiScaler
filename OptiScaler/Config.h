@@ -704,7 +704,6 @@ class Config
     CustomOptional<std::wstring, NoDefault> PluginPath;
     CustomOptional<bool> LoadSpecialK { false };
     CustomOptional<bool> LoadReShade { false };
-    CustomOptional<bool> LoadCustomAmdxc64OnRdna2 { false };
     CustomOptional<bool> LoadAsiPlugins { false };
     CustomOptional<int> LateAsiPluginsDelay { 30 };
 
@@ -851,7 +850,6 @@ class Config
 
     // fakenvapi
     CustomOptional<bool, SoftDefault> UseFakenvapi { true };
-    CustomOptional<bool> ForceXeLL { false };
     CustomOptional<LFXMode> FN_LatencyFlexMode { LFXMode::Conservative };
     CustomOptional<ForceReflex> FN_ForceReflex { ForceReflex::InGame };
     CustomOptional<LowLatencyInput> LowLatencyInput { LowLatencyInput::Auto };

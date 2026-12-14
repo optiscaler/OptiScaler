@@ -114,12 +114,6 @@ bool Config::Reload(std::filesystem::path iniPath)
                     State::Instance().fgNvngxCustom = FGNvngxReplacementString.value();
             }
 
-            if (auto forceXell = readBool("fakenvapi", "ForceXeLL"); forceXell.has_value() && forceXell.value())
-            {
-                FGInput.set_volatile_value(FGInput::ForceXeLL);
-                FGOutput.set_volatile_value(FGOutput::XeFG);
-            }
-
             auto ftInput = readInt("FrameGen", "FTInput");
             if (ftInput.has_value() && ftInput.value() >= 0 &&
                 ftInput.value() <= (FGOutput.value_or_default() == FGOutput::XeFG ? 2 : 1))
@@ -786,7 +780,6 @@ bool Config::Reload(std::filesystem::path iniPath)
         // fakenvapi
         {
             UseFakenvapi.set_from_config(readBool("fakenvapi", "UseFakenvapi"));
-            ForceXeLL.set_from_config(readBool("fakenvapi", "ForceXeLL"));
 
             if (auto v = readEnum<LFXMode>("fakenvapi", "LatencyFlexMode"))
                 FN_LatencyFlexMode.set_from_config(*v);
@@ -841,7 +834,6 @@ bool Config::Reload(std::filesystem::path iniPath)
             PluginPath.set_from_config(readWString("Plugins", "Path"));
             LoadSpecialK.set_from_config(readBool("Plugins", "LoadSpecialK"));
             LoadReShade.set_from_config(readBool("Plugins", "LoadReShade"));
-            LoadCustomAmdxc64OnRdna2.set_from_config(readBool("Plugins", "LoadCustomAmdxc64OnRdna2"));
             LoadAsiPlugins.set_from_config(readBool("Plugins", "LoadAsiPlugins"));
             LateAsiPluginsDelay.set_from_config(readInt("Plugins", "LateAsiPluginsDelay"));
         }
@@ -2073,8 +2065,6 @@ bool Config::SaveIni()
         ini.SetValue("Plugins", "Path", wstring_to_string(Instance()->PluginPath.value_for_config_or(L"auto")).c_str());
         ini.SetValue("Plugins", "LoadSpecialK", GetBoolValue(Instance()->LoadSpecialK.value_for_config()).c_str());
         ini.SetValue("Plugins", "LoadReShade", GetBoolValue(Instance()->LoadReShade.value_for_config()).c_str());
-        ini.SetValue("Plugins", "LoadCustomAmdxc64OnRdna2",
-                     GetBoolValue(Instance()->LoadCustomAmdxc64OnRdna2.value_for_config()).c_str());
         ini.SetValue("Plugins", "LoadAsiPlugins", GetBoolValue(Instance()->LoadAsiPlugins.value_for_config()).c_str());
         ini.SetValue("Plugins", "LateAsiPluginsDelay",
                      GetIntValue(Instance()->LateAsiPluginsDelay.value_for_config()).c_str());
@@ -2083,7 +2073,6 @@ bool Config::SaveIni()
     // fakenvapi
     {
         ini.SetValue("fakenvapi", "UseFakenvapi", GetBoolValue(Instance()->UseFakenvapi.value_for_config()).c_str());
-        ini.SetValue("fakenvapi", "ForceXeLL", GetBoolValue(Instance()->ForceXeLL.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "LatencyFlexMode",
                      GetIntValue(Instance()->FN_LatencyFlexMode.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "ForceReflex", GetIntValue(Instance()->FN_ForceReflex.value_for_config()).c_str());
