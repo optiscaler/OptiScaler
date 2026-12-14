@@ -182,11 +182,24 @@ typedef struct CapturedHudlessInfo
 class State
 {
   public:
-    static State& Instance()
+    // Eagerly-assigned instance instead of a function-local static. MSVC implements
+    // magic-static guards with a thread_local guard variable, which dereferences
+    // TEB->ThreadLocalStoragePointer on every call. Blizzard's game loader calls
+    // FreeLibrary from a thread that has no TLS array allocated, so the guard read
+    // faults before the hook can run. A plain pointer has no such guard.
+    inline static State* _instance = nullptr;
+
+    // Called from DllMain before any State::Instance() use.
+    static void EnsureInstance()
     {
-        static State instance;
-        return instance;
+        if (_instance == nullptr)
+            _instance = new State();
     }
+
+    // DllMain calls EnsureInstance() first thing, before any State::Instance() use, so
+    // this pointer is always set by the time it is read. Keeping the check-and-init out
+    // of here is the whole point: any lazy-init guard would reintroduce a TLS read.
+    static State& Instance() { return *_instance; }
 
     std::string gameExe;
     std::string gameName;

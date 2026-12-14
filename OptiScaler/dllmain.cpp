@@ -1743,6 +1743,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
     {
         DisableThreadLibraryCalls(hModule);
 
+        // Must run before anything touches State::Instance(), see the comment on
+        // State::_instance for why this is not a function-local static.
+        State::EnsureInstance();
+
         // Only a static load runs before the exe entry
         _staticLoad = lpReserved != nullptr;
 
