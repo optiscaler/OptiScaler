@@ -1113,19 +1113,6 @@ void HookFSR2ExeInputs()
                   (size_t) o_ffxFsr2GetRenderResolutionFromQualityMode_Dx12);
     }
 
-    // ffxFsr2GetInterfaceDX12
-    // o_ffxFsr2GetInterfaceDX12 = (PFN_ffxFsr2GetInterfaceDX12)KernelBaseProxy::GetProcAddress_()(exeModule,
-    // "ffxFsr2GetInterfaceDX12"); if (o_ffxFsr2GetInterfaceDX12 == nullptr)
-    //{
-    //     o_ffxFsr2GetInterfaceDX12 = (PFN_ffxFsr2GetInterfaceDX12)KernelBaseProxy::GetProcAddress_()(exeModule,
-    //     "?ffxFsr2GetInterfaceDX12@@YAHPEAUFfxFsr2Interface@@PEAUID3D12Device@@PEAX_K@Z");
-
-    //    if (o_ffxFsr2GetInterfaceDX12 != nullptr)
-    //        DetourAttach(&(PVOID&)o_ffxFsr2GetInterfaceDX12, hk_ffxFsr2GetInterfaceDX12);
-
-    //    LOG_DEBUG("ffxFsr2GetInterfaceDX12: {:X}", (size_t)o_ffxFsr2GetInterfaceDX12);
-    //}
-
     // Pattern matching
     if (Config::Instance()->Fsr2Pattern.value_or_default())
     {
@@ -1139,35 +1126,6 @@ void HookFSR2ExeInputs()
                                            "48 33 C4 48 89 85 ? ? ? ? 4C 8B F2 41 B8 ? ? ? ? 33 D2 48 8B F9 E8");
             o_ffxFsr2ContextCreate_Pattern_Dx12 =
                 (PFN_ffxFsr2ContextCreate) scanner::GetAddress(exeModule, createPattern, 0);
-
-            // Witchfire
-            // if (o_ffxFsr2ContextCreate_Pattern_Dx12 == nullptr)
-            //{
-            //    LOG_DEBUG("Checking createPatternWF");
-            //    std::string_view createPatternWF("40 55 57 41 54 41 56 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 48 8B 05 ?
-            //    ? ? ? 48 33 C4 48 89 85 ? ? ? ? 4C 8B F2 41 B8 ? ? ? ? 33 D2 48 8B F9");
-            //    o_ffxFsr2ContextCreate_Pattern_Dx12 = (PFN_ffxFsr2ContextCreate)scanner::GetAddress(exeModule,
-            //    createPatternWF, 0);
-            //}
-
-            // Ronin
-            // if (o_ffxFsr2ContextCreate_Pattern_Dx12 == nullptr)
-            //{
-            //    LOG_DEBUG("Checking createPatternRonin");
-            //    std::string_view createPatternRonin("40 55 57 41 55 41 57 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 48 8B
-            //    05 ? ? ? ? 48 33 C4 48 89 85 ? ? ? ? 4C 8B EA 41 B8 ? ? ? ? 33 D2 48 8B F9");
-            //    o_ffxFsr2ContextCreate_Pattern_Dx12 = (PFN_ffxFsr2ContextCreate)scanner::GetAddress(exeModule,
-            //    createPatternRonin, 0);
-            //}
-
-            // AW2
-            // Custom implementation
-            // if (o_ffxFsr2ContextCreate_Pattern_Dx12 == nullptr)
-            //{
-            //    std::string_view createPatternAW2("40 55 57 41 54 41 56 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 4C 8B F2
-            //    41 B8 ? ? ? ? 33 D2 48 8B F9"); o_ffxFsr2ContextCreate_Pattern_Dx12 =
-            //    (PFN_ffxFsr2ContextCreate)scanner::GetAddress(exeModule, createPatternAW2, 0);
-            //}
 
             if (o_ffxFsr2ContextCreate_Pattern_Dx12 != nullptr)
                 DetourAttach(&(PVOID&) o_ffxFsr2ContextCreate_Pattern_Dx12, ffxFsr2ContextCreate_Pattern_Dx12);
@@ -1224,26 +1182,6 @@ void HookFSR2ExeInputs()
                     exeModule, dispatchPatternAITD, 0, (size_t) o_ffxFsr2ContextCreate_Pattern_Dx12);
             }
 
-            // Witchfire
-            // Game uses FSR1 as FSR2
-            // if (o_ffxFsr2ContextDispatch_Pattern_Dx12 == nullptr)
-            //{
-            //    LOG_DEBUG("Checking dispatchPatternWF");
-            //    std::string_view dispatchPatternWF("40 55 56 57 48 8D AC 24 ? ? ? ? B8 ? ? ? ? E8 ? ? ? ? 48 2B E0 48
-            //    8B 05 ? ? ? ? 48 33 C4 48 89 85 ? ? ? ? F7 01 ? ? ? ? 48 8B F2 48 8B F9");
-            //    o_ffxFsr2ContextDispatch_Pattern_Dx12 = (PFN_ffxFsr2ContextDispatch)scanner::GetAddress(exeModule,
-            //    dispatchPatternWF, 0);
-            //}
-
-            // Ronin
-            // if (o_ffxFsr2ContextDispatch_Pattern_Dx12 == nullptr)
-            //{
-            //    LOG_DEBUG("Checking dispatchPatternRonin");
-            //    std::string_view dispatchPatternRonin("40 55 41 56 41 57 48 8D AC 24 ? ? ? ? B8 ? ? ? ? E8 ? ? ? ? 48
-            //    2B E0 F7 01 00 01 00 00 4C 8B FA 4C 8B F1 74 05 E8 "); o_ffxFsr2ContextDispatch_Pattern_Dx12 =
-            //    (PFN_ffxFsr2ContextDispatch)scanner::GetAddress(exeModule, dispatchPatternRonin, 0);
-            //}
-
             // Banishers
             // RHI implementation, needs r.FidelityFX.FSR2.UseNativeDX12=1
             if (o_ffxFsr2ContextDispatch_Pattern_Dx12 == nullptr)
@@ -1254,14 +1192,6 @@ void HookFSR2ExeInputs()
                 o_ffxFsr2ContextDispatch_Pattern_Dx12 =
                     (PFN_ffxFsr2ContextDispatch) scanner::GetAddress(exeModule, dispatchPatternBanish, 0);
             }
-
-            // AW2
-            // Custom implementation
-            //{
-            //    std::string_view dispatchPatternAW2("40 55 56 41 56 48 8D AC 24 ? ? ? ? B8 ? ? ? ? E8 ? ? ? ? 48 2B E0
-            //    F7 01 ? ? ? ? 4C 8B F2 48 8B F1"); o_ffxFsr2ContextDispatch_Pattern_Dx12 =
-            //    (PFN_ffxFsr2ContextDispatch)scanner::GetAddress(exeModule, dispatchPatternAW2, 0);
-            //}
 
             if (o_ffxFsr2ContextDispatch_Pattern_Dx12 != nullptr)
                 DetourAttach(&(PVOID&) o_ffxFsr2ContextDispatch_Pattern_Dx12, ffxFsr2ContextDispatch_Pattern_Dx12);

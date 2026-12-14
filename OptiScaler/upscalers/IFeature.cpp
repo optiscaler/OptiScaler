@@ -297,15 +297,6 @@ void IFeature::GetRenderResolution(const NVSDK_NGX_Parameter* InParameters, unsi
 
     ReadSubrects(InParameters);
 
-    // Should not be needed but who knows
-    // if (_renderHeight == _displayHeight && _renderWidth == _displayWidth && _perfQualityValue !=
-    // NVSDK_NGX_PerfQuality_Value_DLAA)
-    //{
-    //	InParameters->Set(NVSDK_NGX_Parameter_PerfQualityValue, 5);
-    //	InParameters->Set(NVSDK_NGX_Parameter_Scale, 1.0f);
-    //	InParameters->Set(NVSDK_NGX_Parameter_SuperSampling_ScaleFactor, 1.0f);
-    // }
-
     JitterInfo ji {};
     if (_jitterInfo.size() < 350 &&
         InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &ji.x) == NVSDK_NGX_Result_Success &&

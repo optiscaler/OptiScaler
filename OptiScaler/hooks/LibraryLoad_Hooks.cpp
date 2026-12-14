@@ -18,7 +18,6 @@
 
 #include <inputs/FSR2_Dx12.h>
 #include <inputs/FSR3_Dx12.h>
-#include <inputs/FfxApiExe_Dx12.h>
 
 #include <spoofing/Dxgi_Spoofing.h>
 
@@ -65,13 +64,6 @@ bool IsSystemModule(HMODULE module)
     return IsInSystemDirectory(modulePath);
 }
 } // namespace
-
-HMODULE LibraryLoadHooks::LoadLibraryCheckA(std::string libName, LPCSTR lpLibFullPath)
-{
-    auto fullPath = std::string(lpLibFullPath);
-
-    return LoadLibraryCheckW(string_to_wstring(libName), string_to_wstring(fullPath).c_str());
-}
 
 HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibFullPath)
 {
@@ -983,180 +975,6 @@ HMODULE LibraryLoadHooks::LoadNvngxDlss(std::wstring originalPath)
     return nullptr;
 }
 
-// HMODULE LibraryLoadHooks::LoadLibxess(std::wstring originalPath)
-//{
-//     if (XeSSProxy::Module() != nullptr)
-//         return XeSSProxy::Module();
-//
-//     HMODULE libxess = nullptr;
-//
-//     if (Config::Instance()->XeSSLibrary.has_value())
-//     {
-//         std::filesystem::path libPath(Config::Instance()->XeSSLibrary.value().c_str());
-//
-//         if (libPath.has_filename())
-//             libxess = NtdllProxy::LoadLibraryExW_Ldr(libPath.c_str(), NULL, 0);
-//         else
-//             libxess = NtdllProxy::LoadLibraryExW_Ldr((libPath / L"libxess.dll").c_str(), NULL, 0);
-//
-//         if (libxess != nullptr)
-//         {
-//             LOG_INFO("libxess.dll loaded from {0}", wstring_to_string(Config::Instance()->XeSSLibrary.value()));
-//             return libxess;
-//         }
-//         else
-//         {
-//             LOG_WARN("libxess.dll can't found at {0}", wstring_to_string(Config::Instance()->XeSSLibrary.value()));
-//         }
-//     }
-//
-//     if (libxess == nullptr)
-//     {
-//         libxess = NtdllProxy::LoadLibraryExW_Ldr(originalPath.c_str(), NULL, 0);
-//
-//         if (libxess != nullptr)
-//         {
-//             LOG_INFO("libxess.dll loaded from {0}", wstring_to_string(originalPath));
-//             return libxess;
-//         }
-//     }
-//
-//     return nullptr;
-// }
-//
-// HMODULE LibraryLoadHooks::LoadLibxessDx11(std::wstring originalPath)
-//{
-//     if (XeSSProxy::ModuleDx11() != nullptr)
-//         return XeSSProxy::ModuleDx11();
-//
-//     HMODULE libxess = nullptr;
-//
-//     if (Config::Instance()->XeSSDx11Library.has_value())
-//     {
-//         std::filesystem::path libPath(Config::Instance()->XeSSDx11Library.value().c_str());
-//
-//         if (libPath.has_filename())
-//             libxess = NtdllProxy::LoadLibraryExW_Ldr(libPath.c_str(), NULL, 0);
-//         else
-//             libxess = NtdllProxy::LoadLibraryExW_Ldr((libPath / L"libxess_dx11.dll").c_str(), NULL, 0);
-//
-//         if (libxess != nullptr)
-//         {
-//             LOG_INFO("libxess_dx11.dll loaded from {0}",
-//                      wstring_to_string(Config::Instance()->XeSSDx11Library.value()));
-//             return libxess;
-//         }
-//         else
-//         {
-//             LOG_WARN("libxess_dx11.dll can't found at {0}",
-//                      wstring_to_string(Config::Instance()->XeSSDx11Library.value()));
-//         }
-//     }
-//
-//     if (libxess == nullptr)
-//     {
-//         libxess = NtdllProxy::LoadLibraryExW_Ldr(originalPath.c_str(), NULL, 0);
-//
-//         if (libxess != nullptr)
-//         {
-//             LOG_INFO("libxess_dx11.dll loaded from {0}", wstring_to_string(originalPath));
-//             return libxess;
-//         }
-//     }
-//
-//     return nullptr;
-// }
-//
-// HMODULE LibraryLoadHooks::LoadFfxapiDx12(std::wstring originalPath)
-//{
-//     if (FfxApiProxy::Dx12Module() != nullptr)
-//         return FfxApiProxy::Dx12Module();
-//
-//     HMODULE ffxDx12 = nullptr;
-//
-//     std::vector<std::wstring> dllNames = { L"amd_fidelityfx_loader_dx12.dll", L"amd_fidelityfx_dx12.dll" };
-//
-//     for (size_t i = 0; i < dllNames.size(); i++)
-//     {
-//         if (Config::Instance()->FfxDx12Path.has_value())
-//         {
-//             std::filesystem::path libPath(Config::Instance()->FfxDx12Path.value().c_str());
-//
-//             if (libPath.has_filename())
-//                 ffxDx12 = NtdllProxy::LoadLibraryExW_Ldr(libPath.c_str(), NULL, 0);
-//             else
-//                 ffxDx12 = NtdllProxy::LoadLibraryExW_Ldr((libPath / dllNames[i]).c_str(), NULL, 0);
-//
-//             if (ffxDx12 != nullptr)
-//             {
-//                 LOG_INFO("{0} loaded from {1}", wstring_to_string(dllNames[i]),
-//                          wstring_to_string(Config::Instance()->FfxDx12Path.value()));
-//                 return ffxDx12;
-//             }
-//             else
-//             {
-//                 LOG_WARN("{0} can't found at {1}", wstring_to_string(dllNames[i]),
-//                          wstring_to_string(Config::Instance()->FfxDx12Path.value()));
-//             }
-//         }
-//
-//         if (ffxDx12 == nullptr)
-//         {
-//             ffxDx12 = NtdllProxy::LoadLibraryExW_Ldr(originalPath.c_str(), NULL, 0);
-//
-//             if (ffxDx12 != nullptr)
-//             {
-//                 LOG_INFO("{0} loaded from {1}", wstring_to_string(dllNames[i]), wstring_to_string(originalPath));
-//                 return ffxDx12;
-//             }
-//         }
-//     }
-//
-//     return nullptr;
-// }
-//
-// HMODULE LibraryLoadHooks::LoadFfxapiVk(std::wstring originalPath)
-//{
-//     if (FfxApiProxy::VkModule() != nullptr)
-//         return FfxApiProxy::VkModule();
-//
-//     HMODULE ffxVk = nullptr;
-//
-//     if (Config::Instance()->FfxVkPath.has_value())
-//     {
-//         std::filesystem::path libPath(Config::Instance()->FfxVkPath.value().c_str());
-//
-//         if (libPath.has_filename())
-//             ffxVk = NtdllProxy::LoadLibraryExW_Ldr(libPath.c_str(), NULL, 0);
-//         else
-//             ffxVk = NtdllProxy::LoadLibraryExW_Ldr((libPath / L"amd_fidelityfx_vk.dll").c_str(), NULL, 0);
-//
-//         if (ffxVk != nullptr)
-//         {
-//             LOG_INFO("amd_fidelityfx_vk.dll loaded from {0}",
-//             wstring_to_string(Config::Instance()->FfxVkPath.value())); return ffxVk;
-//         }
-//         else
-//         {
-//             LOG_WARN("amd_fidelityfx_vk.dll can't found at {0}",
-//                      wstring_to_string(Config::Instance()->FfxVkPath.value()));
-//         }
-//     }
-//
-//     if (ffxVk == nullptr)
-//     {
-//         ffxVk = NtdllProxy::LoadLibraryExW_Ldr(originalPath.c_str(), NULL, 0);
-//
-//         if (ffxVk != nullptr)
-//         {
-//             LOG_INFO("amd_fidelityfx_vk.dll loaded from {0}", wstring_to_string(originalPath));
-//             return ffxVk;
-//         }
-//     }
-//
-//     return nullptr;
-// }
-
 void LibraryLoadHooks::CheckModulesInMemory()
 {
     const auto isLocalStreamlineModule = [](HMODULE module) -> bool
@@ -1316,53 +1134,6 @@ void LibraryLoadHooks::CheckModulesInMemory()
             }
         }
     }
-
-    //// XeSS
-    // if (XeSSProxy::Module() == nullptr)
-    //{
-    //     HMODULE xessModule = nullptr;
-    //     xessModule = GetDllNameWModule(&xessNamesW);
-    //     if (xessModule != nullptr)
-    //     {
-    //         LOG_DEBUG("libxess.dll already in memory");
-    //         XeSSProxy::HookXeSS(xessModule);
-    //     }
-    // }
-
-    // if (XeSSProxy::ModuleDx11() == nullptr)
-    //{
-    //     HMODULE xessDx11Module = nullptr;
-    //     xessDx11Module = GetDllNameWModule(&xessDx11NamesW);
-    //     if (xessDx11Module != nullptr)
-    //     {
-    //         LOG_DEBUG("libxess_dx11.dll already in memory");
-    //         XeSSProxy::HookXeSSDx11(xessDx11Module);
-    //     }
-    // }
-
-    //// FFX Dx12
-    // if (FfxApiProxy::Dx12Module() == nullptr)
-    //{
-    //     HMODULE ffxDx12Module = nullptr;
-    //     ffxDx12Module = GetDllNameWModule(&ffxDx12NamesW);
-    //     if (ffxDx12Module != nullptr)
-    //     {
-    //         LOG_DEBUG("amd_fidelityfx_dx12.dll already in memory");
-    //         FfxApiProxy::InitFfxDx12(ffxDx12Module);
-    //     }
-    // }
-
-    //// FFX Vulkan
-    // if (FfxApiProxy::VkModule() == nullptr)
-    //{
-    //     HMODULE ffxVkModule = nullptr;
-    //     ffxVkModule = GetDllNameWModule(&ffxVkNamesW);
-    //     if (ffxVkModule != nullptr)
-    //     {
-    //         LOG_DEBUG("amd_fidelityfx_vk.dll already in memory");
-    //         FfxApiProxy::InitFfxVk(ffxVkModule);
-    //     }
-    // }
 }
 
 bool LibraryLoadHooks::EndsWithInsensitive(std::wstring_view text, std::wstring_view suffix)

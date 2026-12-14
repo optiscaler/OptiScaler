@@ -3528,12 +3528,6 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                     ImGui::PopStyleColor();
                 };
 
-                // OverlayLine frameIds;
-                // frameIds.Label("FGId: ")
-                //     .Value("lowLatencyFgId", StrFmt("%llu", localFrameCount))
-                //     .Label(", RfxId: ")
-                //     .Value("lowLatencyRfxId", StrFmt("%llu", state.reflexFrameId));
-                // drawLine(frameIds);
                 OverlayLine wholeFrame;
                 wholeFrame.Label("Low latency timings, whole frame: ")
                     .Value("lowLatencyFrame", StrFmt("%.1fms", rangeInNs / 1000.0));
@@ -3726,13 +3720,6 @@ void MenuCommon::RenderMainMenuHeaderMessages(RenderMenuContext& ctx)
             std::scoped_lock lock(state.versionCheckMutex);
             state.versionCheckError.clear();
         }
-        // Disabled error message
-        // else if (!versionStatus.error.empty())
-        //{
-        //    ImGui::Spacing();
-        //    ImGui::TextColored(toneMapColor(ImVec4(1.f, 0.4f, 0.f, 1.f)), "%s", versionStatus.error.c_str());
-        //    ImGui::Spacing();
-        //}
     }
 
     if (state.nvngxIniDetected)
@@ -4428,15 +4415,6 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
                         "Override to potentially improve image quality\n"
                         "Press apply after enable/disable");
 
-            /*
-            auto currentPresetIndex = GetPresetIndex(currentFeature, true);
-
-            if (currentPresetIndex == 0)
-                ImGui::Text("Current Preset: Default");
-            else
-                ImGui::Text("Current Preset: %c", 64 + currentPresetIndex);
-            */
-
             ImGui::BeginDisabled(!config->DLSSDRenderPresetOverride.value_or_default() /*|| overridden*/);
             ImGui::PushItemWidth(135.0f * menuResScale);
 
@@ -4454,15 +4432,6 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
             ShowTooltip("Each render preset has it strengths and weaknesses\n"
                         "Override to potentially improve image quality\n"
                         "Press Apply after enable/disable");
-
-            /*
-            auto currentPresetIndex = GetPresetIndex(currentFeature, false);
-
-            if (currentPresetIndex == 0)
-                ImGui::Text("Current Preset: Default");
-            else
-                ImGui::Text("Current Preset: %c", 64 + currentPresetIndex);
-            */
 
             ImGui::BeginDisabled(!config->RenderPresetOverride.value_or_default() /*|| overridden*/);
 
@@ -7035,18 +7004,6 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
                 ImGui::Spacing();
                 if (ImGui::TreeNode("Resource Settings"))
                 {
-                    bool makeMVCopies = config->FGMakeMVCopy.value_or_default();
-                    if (ImGui::Checkbox("FG Make MV Copies", &makeMVCopies))
-                        config->FGMakeMVCopy = makeMVCopies;
-                    ShowTooltip("Make a copy of motion vectors to use with OptiFG\n"
-                                "For preventing corruptions that might happen");
-
-                    bool makeDepthCopies = config->FGMakeDepthCopy.value_or_default();
-                    if (ImGui::Checkbox("FG Make Depth Copies", &makeDepthCopies))
-                        config->FGMakeDepthCopy = makeDepthCopies;
-                    ShowTooltip("Make a copy of depth to use with OptiFG\n"
-                                "For preventing corruptions that might happen");
-
                     ImGui::PushItemWidth(115.0f * menuResScale);
                     float depthScaleMax = config->FGDepthScaleMax.value_or_default();
                     if (ImGui::InputFloat("FG Scale Depth Max", &depthScaleMax, 10.0f, 100.0f, "%.1f"))
@@ -11821,21 +11778,6 @@ void MenuCommon::Shutdown()
 {
     if (!MenuCommon::_isInited)
         return;
-
-    // if (_oWndProc != nullptr)
-    //{
-    //     auto handle = (HWND) ImGui::GetMainViewport()->PlatformHandleRaw;
-    //     SetLastError(0);
-    //     auto restoreResult = SetWindowLongPtr(handle, GWLP_WNDPROC, (LONG_PTR) _oWndProc);
-    //     auto error = GetLastError();
-
-    //    if (restoreResult == 0 && error != 0)
-    //    {
-    //        LOG_ERROR("Failed to restore old WndProc. Error: {:X}", error);
-    //    }
-
-    //    _oWndProc = nullptr;
-    //}
 
     if (!_isUWP)
         ImGui_ImplWin32_Shutdown();

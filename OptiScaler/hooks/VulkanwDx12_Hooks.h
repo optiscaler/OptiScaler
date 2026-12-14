@@ -905,7 +905,6 @@ class Vulkan_wDx12
     // This allows recording/end/submit to occur on different application threads without global single-slot state.
 
     static void Hook(HMODULE vulkanModule);
-    static void Unhook();
     static PFN_vkVoidFunction GetDeviceProcAddr(const PFN_vkVoidFunction original, const char* pName);
     static PFN_vkVoidFunction GetInstanceProcAddr(const PFN_vkVoidFunction original, const char* pName);
     static void EndCmdBuffer(VkCommandBuffer commandBuffer);

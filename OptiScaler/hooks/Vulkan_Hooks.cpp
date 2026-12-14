@@ -923,12 +923,6 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
 #endif
     }
 
-    // Disabled to prevent unnecessary object release
-    // if (result == VK_SUCCESS && !State::Instance().vulkanSkipHooks)
-    //{
-    //     MenuOverlayVk::DestroyVulkanObjects(false);
-    // }
-
     LOG_FUNC_RESULT(result);
 
     return result;
@@ -2157,9 +2151,6 @@ void VulkanHooks::Hook(HMODULE vulkan1)
     address = KernelBaseProxy::GetProcAddress_()(vulkan1, "vkCreateWin32SurfaceKHR");
     o_vkCreateWin32SurfaceKHR = (PFN_vkCreateWin32SurfaceKHR) address;
 
-    // address = KernelBaseProxy::GetProcAddress_()(vulkan1, "vkCmdPipelineBarrier");
-    // o_vkCmdPipelineBarrier = (PFN_vkCmdPipelineBarrier) address;
-
     address = KernelBaseProxy::GetProcAddress_()(vulkan1, "vkGetPhysicalDeviceFeatures2");
     o_vkGetPhysicalDeviceFeatures2 = (PFN_vkGetPhysicalDeviceFeatures2) address;
 
@@ -2199,9 +2190,6 @@ void VulkanHooks::Hook(HMODULE vulkan1)
     if (o_vkCreateWin32SurfaceKHR != nullptr)
         DetourAttach(&(PVOID&) o_vkCreateWin32SurfaceKHR, hkvkCreateWin32SurfaceKHR);
 
-    // if (o_vkCmdPipelineBarrier != nullptr)
-    //     DetourAttach(&(PVOID&) o_vkCmdPipelineBarrier, hkvkCmdPipelineBarrier);
-
     auto detourResult = DetourTransactionCommit();
     if (detourResult != NO_ERROR)
     {
@@ -2216,100 +2204,6 @@ void VulkanHooks::Hook(HMODULE vulkan1)
         o_vkEnumeratePhysicalDeviceGroups = nullptr;
         o_vkEnumeratePhysicalDeviceGroupsKHR = nullptr;
         o_vkCreateWin32SurfaceKHR = nullptr;
-        // o_vkCmdPipelineBarrier = nullptr;
-
-        std::scoped_lock lock(_vkApiVersionMutex);
-        _instanceApiVersions.clear();
-        _physicalDeviceInstances.clear();
-    }
-}
-
-void VulkanHooks::Unhook()
-{
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    if (o_QueuePresentKHR != nullptr)
-        DetourDetach(&(PVOID&) o_QueuePresentKHR, hkvkQueuePresentKHR);
-
-    if (o_CreateSwapchainKHR != nullptr)
-        DetourDetach(&(PVOID&) o_CreateSwapchainKHR, hkvkCreateSwapchainKHR);
-
-    if (o_DestroySwapchainKHR != nullptr)
-        DetourDetach(&(PVOID&) o_DestroySwapchainKHR, hkvkDestroySwapchainKHR);
-
-    if (o_GetSwapchainImagesKHR != nullptr)
-        DetourDetach(&(PVOID&) o_GetSwapchainImagesKHR, hkvkGetSwapchainImagesKHR);
-
-    if (o_AcquireNextImageKHR != nullptr)
-        DetourDetach(&(PVOID&) o_AcquireNextImageKHR, hkvkAcquireNextImageKHR);
-
-    if (o_AcquireNextImage2KHR != nullptr)
-        DetourDetach(&(PVOID&) o_AcquireNextImage2KHR, hkvkAcquireNextImage2KHR);
-
-    if (o_SetHdrMetadataEXT != nullptr)
-        DetourDetach(&(PVOID&) o_SetHdrMetadataEXT, hkvkSetHdrMetadataEXT);
-
-    if (o_WaitForPresentKHR != nullptr)
-        DetourDetach(&(PVOID&) o_WaitForPresentKHR, hkvkWaitForPresentKHR);
-
-    if (o_WaitForPresent2KHR != nullptr)
-        DetourDetach(&(PVOID&) o_WaitForPresent2KHR, hkvkWaitForPresent2KHR);
-
-    if (o_vkCreateDevice != nullptr)
-        DetourDetach(&(PVOID&) o_vkCreateDevice, hkvkCreateDevice);
-
-    if (o_vkDestroyDevice != nullptr)
-        DetourDetach(&(PVOID&) o_vkDestroyDevice, hkvkDestroyDevice);
-
-    if (o_vkEnumeratePhysicalDevices != nullptr)
-        DetourDetach(&(PVOID&) o_vkEnumeratePhysicalDevices, hkvkEnumeratePhysicalDevices);
-
-    if (o_vkEnumeratePhysicalDeviceGroups != nullptr)
-        DetourDetach(&(PVOID&) o_vkEnumeratePhysicalDeviceGroups, hkvkEnumeratePhysicalDeviceGroups);
-
-    if (o_vkEnumeratePhysicalDeviceGroupsKHR != nullptr)
-        DetourDetach(&(PVOID&) o_vkEnumeratePhysicalDeviceGroupsKHR, hkvkEnumeratePhysicalDeviceGroupsKHR);
-
-    if (o_vkCreateInstance != nullptr)
-        DetourDetach(&(PVOID&) o_vkCreateInstance, hkvkCreateInstance);
-
-    if (o_vkDestroyInstance != nullptr)
-        DetourDetach(&(PVOID&) o_vkDestroyInstance, hkvkDestroyInstance);
-
-    if (o_vkCreateWin32SurfaceKHR != nullptr)
-        DetourDetach(&(PVOID&) o_vkCreateWin32SurfaceKHR, hkvkCreateWin32SurfaceKHR);
-
-    // if (o_vkCmdPipelineBarrier != nullptr)
-    //     DetourDetach(&(PVOID&) o_vkCmdPipelineBarrier, hkvkCmdPipelineBarrier);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to unhook Vulkan, error code: {:X}", detourResult);
-    }
-    else
-    {
-        o_QueuePresentKHR = nullptr;
-        o_CreateSwapchainKHR = nullptr;
-        o_DestroySwapchainKHR = nullptr;
-        o_GetSwapchainImagesKHR = nullptr;
-        o_AcquireNextImageKHR = nullptr;
-        o_AcquireNextImage2KHR = nullptr;
-        o_SetHdrMetadataEXT = nullptr;
-        o_WaitForPresentKHR = nullptr;
-        o_WaitForPresent2KHR = nullptr;
-        o_vkCreateDevice = nullptr;
-        o_vkDestroyDevice = nullptr;
-        o_vkCreateInstance = nullptr;
-        o_vkDestroyInstance = nullptr;
-        o_vkGetInstanceProcAddr = nullptr;
-        o_vkGetDeviceProcAddr = nullptr;
-        o_vkEnumeratePhysicalDevices = nullptr;
-        o_vkEnumeratePhysicalDeviceGroups = nullptr;
-        o_vkEnumeratePhysicalDeviceGroupsKHR = nullptr;
-        o_vkCreateWin32SurfaceKHR = nullptr;
-        // o_vkCmdPipelineBarrier = nullptr;
 
         std::scoped_lock lock(_vkApiVersionMutex);
         _instanceApiVersions.clear();

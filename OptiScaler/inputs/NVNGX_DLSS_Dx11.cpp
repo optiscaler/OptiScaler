@@ -307,14 +307,6 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_Shutdown()
 
     shutdown = true;
 
-    // for (auto const& [key, val] : Dx11Contexts)
-    //{
-    //     if (val.feature)
-    //         NVSDK_NGX_D3D11_ReleaseFeature(val.feature->Handle());
-    // }
-
-    // Dx11Contexts.clear();
-
     if (const auto dlssFeature = dynamic_cast<DLSSFeatureDx11*>(State::Instance().currentFeature))
         dlssFeature->Shutdown(D3D11Device);
 
@@ -327,10 +319,6 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_Shutdown()
         auto result = NVNGXProxy::D3D11_Shutdown()();
         NVNGXProxy::SetDx11Inited(false);
     }
-
-    // Unhooking and cleaning stuff causing issues during shutdown.
-    // Disabled for now to check if it cause any issues
-    // HooksDx::UnHook();
 
     shutdown = false;
     State::Instance().nvngxDx11Inited = false;

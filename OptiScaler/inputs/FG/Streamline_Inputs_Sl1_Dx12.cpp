@@ -385,33 +385,6 @@ bool Sl1_Inputs_Dx12::evaluateFeature(sl1::CommandBuffer* cmdBuffer, sl1::Featur
         LOG_TRACE("SL1 evaluateFeature feature: {}, frameIndex: {}, id: {}, cmd: {:X}, cachedTags {}",
                   magic_enum::enum_name(feature), frameIndex, id, reinterpret_cast<size_t>(cmdBuffer), _tags.size());
     }
-    // else
-    //{
-    //     std::vector<CachedTag> localTags;
-
-    //    {
-    //        std::scoped_lock lock(_mutex);
-
-    //        for (const auto& [key, tag] : _tags)
-    //        {
-    //            if (tag.id == id)
-    //                localTags.push_back(tag);
-    //        }
-
-    //        if (hasLastConstants)
-    //        {
-    //            constants = lastConstants;
-    //            applyLastConstants = true;
-    //        }
-    //    }
-
-    //    LOG_TRACE("SL1 evaluateFeature feature: {}, frameIndex: {}, id: {}, cmd: {:X}, cachedTags: {}",
-    //              magic_enum::enum_name(feature), frameIndex, id, reinterpret_cast<size_t>(cmdBuffer),
-    //              localTags.size());
-
-    //    for (const auto& tag : localTags)
-    //        handled |= reportCachedResource(tag, dxCmd, frameIndex);
-    //}
 
     // Re-apply constants after resources, because MV scale depends on the tagged MV resource resolution.
     if (applyLastConstants)

@@ -11186,36 +11186,3 @@ void Vulkan_wDx12::Hook(HMODULE vulkanModule)
         InitializeStateTrackerFunctionTable();
     }
 }
-
-void Vulkan_wDx12::Unhook()
-{
-    if (o_vkQueueSubmit == nullptr)
-        return;
-
-    LOG_INFO("Detaching Vulkan hooks");
-
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    if (o_vkQueueSubmit)
-        DetourDetach(&(PVOID&) o_vkQueueSubmit, hk_vkQueueSubmit);
-
-    if (o_vkQueueSubmit2)
-        DetourDetach(&(PVOID&) o_vkQueueSubmit2, hk_vkQueueSubmit2);
-
-    if (o_vkQueueSubmit2KHR)
-        DetourDetach(&(PVOID&) o_vkQueueSubmit2KHR, hk_vkQueueSubmit2KHR);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to detach Vulkan hooks: {}", detourResult);
-    }
-    else
-    {
-        _detouredExports.clear();
-        o_vkQueueSubmit = nullptr;
-        o_vkQueueSubmit2 = nullptr;
-        o_vkQueueSubmit2KHR = nullptr;
-    }
-}

@@ -191,19 +191,6 @@ class DxgiProxy
         return addr;
     }
 
-    static void Unhook(PVOID addr, PVOID method)
-    {
-        DetourTransactionBegin();
-        DetourUpdateThread(GetCurrentThread());
-        DetourDetach(&(PVOID&) addr, method);
-        auto detourResult = DetourTransactionCommit();
-        if (detourResult != NO_ERROR)
-        {
-            LOG_ERROR("Failed to unhook: {:X}", detourResult);
-            return;
-        }
-    }
-
   private:
     inline static HMODULE _dll = nullptr;
 

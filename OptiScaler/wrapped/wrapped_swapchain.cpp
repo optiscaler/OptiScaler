@@ -881,26 +881,6 @@ ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::Release()
 
             auto refCount = _owner->Release();
 
-            // Disabled for now, cause issues with some games
-            /*
-            IDXGISwapChain* skSC = nullptr;
-            if (_real->QueryInterface(IID_IUnwrappedDXGISwapChain, (void**) &skSC) == S_OK && skSC != nullptr)
-            {
-                skSC->Release();
-                LOG_DEBUG("Found SK swapchain, skip releasing of main swapchain");
-            }
-            else
-            {
-                // Release real swapchain, otherwise it can cause issues when re-creating swapchain with same handle
-                while (refCount > 0)
-                {
-                    LOG_DEBUG("Waiting for real swapchain to be released, refCount: {}", refCount);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    refCount = _real->Release();
-                }
-            }
-            */
-
             LOG_DEBUG("Owner released, refCount: {}", refCount);
         }
 
@@ -1101,57 +1081,6 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers(UINT BufferCount
 
     LOG_DEBUG("BufferCount: {0}, Width: {1}, Height: {2}, NewFormat: {3}, SwapChainFlags: {4:X}", BufferCount, Width,
               Height, (UINT) NewFormat, SwapChainFlags);
-
-    // Release swapchain backbuffers to prevent errors when resizing
-    /*
-
-    const bool outputRequiresRelease =
-        State::Instance().activeFgOutput == FGOutput::FSRFG || State::Instance().activeFgOutput == FGOutput::XeFG;
-
-    if (outputRequiresRelease && State::Instance().currentFG != nullptr)
-    {
-        IDXGISwapChain* skSC = nullptr;
-        if (_real->QueryInterface(IID_IUnwrappedDXGISwapChain, (void**) &skSC) == S_OK && skSC != nullptr)
-        {
-            skSC->Release();
-            LOG_DEBUG("Found SK swapchain, skip releasing backbuffers of main swapchain");
-        }
-        else
-        {
-            LOG_DEBUG("Releasing backbuffers, count: {}", desc.BufferCount);
-
-            for (UINT i = 0; i < desc.BufferCount; i++)
-            {
-                ID3D12Resource* backBuffer = nullptr;
-                auto bbResult = _real->GetBuffer(i, IID_PPV_ARGS(&backBuffer));
-
-                if (bbResult == S_OK)
-                {
-                    backBuffer->AddRef();
-
-                    auto refCount = backBuffer->Release();
-                    refCount = backBuffer->Release();
-                    LOG_DEBUG("Current backbuffer {}, RefCount {}", i, refCount);
-
-                    while (refCount > 1 && refCount < 4294967200ul)
-                    {
-                        refCount = backBuffer->Release();
-                        LOG_DEBUG("Releasing backbuffer {}, RefCount {}", i, refCount);
-                    }
-
-                    LOG_DEBUG("Backbuffer {}, RefCount {}", i, refCount);
-                }
-                else
-                {
-                    LOG_DEBUG("GetBuffer failed for index {}: {:X}", i, (UINT) bbResult);
-                    break;
-                }
-            }
-        }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    */
 
 #ifdef DXGI_DEBUG_ENABLED
     ReportDXGILiveObjects();
@@ -1497,40 +1426,6 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers1(UINT BufferCoun
                 result = _real3->ResizeBuffers(BufferCount, Width, Height, Format, SwapChainFlags);
             }
         }
-        /*
-        else
-        {
-            LOG_DEBUG("Releasing backbuffers, count: {}", desc.BufferCount);
-
-            for (UINT i = 0; i < desc.BufferCount; i++)
-            {
-                ID3D12Resource* backBuffer = nullptr;
-                auto bbResult = _real->GetBuffer(i, IID_PPV_ARGS(&backBuffer));
-
-                if (bbResult == S_OK)
-                {
-                    backBuffer->AddRef();
-
-                    auto refCount = backBuffer->Release();
-                    refCount = backBuffer->Release();
-                    LOG_DEBUG("Current backbuffer {}, RefCount {}", i, refCount);
-
-                    while (refCount > 1 && refCount < 4294967200ul)
-                    {
-                        refCount = backBuffer->Release();
-                        LOG_DEBUG("Releasing backbuffer {}, RefCount {}", i, refCount);
-                    }
-
-                    LOG_DEBUG("Backbuffer {}, RefCount {}", i, refCount);
-                }
-                else
-                {
-                    LOG_DEBUG("GetBuffer failed for index {}: {:X}", i, (UINT) bbResult);
-                    break;
-                }
-            }
-        }
-        */
 
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }

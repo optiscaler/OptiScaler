@@ -39,7 +39,6 @@ class Sl_Inputs
     void reportTagState(const sl::ResourceTag& tag);
     void reportEngineType(sl::EngineType type) { engineType = type; };
     void reportGameMode(sl::DLSSGMode mode) { _gameFGOff = mode == sl::DLSSGMode::eOff; };
-    bool dispatchFG();
     void markPresent(uint64_t frameId);
 
     // TODO: some shutdown and cleanup methods

@@ -809,17 +809,6 @@ void HookFSR3ExeInputs()
                   (size_t) o_ffxFsr3UpscalerGetUpscaleRatioFromQualityMode_Pattern_Dx12);
     }
 
-    // if (o_ffxFSR3GetInterfaceDX12 == nullptr)
-    //{
-    //     o_ffxFSR3GetInterfaceDX12 = (PFN_ffxFSR3GetInterfaceDX12)DetourFindFunction(exeModule,
-    //     "ffxGetInterfaceDX12");
-
-    //    if (o_ffxFSR3GetInterfaceDX12 != nullptr)
-    //        DetourAttach(&(PVOID&)o_ffxFSR3GetInterfaceDX12, hk_ffxFsr3GetInterfaceDX12);
-
-    //    LOG_DEBUG("ffxGetInterfaceDX12: {:X}", (size_t)o_ffxFSR3GetInterfaceDX12);
-    //}
-
     auto detourResult = DetourTransactionCommit();
     if (detourResult != NO_ERROR)
     {

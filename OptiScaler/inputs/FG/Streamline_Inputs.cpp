@@ -519,12 +519,6 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
     return true;
 }
 
-bool Sl_Inputs::dispatchFG()
-{
-    LOG_FUNC();
-    return true;
-}
-
 void Sl_Inputs::markPresent(uint64_t frameId)
 {
     std::scoped_lock lock(_frameBoundaryMutex);

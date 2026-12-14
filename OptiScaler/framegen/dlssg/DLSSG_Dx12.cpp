@@ -857,18 +857,6 @@ bool DLSSG_Dx12::ReleaseSwapchain(HWND hwnd)
 
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
 
-    // if (_fgContext != nullptr)
-    //     DestroyFGContext();
-
-    // if (!State::Instance().isShuttingDown)
-    //{
-    //     if (_swapChainContext != nullptr)
-    //         DestroySwapchainContext();
-
-    //    _swapChainContext = nullptr;
-    //    State::Instance().currentFGSwapchain = nullptr;
-    //}
-
     ReleaseObjects();
 
     if (Config::Instance()->FGUseMutexForSwapchain.value_or_default())

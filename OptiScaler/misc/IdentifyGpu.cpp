@@ -727,21 +727,6 @@ void IdentifyGpu::updateD3d12Capabilities(D3d12Proxy::PFN_D3D12CreateDevice o_D3
             gpuInfo.fsr4ForcedSupport = false;
         }
     }
-
-    // This means that the user didn't want to force support but we decided that we want to force it
-    // We need spoofing on but if it's off then this will be too late for most cases to enable it
-    // But if we only force it for AMD GPUs then that's fine
-    if (Config::Instance()->Fsr4GpuSupport.value_or_default() == FSR4Support::None && primaryGpu.fsr4ForcedSupport)
-    {
-        //// We need spoofing hooks for FFX but want to avoid spoofing for the rest of the game
-        // if (!Config::Instance()->DxgiSpoofing.value_or_default())
-        //{
-        //     Config::Instance()->SpoofedVendorId.set_volatile_value(primaryGpu.vendorId);
-        //     Config::Instance()->SpoofedDeviceId.set_volatile_value(primaryGpu.deviceId);
-        // }
-
-        // Config::Instance()->DxgiSpoofing.set_volatile_value(true);
-    }
 }
 
 void IdentifyGpu::updateInt8Support(bool sdkSupportsInt8, bool driverSupportsInt8)

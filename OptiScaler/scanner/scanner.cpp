@@ -228,39 +228,6 @@ std::vector<std::span<const uint8_t>> scanner::GetFunctionChunks(HMODULE module,
     return chunks;
 }
 
-uintptr_t scanner::GetOffsetFromInstruction(const std::wstring_view moduleName, const std::string_view pattern,
-                                            ptrdiff_t offset)
-{
-    auto module = GetModuleHandle(moduleName.data());
-
-    if (module == nullptr)
-        return NULL;
-
-    uintptr_t address = NULL;
-
-    auto sections = GetSections(module);
-
-    for (size_t i = 0; i < sections.size(); i++)
-    {
-        auto section = &sections[i];
-        address = FindPattern((uintptr_t) section->start, (uintptr_t) section->end - (uintptr_t) section->start,
-                              pattern.data());
-
-        if (address != NULL)
-            break;
-    }
-
-    if (address != NULL)
-    {
-        auto reloffset = *reinterpret_cast<int32_t*>(address + offset) + sizeof(int32_t);
-        return (address + offset + reloffset);
-    }
-    else
-    {
-        return NULL;
-    }
-}
-
 uintptr_t scanner::FindWideString(HMODULE module, std::wstring_view text)
 {
     // Includes the terminator so a longer string with the same prefix doesn't match

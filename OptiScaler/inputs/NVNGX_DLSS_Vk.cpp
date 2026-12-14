@@ -1144,13 +1144,6 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Shutdown(void)
     if (Nvngx_FG::Managed())
         Nvngx_FG::ReleaseRetired(API::Vulkan);
 
-    // for (auto const& [key, val] : VkContexts) {
-    //     if (val.feature)
-    //         NVSDK_NGX_VULKAN_ReleaseFeature(val.feature->Handle());
-    // }
-
-    // VkContexts.clear();
-
     vkInstance = nullptr;
     vkPD = nullptr;
     vkDevice = nullptr;
@@ -1163,10 +1156,6 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_Shutdown(void)
         auto result = NVNGXProxy::VULKAN_Shutdown()();
         NVNGXProxy::SetVulkanInited(false);
     }
-
-    // Unhooking and cleaning stuff causing issues during shutdown.
-    // Disabled for now to check if it cause any issues
-    // MenuOverlayVk::UnHookVk();
 
     Nvngx_FG::VULKAN_Shutdown();
     Nvngx_RR::ShutdownVulkan(VK_NULL_HANDLE);

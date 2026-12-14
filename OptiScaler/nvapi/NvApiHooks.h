@@ -20,5 +20,4 @@ class NvApiHooks
                                                          NvU32 settingId, NVDRS_SETTING* pSetting);
     static void* __stdcall hkNvAPI_QueryInterface(unsigned int InterfaceId);
     static void Hook(HMODULE nvapiModule);
-    static void Unhook();
 };

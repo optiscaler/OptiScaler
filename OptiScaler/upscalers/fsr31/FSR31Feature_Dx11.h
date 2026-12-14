@@ -56,11 +56,6 @@ class FSR31FeatureDx11 : public FSR31Feature, public IFeature_Dx11
     {
         std::wstring string(message);
 
-        // if (type == FFX_API_MESSAGE_TYPE_ERROR)
-        //	LOG_ERROR("FSR Runtime: {0}", str);
-        // else if (type == FFX_API_MESSAGE_TYPE_WARNING)
-        //	LOG_WARN("FSR Runtime: {0}", str);
-        // else
         LOG_DEBUG("FSR Runtime: {0}", wstring_to_string(string));
     }
 

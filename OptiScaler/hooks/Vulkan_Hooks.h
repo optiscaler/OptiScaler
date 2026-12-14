@@ -102,5 +102,4 @@ class VulkanHooks
     static PFN_vkVoidFunction OriginalSwapchainFunction(const char* pName);
 
     static void Hook(HMODULE vulkan1);
-    static void Unhook();
 };

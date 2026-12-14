@@ -2180,37 +2180,6 @@ bool IFeature_VkwDx12::Init(VkInstance InInstance, VkPhysicalDevice InPD, VkDevi
         return false;
     }
 
-    // Get queue info
-    /*
-    uint32_t queueFamilyCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(VulkanPhysicalDevice, &queueFamilyCount, nullptr);
-
-    std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(VulkanPhysicalDevice, &queueFamilyCount, queueFamilies.data());
-
-    bool queueFamilyFound = false;
-    for (uint32_t i = 0; i < queueFamilyCount; i++)
-    {
-
-        if (queueFamilies[i].queueFlags & VK_QUEUE_COMPUTE_BIT)
-        {
-            LOG_DEBUG("Found compute queue family index: {}", i);
-            VulkanQueueFamilyIndex = i;
-            queueFamilyFound = true;
-        }
-    }
-
-    if (!queueFamilyFound)
-    {
-        LOG_ERROR("Failed to find compute queue family!");
-        return false;
-    }
-
-    vkGetDeviceQueue(VulkanDevice, VulkanQueueFamilyIndex, 0, &VulkanGraphicsQueue);
-
-    LOG_DEBUG("VulkanGraphicsQueue: {:X}", (size_t) VulkanGraphicsQueue);
-    */
-
     // Create D3D12 device
     auto result = CreateDx12Device();
 

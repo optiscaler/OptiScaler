@@ -537,20 +537,15 @@ class State
     /// <param name="dllName">Lower case dll name without `.dll` at the end. Leave blank for skipping all dll's</param>
     static void DisableChecks(UINT owner, std::string dllName = "")
     {
-        // if (_skipOwner == 0 || _skipOwner < owner)
-        //{
         _skipOwner = owner;
         _skipChecks = true;
         _skipDllName[_skipOwner] = dllName;
-        //}
     };
 
     static void EnableChecks(UINT owner)
     {
         _skipDllName.erase(_skipOwner);
 
-        // if (_skipOwner == owner)
-        //{
         if (_skipDllName.size() > 0)
         {
             // loop in reverse to get the last added owner
@@ -562,7 +557,6 @@ class State
         }
 
         _skipChecks = (_skipOwner != 0);
-        //}
     };
 
     static void DisableServeOriginal(UINT owner)

@@ -15,7 +15,6 @@ class D3D12Hooks
     static void HookAgility(HMODULE module);
     static void HookDevice(ID3D12Device* device);
     static void CaptureDevice(ID3D12CommandQueue* queue);
-    static void Unhook();
 
     // Enables/disables command list state recording for the CALLING THREAD.
     // Call with false before Opti records its own work into the game's command list, true afterwards.

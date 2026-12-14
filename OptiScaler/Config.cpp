@@ -183,8 +183,6 @@ bool Config::Reload(std::filesystem::path iniPath)
             FGUseShards.set_from_config(readBool("OptiFG", "UseShards"));
             FGAlwaysTrackHeaps.set_from_config(readBool("OptiFG", "AlwaysTrackHeaps"));
             FGResourceBlocking.set_from_config(readBool("OptiFG", "ResourceBlocking"));
-            FGMakeDepthCopy.set_from_config(readBool("OptiFG", "MakeDepthCopy"));
-            FGMakeMVCopy.set_from_config(readBool("OptiFG", "MakeMVCopy"));
             FGHudfixDisableRTV.set_from_config(readBool("OptiFG", "HudfixDisableRTV"));
             FGHudfixDisableSRV.set_from_config(readBool("OptiFG", "HudfixDisableSRV"));
             FGHudfixDisableUAV.set_from_config(readBool("OptiFG", "HudfixDisableUAV"));
@@ -760,7 +758,6 @@ bool Config::Reload(std::filesystem::path iniPath)
         {
             DxgiSpoofing.set_from_config(readBool("Spoofing", "Dxgi"));
             DxgiFactoryWrapping.set_from_config(readBool("Spoofing", "DxgiFactoryWrapping"));
-            DxgiBlacklist.set_from_config(readString("Spoofing", "DxgiBlacklist"));
             DxgiVRAM.set_from_config(readInt("Spoofing", "DxgiVRAM"));
             VulkanSpoofing.set_from_config(readBool("Spoofing", "Vulkan"));
             VulkanExtensionSpoofing.set_from_config(readBool("Spoofing", "VulkanExtensionSpoofing"));
@@ -790,7 +787,6 @@ bool Config::Reload(std::filesystem::path iniPath)
         {
             UseFakenvapi.set_from_config(readBool("fakenvapi", "UseFakenvapi"));
             ForceXeLL.set_from_config(readBool("fakenvapi", "ForceXeLL"));
-            FN_ForceLatencyFlex.set_from_config(readBool("fakenvapi", "ForceLatencyFlex"));
 
             if (auto v = readEnum<LFXMode>("fakenvapi", "LatencyFlexMode"))
                 FN_LatencyFlexMode.set_from_config(*v);
@@ -873,7 +869,6 @@ bool Config::Reload(std::filesystem::path iniPath)
             NvngxPath.set_from_config(readWString("Libraries", "NvngxPath"));
             NVNGX_DLSS_Library.set_from_config(readWString("Libraries", "NvngxDlssPath"));
             DLSSFeaturePath.set_from_config(readWString("Libraries", "NvngxFeaturePath"));
-            NvapiDllPath.set_from_config(readWString("Libraries", "NvapiPath"));
 
             FfxDx12Path.set_from_config(readWString("Libraries", "FfxDx12Path"));
             FfxDx12SRPath.set_from_config(readWString("Libraries", "FfxDx12SRPath"));
@@ -891,7 +886,7 @@ bool Config::Reload(std::filesystem::path iniPath)
         }
 
         // Relative paths are based on Opti's folder
-        for (auto path : { &MainDllPath, &NvngxPath, &NVNGX_DLSS_Library, &DLSSFeaturePath, &NvapiDllPath, &FfxDx12Path,
+        for (auto path : { &MainDllPath, &NvngxPath, &NVNGX_DLSS_Library, &DLSSFeaturePath, &FfxDx12Path,
                            &FfxDx12SRPath, &FfxDx12FGPath, &FfxDx12RRPath, &FfxDx12RCPath, &FfxVkPath, &FfxVkSRPath,
                            &FfxVkFGPath, &XeSSLibrary, &XeFGLibrary, &XeLLLibrary, &XeSSDx11Library, &PluginPath })
         {
@@ -1604,8 +1599,6 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->FGAlwaysTrackHeaps.value_for_config()).c_str());
         ini.SetValue("OptiFG", "ResourceBlocking",
                      GetBoolValue(Instance()->FGResourceBlocking.value_for_config()).c_str());
-        ini.SetValue("OptiFG", "MakeDepthCopy", GetBoolValue(Instance()->FGMakeDepthCopy.value_for_config()).c_str());
-        ini.SetValue("OptiFG", "MakeMVCopy", GetBoolValue(Instance()->FGMakeMVCopy.value_for_config()).c_str());
 
         ini.SetValue("OptiFG", "HudfixDisableRTV",
                      GetBoolValue(Instance()->FGHudfixDisableRTV.value_for_config()).c_str());
@@ -2046,7 +2039,6 @@ bool Config::SaveIni()
         ini.SetValue("Spoofing", "Dxgi", GetBoolValue(Instance()->DxgiSpoofing.value_for_config()).c_str());
         ini.SetValue("Spoofing", "DxgiFactoryWrapping",
                      GetBoolValue(Instance()->DxgiFactoryWrapping.value_for_config()).c_str());
-        ini.SetValue("Spoofing", "DxgiBlacklist", Instance()->DxgiBlacklist.value_for_config_or("auto").c_str());
         ini.SetValue("Spoofing", "Vulkan", GetBoolValue(Instance()->VulkanSpoofing.value_for_config()).c_str());
         ini.SetValue("Spoofing", "VulkanExtensionSpoofing",
                      GetBoolValue(Instance()->VulkanExtensionSpoofing.value_for_config()).c_str());
@@ -2092,8 +2084,6 @@ bool Config::SaveIni()
     {
         ini.SetValue("fakenvapi", "UseFakenvapi", GetBoolValue(Instance()->UseFakenvapi.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "ForceXeLL", GetBoolValue(Instance()->ForceXeLL.value_for_config()).c_str());
-        ini.SetValue("fakenvapi", "ForceLatencyFlex",
-                     GetBoolValue(Instance()->FN_ForceLatencyFlex.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "LatencyFlexMode",
                      GetIntValue(Instance()->FN_LatencyFlexMode.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "ForceReflex", GetIntValue(Instance()->FN_ForceReflex.value_for_config()).c_str());
@@ -2156,8 +2146,6 @@ bool Config::SaveIni()
                      wstring_to_string(Instance()->DLSSFeaturePath.value_for_config_or(L"auto")).c_str());
         ini.SetValue("Libraries", "NvngxDlssPath",
                      wstring_to_string(Instance()->NVNGX_DLSS_Library.value_for_config_or(L"auto")).c_str());
-        ini.SetValue("Libraries", "NvapiPath",
-                     wstring_to_string(Instance()->NvapiDllPath.value_for_config_or(L"auto")).c_str());
 
         ini.SetValue("Libraries", "FfxDx12Path",
                      wstring_to_string(Instance()->FfxDx12Path.value_for_config_or(L"auto")).c_str());

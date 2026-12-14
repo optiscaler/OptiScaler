@@ -224,40 +224,6 @@ bool FSRFG_Dx12::HudlessFormatTransfer(int index, ID3D12Device* device, DXGI_FOR
     return false;
 }
 
-bool FSRFG_Dx12::UIFormatTransfer(int index, ID3D12Device* device, ID3D12GraphicsCommandList* cmdList,
-                                  DXGI_FORMAT targetFormat, Dx12Resource* resource)
-{
-    if (_uiTransfer[index].get() == nullptr || !_uiTransfer[index].get()->IsFormatCompatible(targetFormat))
-    {
-        LOG_DEBUG("Format change, recreate the FormatTransfer");
-
-        if (_uiTransfer[index].get() != nullptr)
-            _uiTransfer[index].reset();
-
-        _uiTransfer[index] = std::make_unique<FT_Dx12>("FormatTransfer", device, targetFormat);
-
-        return false;
-    }
-
-    if (_uiTransfer[index].get() != nullptr &&
-        _uiTransfer[index].get()->CreateBufferResource(device, resource->GetResource(),
-                                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
-    {
-        ResourceBarrier(cmdList, resource->GetResource(), resource->state,
-                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-
-        _uiTransfer[index].get()->Dispatch(cmdList, resource->GetResource(), _uiTransfer[index].get()->Buffer());
-
-        ResourceBarrier(cmdList, resource->GetResource(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                        resource->state);
-
-        resource->copy = _uiTransfer[index].get()->Buffer();
-        return true;
-    }
-
-    return false;
-}
-
 typedef struct FfxSwapchainFramePacingTuning
 {
     float safetyMarginInMs;  // in Millisecond. Default is 0.1ms
@@ -490,11 +456,6 @@ bool FSRFG_Dx12::Dispatch()
             return FFX_API_RETURN_ERROR;
         };
     }
-    // else
-    //{
-    //     // Disables raw input hooks on destroy
-    //     Util::DelayedDestroy(std::move(_reproject));
-    // }
 
     fgConfig.frameGenerationCallbackUserContext = this;
     fgConfig.frameGenerationCallback = [](ffxDispatchDescFrameGeneration* params, void* pUserCtx) -> ffxReturnCode_t
@@ -926,25 +887,6 @@ ffxReturnCode_t FSRFG_Dx12::DispatchCallback(ffxDispatchDescFrameGeneration* par
         params->numGeneratedFrames = 0;
         return FFX_API_RETURN_OK;
     }
-
-    auto scFormat = (FfxApiSurfaceFormat) params->presentColor.description.format;
-    auto lhFormat = _lastHudlessFormat;
-    auto uhFormat = _usingHudlessFormat;
-
-    // if (_lastHudlessFormat != FFX_API_SURFACE_FORMAT_UNKNOWN && lhFormat != scFormat &&
-    //     (_usingHudlessFormat == FFX_API_SURFACE_FORMAT_UNKNOWN || uhFormat != lhFormat))
-    //{
-    //     LOG_DEBUG("Hudless format doesn't match, hudless: {}, present: {}", (uint32_t) _lastHudlessFormat,
-    //               params->presentColor.description.format);
-
-    //    params->numGeneratedFrames = 0;
-    //    _lastFrameId = params->frameID;
-
-    //    state.fgChanged = true;
-    //    state.scChanged = true;
-
-    //    return FFX_API_RETURN_OK;
-    //}
 
     static bool lastFGDisableHudless = Config::Instance()->FGDisableHudless.value_or_default();
     if (lastFGDisableHudless != Config::Instance()->FGDisableHudless.value_or_default())
@@ -1670,7 +1612,6 @@ void FSRFG_Dx12::ReleaseResourceCopies()
     {
         // Destructors defer the release of their buffers
         _hudlessTransfer[i].reset();
-        _uiTransfer[i].reset();
         DeferredRelease::Release(_hudlessCopyResource[i]);
     }
 
@@ -1762,28 +1703,6 @@ bool FSRFG_Dx12::SetResource(Dx12Resource* inputResource)
 
     if (type == FG_ResourceType::UIColor)
     {
-        // auto format = State::Instance().currentSwapchainDesc.BufferDesc.Format;
-
-        // auto uiFormat = (FfxApiSurfaceFormat) ffxApiGetSurfaceFormatDX12(fResource->GetResource()->GetDesc().Format);
-        // auto scFormat = (FfxApiSurfaceFormat) ffxApiGetSurfaceFormatDX12(format);
-
-        // if (uiFormat == -1 || scFormat == -1 || uiFormat != scFormat)
-        //{
-        //     if (!UIFormatTransfer(fIndex, _device, GetUICommandList(fIndex), format, fResource))
-        //     {
-        //         LOG_WARN("Skipping UI resource due to format mismatch! UI: {}, swapchain: {}",
-        //                  magic_enum::enum_name(uiFormat), magic_enum::enum_name(scFormat));
-
-        //        _frameResources[fIndex][type] = {};
-        //        return false;
-        //    }
-        //    else
-        //    {
-        //          fResource->validity = FG_ResourceValidity::UntilPresent;
-        //    }
-        //}
-
-        // fResource->validity = FG_ResourceValidity::UntilPresent;
         _noUi[fIndex] = false;
     }
     else if (type == FG_ResourceType::Distortion)

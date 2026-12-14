@@ -35,7 +35,6 @@ class FSRFG_Dx12 : public virtual IFGFeature_Dx12
 
     std::unique_ptr<FT_Dx12> _hudlessTransfer[BUFFER_COUNT];
     ID3D12Resource* _hudlessCopyResource[BUFFER_COUNT] {};
-    std::unique_ptr<FT_Dx12> _uiTransfer[BUFFER_COUNT];
 
     std::pair<InputDelta, uint64_t> _deltaSimToFake[BUFFER_COUNT];
 
@@ -76,8 +75,6 @@ class FSRFG_Dx12 : public virtual IFGFeature_Dx12
     bool Dispatch();
     void ConfigureFramePaceTuning();
     bool HudlessFormatTransfer(int index, ID3D12Device* device, DXGI_FORMAT targetFormat, Dx12Resource* resource);
-    bool UIFormatTransfer(int index, ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, DXGI_FORMAT targetFormat,
-                          Dx12Resource* resource);
 
   protected:
     void ReleaseObjects() override final;

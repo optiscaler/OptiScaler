@@ -2195,7 +2195,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
             HookFSR3ExeInputs();
         }
-        // HookFfxExeInputs();
 
         if (State::Instance().activeFgInput == FGInput::FSRFG30)
         {
@@ -2263,15 +2262,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         UeCamera::Shutdown();
         CameraScan::Shutdown();
 
-        // Unhooking and cleaning stuff causing issues during shutdown.
-        // Disabled for now to check if it cause any issues
-        // UnhookApis();
-        // unhookStreamline();
-        // unhookGdi32();
-        // unhookWintrust();
-        // unhookCrypt32();
-        // unhookAdvapi32();
-        // DetachHooks();
+        // Hooks are left in place, removing them caused issues during shutdown
 
         if (skModule != nullptr)
             NtdllProxy::FreeLibrary_Ldr(skModule);

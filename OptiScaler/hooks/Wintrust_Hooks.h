@@ -71,24 +71,3 @@ static void hookWintrust()
         }
     }
 }
-
-static void unhookWintrust()
-{
-    if (o_WinVerifyTrust != nullptr)
-    {
-        DetourTransactionBegin();
-        DetourUpdateThread(GetCurrentThread());
-
-        DetourDetach(&(PVOID&) o_WinVerifyTrust, hkWinVerifyTrust);
-
-        auto detourResult = DetourTransactionCommit();
-        if (detourResult != NO_ERROR)
-        {
-            LOG_ERROR("DetourTransactionCommit error: {:X}", detourResult);
-        }
-        else
-        {
-            o_WinVerifyTrust = nullptr;
-        }
-    }
-}

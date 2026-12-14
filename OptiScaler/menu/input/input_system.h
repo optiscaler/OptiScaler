@@ -203,7 +203,6 @@ void BeginFrame(HWND targetHwnd, HWND inputHwnd, bool isUwp = false);
 void FeedImGui(bool menuVisible);
 void EndFrame(bool menuVisible);
 
-void SetMenuVisible(bool visible);
 void ResetMenuInputTransientState();
 
 bool IsFocused();

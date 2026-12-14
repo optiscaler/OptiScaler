@@ -127,7 +127,6 @@ class MenuCommon
   private:
     // internal values
     inline static HWND _handle = nullptr;
-    // inline static WNDPROC _oWndProc = nullptr;
     inline static bool _isVisible = false;
     inline static bool _isInited = false;
     inline static bool _isUWP = false;

@@ -11,7 +11,6 @@ enum class GameQuirk : uint64_t
     CyberpunkHudlessState,
     FSRFGHudlessMismatchFixup, // Shader extracts UI from swapchain, alpha cut off and apply to hudless
     SkipFsr3Method,
-    FastFeatureReset,
     LoadD3D12Manually,
     LoadVulkanManually,
     KernelBaseHooks,

@@ -207,47 +207,6 @@ inline void HookNgxApi(HMODULE nvngx)
     }
 }
 
-inline void UnhookApis()
-{
-    // NvApi hook stays, it is only installed when nvapi gets loaded
-    if (Original_D3D11_GetFeatureRequirements != nullptr || Original_D3D12_GetFeatureRequirements != nullptr)
-    {
-        DetourTransactionBegin();
-        DetourUpdateThread(GetCurrentThread());
-
-        if (Original_D3D11_GetFeatureRequirements != nullptr)
-            DetourDetach(&(PVOID&) Original_D3D11_GetFeatureRequirements, Hooked_Dx11_GetFeatureRequirements);
-
-        if (Original_D3D12_GetFeatureRequirements != nullptr)
-            DetourDetach(&(PVOID&) Original_D3D12_GetFeatureRequirements, Hooked_Dx12_GetFeatureRequirements);
-
-        if (Original_Vulkan_GetFeatureRequirements != nullptr)
-            DetourDetach(&(PVOID&) Original_Vulkan_GetFeatureRequirements, Hooked_Vulkan_GetFeatureRequirements);
-
-        if (Original_Vulkan_GetFeatureInstanceExtensionRequirements != nullptr)
-            DetourDetach(&(PVOID&) Original_Vulkan_GetFeatureInstanceExtensionRequirements,
-                         Hooked_Vulkan_GetFeatureInstanceExtensionRequirements);
-
-        if (Original_Vulkan_GetFeatureDeviceExtensionRequirements != nullptr)
-            DetourDetach(&(PVOID&) Original_Vulkan_GetFeatureDeviceExtensionRequirements,
-                         Hooked_Vulkan_GetFeatureDeviceExtensionRequirements);
-
-        auto detourResult = DetourTransactionCommit();
-        if (detourResult != NO_ERROR)
-        {
-            LOG_ERROR("Failed to unhook NVSDK_NGX_XXXXXX_GetFeatureRequirements: {:X}", detourResult);
-        }
-        else
-        {
-            Original_D3D11_GetFeatureRequirements = nullptr;
-            Original_D3D12_GetFeatureRequirements = nullptr;
-            Original_Vulkan_GetFeatureRequirements = nullptr;
-            Original_Vulkan_GetFeatureInstanceExtensionRequirements = nullptr;
-            Original_Vulkan_GetFeatureDeviceExtensionRequirements = nullptr;
-        }
-    }
-}
-
 #pragma endregion
 
 typedef uint32_t (*PFN_NVSDK_NGX_GetSnippetVersion)(void);

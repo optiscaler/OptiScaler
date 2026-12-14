@@ -214,12 +214,6 @@ bool FeatureProvider_Dx12::ChangeFeature(Upscaler upscaler, ID3D12Device* device
             State::Instance().currentFeature = nullptr;
 
             Util::DelayedDestroy(std::move(contextData->feature));
-
-            // LOG_DEBUG("sleeping before reset of current feature for 1000ms");
-            // std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-
-            // contextData->feature.reset();
-            // contextData->feature = nullptr;
         }
         else // Clean up state if no feature is set
         {

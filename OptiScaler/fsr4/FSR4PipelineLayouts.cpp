@@ -182,9 +182,3 @@ void FSR4PipelineLayouts::Hook(HMODULE module)
     hookedModule = module;
     LOG_INFO("Hooked pipeline creation of the Vulkan backend at {:X}", createPipeline);
 }
-
-bool FSR4PipelineLayouts::IsHooked()
-{
-    std::scoped_lock lock(layoutsMutex);
-    return hookedModule != nullptr;
-}
