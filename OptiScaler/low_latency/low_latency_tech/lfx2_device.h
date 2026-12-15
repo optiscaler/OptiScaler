@@ -47,7 +47,8 @@ class Lfx2Device
     static void swapchain_present();
     static void swapchain_changed();
 
-    // A queue the game's frame generation set apart (NvAPI_D3D12_NotifyOutOfBandCommandQueue)
+    // A queue the game's frame generation set apart (NvAPI_D3D12_NotifyOutOfBandCommandQueue), or the present queue of
+    // OptiScaler's FG output
     static void mark_out_of_band(ID3D12CommandQueue* queue);
 
     // Native Vulkan, from OptiScaler's Vulkan hooks
@@ -128,6 +129,7 @@ class Lfx2Device
     ID3D12Device* device12 = nullptr; // Not referenced, the game's
     std::unique_ptr<lfx2::Dx12Context> dx12;
     lfx2::FramePtr implicit_frame;
+    bool dx12_submitting = false; // Under lock
     std::shared_mutex queue_mutex;
     std::unordered_map<ID3D12CommandQueue*, bool> frame_queues;
 

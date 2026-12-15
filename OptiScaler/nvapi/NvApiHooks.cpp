@@ -10,6 +10,7 @@
 #include <detours/detours.h>
 #include <misc/IdentifyGpu.h>
 #include <low_latency/input/input_reflex.h>
+#include <low_latency/low_latency_tech/ll_latencyflex2.h>
 
 // #define LOG_ALL_DRS_GET_CALLS
 
@@ -161,6 +162,16 @@ NvAPI_Status __stdcall NvApiHooks::hkNvAPI_DRS_GetSetting(NvDRSSessionHandle hSe
     return result;
 }
 
+// LatencyFleX 2 leaves out the frame generation's queues
+NvAPI_Status __cdecl NvApiHooks::hkNvAPI_D3D12_NotifyOutOfBandCommandQueue(ID3D12CommandQueue* pCommandQueue,
+                                                                           NV_OUT_OF_BAND_CQ_TYPE cqType)
+{
+    if (cqType != OUT_OF_BAND_IGNORE)
+        LatencyFlex2::notify_out_of_band(pCommandQueue);
+
+    return o_NvAPI_D3D12_NotifyOutOfBandCommandQueue(pCommandQueue, cqType);
+}
+
 void* __stdcall NvApiHooks::hkNvAPI_QueryInterface(unsigned int InterfaceId)
 {
     // Frame generation reports its multiplier through Reflex Sync, OptiScaler's own FG output reports its own
@@ -243,6 +254,12 @@ void* __stdcall NvApiHooks::hkNvAPI_QueryInterface(unsigned int InterfaceId)
         {
             o_NvAPI_DRS_GetSetting = reinterpret_cast<decltype(&NvAPI_DRS_GetSetting)>(functionPointer);
             return &hkNvAPI_DRS_GetSetting;
+        }
+        if (InterfaceId == GET_ID(NvAPI_D3D12_NotifyOutOfBandCommandQueue))
+        {
+            o_NvAPI_D3D12_NotifyOutOfBandCommandQueue =
+                reinterpret_cast<decltype(&NvAPI_D3D12_NotifyOutOfBandCommandQueue)>(functionPointer);
+            return &hkNvAPI_D3D12_NotifyOutOfBandCommandQueue;
         }
     }
 

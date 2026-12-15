@@ -20,6 +20,7 @@
 #include <misc/IdentifyGpu.h>
 #include <hooks/Reflex_Hooks.h>
 #include <low_latency/input/input_common.h>
+#include <low_latency/low_latency_tech/ll_latencyflex2.h>
 #include <menu/menu_overlay_dx.h>
 #include <imgui/ImGuiNotify.hpp>
 #include <wrapped/wrapped_swapchain.h>
@@ -121,6 +122,10 @@ static void SetFGQueues(ID3D12CommandQueue* cq, ID3D12CommandQueue* presentQueue
     LOG_INFO("FG output: {}, FG queue: {:X}, present queue: {:X}, state queue: {:X}",
              (int) State::Instance().activeFgOutput, (size_t) cq, (size_t) presentQueue,
              (size_t) State::Instance().currentCommandQueue);
+
+    // Its work doesn't belong to a game frame
+    if (presentQueue != cq)
+        LatencyFlex2::notify_out_of_band(presentQueue);
 
     std::scoped_lock lock(resizeFenceMutex);
 

@@ -23,6 +23,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -402,6 +403,18 @@ class Dx12Context
     void end_frame(const FramePtr& frame);
 
   private:
+    // Queues finish their work in any order. With a shared fence a later value signalled by one queue would free an
+    // allocator that another queue still uses.
+    struct Queue
+    {
+        ID3D12GraphicsCommandList* timestamp_command_list[2] {};
+        ID3D12QueryHeap* query_heap = nullptr;
+        ID3D12Fence* fence = nullptr;
+        uint64_t fence_value = 1;
+
+        void release();
+    };
+
     struct Query
     {
         ID3D12Resource* buffer; // Kept mapped, in buffers
@@ -411,6 +424,7 @@ class Dx12Context
     struct FenceWait
     {
         Timestamp submission_ts;
+        ID3D12Fence* fence;
         uint64_t value;
         ID3D12CommandQueue* queue;
         ID3D12CommandAllocator* allocator;
@@ -441,9 +455,10 @@ class Dx12Context
 
     Dx12Context() = default;
     bool init(ID3D12Device* device);
+    Queue* get_queue(ID3D12CommandQueue* queue);
     bool get_query(Query& query);
     ID3D12CommandAllocator* get_allocator();
-    bool build_timestamp_list(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator, uint32_t heap_index,
+    bool build_timestamp_list(const Queue& queue, uint32_t index, ID3D12CommandAllocator* allocator,
                               const Query& query);
     void handle(Message& message);
     void process_fence_wait(FenceWait& job);
@@ -451,16 +466,13 @@ class Dx12Context
 
     std::mutex mutex;
     ID3D12Device4* device = nullptr;
-    ID3D12GraphicsCommandList* timestamp_command_list[2] {};
+    std::unordered_map<ID3D12CommandQueue*, Queue> queues; // Not referenced
     std::vector<ID3D12CommandAllocator*> command_allocators;
-    ID3D12QueryHeap* query_heap = nullptr;
     std::vector<ID3D12Resource*> buffers;
     std::vector<Query> query_staging;
     std::weak_ptr<Frame> current_frame;
     bool has_current_frame = false;
     bool current_frame_begun = false;
-    ID3D12Fence* fence = nullptr;
-    uint64_t fence_value = 1;
 
     // Worker thread only
     HANDLE event = nullptr;
