@@ -41,6 +41,7 @@ class Reprojection_Vk : public virtual IFGFeature_Vk
     const Reproject* GetReproject() const override final { return _reproject.get(); }
 
     // IFGFeature_Vk
+    void OnDeviceDestroyed() override final;
     bool CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo,
                          const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain) override final;
     bool DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain,

@@ -750,6 +750,23 @@ void MenuOverlayDx::CleanupRenderTarget(bool clearQueue, HWND hWnd)
         CleanupRenderTargetDx12(clearQueue);
 }
 
+void MenuOverlayDx::ReleaseRenderer()
+{
+    std::scoped_lock lock(_menuMutex);
+
+    if (IsRendererBackend("imgui_impl_dx11"))
+    {
+        LOG_DEBUG("Releasing the DX11 renderer");
+        ImGui_ImplDX11_Shutdown(false);
+        CleanupRenderTargetDx11(false);
+    }
+    else if (IsRendererBackend("imgui_impl_dx12"))
+    {
+        LOG_DEBUG("Releasing the DX12 renderer");
+        CleanupRenderTargetDx12(true);
+    }
+}
+
 void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags,
                             const DXGI_PRESENT_PARAMETERS* pPresentParameters, IUnknown* pDevice, HWND hWnd, bool isUWP)
 {

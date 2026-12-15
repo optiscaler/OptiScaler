@@ -1364,6 +1364,12 @@ bool FlipMeterFG_Vk::ReleaseSwapchain(HWND hwnd)
     return true;
 }
 
+void FlipMeterFG_Vk::OnDeviceDestroyed()
+{
+    Shutdown();
+    IFGFeature_Vk::OnDeviceDestroyed();
+}
+
 bool FlipMeterFG_Vk::Shutdown()
 {
     DestroyFGContext();

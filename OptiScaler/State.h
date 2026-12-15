@@ -516,10 +516,10 @@ class State
     VkDevice currentVkDevice = nullptr;
     DXGI_SWAP_CHAIN_DESC currentSwapchainDesc {};
 
-    // The FG output of whichever API the game uses
+    // The FG output of whichever API the game uses, the DX12 one stays after a game switched to Vulkan
     IFGFeature* CurrentFG() const
     {
-        if (currentFG != nullptr)
+        if (currentFG != nullptr && (currentVkFG == nullptr || !currentVkFG->HasSwapchain()))
             return currentFG;
 
         return currentVkFG;

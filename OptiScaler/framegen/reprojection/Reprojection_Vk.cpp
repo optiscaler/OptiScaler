@@ -341,6 +341,12 @@ bool Reprojection_Vk::ReleaseSwapchain(HWND hwnd)
     return true;
 }
 
+void Reprojection_Vk::OnDeviceDestroyed()
+{
+    Shutdown();
+    IFGFeature_Vk::OnDeviceDestroyed();
+}
+
 bool Reprojection_Vk::Shutdown()
 {
     DestroyFGContext();

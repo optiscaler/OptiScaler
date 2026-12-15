@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "menu_overlay_base.h"
 #include "menu_overlay_vk.h"
+#include "menu_overlay_dx.h"
 
 #include <Util.h>
 #include <Config.h>
@@ -890,6 +891,9 @@ void MenuOverlayVk::CreateSwapchain(VkDevice device, VkPhysicalDevice pd, VkInst
                   (UINT64) hwnd);
         return;
     }
+
+    // The textures of a DX renderer would be used, and later destroyed, as Vulkan ones
+    MenuOverlayDx::ReleaseRenderer();
 
     if (MenuOverlayBase::Handle() != hwnd)
     {

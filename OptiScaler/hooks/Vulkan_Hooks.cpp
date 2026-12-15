@@ -1013,6 +1013,10 @@ static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAll
     {
         MenuOverlayVk::ReleaseDevice(device);
         ExactSwapchain_Vk::ReleaseDevice(device);
+
+        if (auto fg = State::Instance().currentVkFG; fg != nullptr && fg->Device() == device)
+            fg->OnDeviceDestroyed();
+
         DeferredRelease::ReleaseOwner((uint64_t) device);
 
         {

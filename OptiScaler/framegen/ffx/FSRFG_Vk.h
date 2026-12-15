@@ -103,6 +103,7 @@ class FSRFG_Vk : public virtual IFGFeature_Vk
     bool SetInterpolatedFrameCount(UINT interpolatedFrameCount) override final { return true; }
 
     // IFGFeature_Vk
+    void OnDeviceDestroyed() override final;
     bool CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo,
                          const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain) override final;
     bool DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain,

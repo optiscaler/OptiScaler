@@ -220,6 +220,32 @@ void IFGFeature_Vk::OnDeviceCreated(VkDevice device)
     }
 }
 
+void IFGFeature_Vk::OnDeviceDestroyed()
+{
+    LOG_DEBUG("Device: {:X}", (size_t) _device);
+
+    DestroyCommandBuffers();
+    DestroyCopies();
+
+    _uiUnblend.reset();
+    _depthFlip.reset();
+    _mvFlip.reset();
+
+    for (int i = 0; i < BUFFER_COUNT; i++)
+    {
+        std::unique_lock lock(_resourceMutex[i]);
+        _frameResources[i].clear();
+        _uiUnblendPending[i].store(0, std::memory_order_release);
+    }
+
+    for (auto& queue : _extraQueues)
+        queue.queue = VK_NULL_HANDLE;
+
+    _swapchain = VK_NULL_HANDLE;
+    _gameQueue = VK_NULL_HANDLE;
+    _device = VK_NULL_HANDLE;
+}
+
 bool IFGFeature_Vk::OwnsQueue(VkQueue queue) const
 {
     return std::ranges::any_of(_extraQueues, [&](const ExtraQueue& extra)
@@ -729,9 +755,12 @@ void IFGFeature_Vk::NewFrame()
 
 IFGFeature_Vk::~IFGFeature_Vk()
 {
-    if (_device == VK_NULL_HANDLE)
-        return;
+    if (_device != VK_NULL_HANDLE)
+        DestroyCopies();
+}
 
+void IFGFeature_Vk::DestroyCopies()
+{
     for (auto& frameCopies : _copies)
     {
         for (auto& copy : frameCopies)
