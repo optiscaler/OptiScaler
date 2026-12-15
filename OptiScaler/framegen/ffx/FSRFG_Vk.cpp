@@ -95,6 +95,35 @@ static VkImageInfo GetImageInfo(VkImage image, VkImageView view, VkFormat format
     return { view, image, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }, format, width, height };
 }
 
+static PFN_vkCreateImage o_FfxCreateImage = nullptr;
+
+// HACK: Part of FSRFG_Vk::FfxFormat, the UNORM views it leads to need mutable images and FFX doesn't create them so.
+// Applies to the storage images with an sRGB format that the FFX dll creates through its vkCreateImage import, which
+// are the swapchain's replacement images and interpolation outputs. Everything else is passed through
+static VkResult VKAPI_CALL FfxCreateImage(VkDevice device, const VkImageCreateInfo* pCreateInfo,
+                                          const VkAllocationCallbacks* pAllocator, VkImage* pImage)
+{
+    if (pCreateInfo == nullptr || !(pCreateInfo->usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
+        IFGFeature_Vk::WithoutSrgb(pCreateInfo->format) == pCreateInfo->format)
+    {
+        return o_FfxCreateImage(device, pCreateInfo, pAllocator, pImage);
+    }
+
+    // Drivers can keep the compression when they know the formats
+    const VkFormat formats[] = { pCreateInfo->format, IFGFeature_Vk::WithoutSrgb(pCreateInfo->format) };
+
+    VkImageFormatListCreateInfo formatList { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO };
+    formatList.pNext = pCreateInfo->pNext;
+    formatList.viewFormatCount = 2;
+    formatList.pViewFormats = formats;
+
+    auto createInfo = *pCreateInfo;
+    createInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    createInfo.pNext = &formatList;
+
+    return o_FfxCreateImage(device, &createInfo, pAllocator, pImage);
+}
+
 // FFX imports its swapchain functions from vulkan-1.dll. Overlays like RTSS hook those and the driver's functions
 // behind them, and don't expect the real swapchain created inside the game's swapchain call, or presents from FFX's
 // threads on queues they never saw. FFX calls the driver directly, the game's swapchain still goes through them.
@@ -113,7 +142,9 @@ static void BypassOverlayHooks(HMODULE ffxModule)
         if (!vulkanImports || pszFunc == nullptr || ppvFunc == nullptr)
             return TRUE;
 
-        auto deviceFunc = (PVOID) VulkanHooks::OriginalSwapchainFunction(pszFunc);
+        const bool createImage = std::strcmp(pszFunc, "vkCreateImage") == 0;
+        auto deviceFunc =
+            createImage ? (PVOID) &FfxCreateImage : (PVOID) VulkanHooks::OriginalSwapchainFunction(pszFunc);
 
         if (deviceFunc == nullptr || *ppvFunc == deviceFunc)
             return TRUE;
@@ -125,9 +156,12 @@ static void BypassOverlayHooks(HMODULE ffxModule)
             return TRUE;
         }
 
+        if (createImage)
+            o_FfxCreateImage = (PFN_vkCreateImage) *ppvFunc;
+
         *ppvFunc = deviceFunc;
         VirtualProtect(ppvFunc, sizeof(PVOID), oldProtect, &oldProtect);
-        LOG_DEBUG("FFX's {} goes to the driver", pszFunc);
+        LOG_DEBUG("FFX's {} goes to {}", pszFunc, createImage ? "Opti" : "the driver");
 
         return TRUE;
     };
@@ -517,7 +551,7 @@ void FSRFG_Vk::CreateContext()
     createFg.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
     createFg.header.pNext = &backendDesc.header;
     createFg.displaySize = { _swapchainExtent.width, _swapchainExtent.height };
-    createFg.backBufferFormat = ffxApiGetSurfaceFormatVK(_swapchainFormat);
+    createFg.backBufferFormat = ffxApiGetSurfaceFormatVK(FfxFormat());
 
     if (_constants.displayWidth != 0 && _constants.displayHeight != 0)
         createFg.maxRenderSize = { _constants.displayWidth, _constants.displayHeight };
@@ -680,6 +714,8 @@ bool FSRFG_Vk::IsDriverVersionSelected()
 }
 
 bool FSRFG_Vk::UsesDriver() const { return _ffxSwapchain == FSR4DriverProviderVk::FgSwapchainModule(); }
+
+VkFormat FSRFG_Vk::FfxFormat() const { return UsesDriver() ? _swapchainFormat : WithoutSrgb(_swapchainFormat); }
 
 void FSRFG_Vk::DestroyFGContext()
 {
@@ -889,10 +925,10 @@ VkSemaphore FSRFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo)
     {
         // FFX only accepts a few formats close to the swapchain's, converting avoids that.
         // The HUD shaders change and read our copy.
-        if (hudless->format != _swapchainFormat || HudCutoffThreshold().has_value() || state.fgHudlessCompare)
+        if (hudless->format != FfxFormat() || HudCutoffThreshold().has_value() || state.fgHudlessCompare)
         {
             // Already copied by SetResource in the right format, no need for another one
-            if (auto own = OwnCopy(*hudless, (int) fIndex); own != nullptr && hudless->format == _swapchainFormat)
+            if (auto own = OwnCopy(*hudless, (int) fIndex); own != nullptr && hudless->format == FfxFormat())
             {
                 DestroyCopy(_hudlessCopies[fIndex]);
                 _hudlessTarget[fIndex] = *own;
@@ -900,7 +936,7 @@ VkSemaphore FSRFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo)
             }
             else
             {
-                _hudlessInCopy[fIndex] = CopyImage(cmdBuffer, *hudless, _hudlessCopies[fIndex], _swapchainFormat);
+                _hudlessInCopy[fIndex] = CopyImage(cmdBuffer, *hudless, _hudlessCopies[fIndex], FfxFormat());
                 _hudlessTarget[fIndex] = _hudlessCopies[fIndex];
             }
 
@@ -1042,6 +1078,15 @@ ffxReturnCode_t FSRFG_Vk::DispatchCallback(ffxDispatchDescFrameGeneration* param
 
     DispatchHudShaders(params);
 
+    // HACK: The swapchain describes its images as sRGB, see FfxFormat
+    params->presentColor.description.format = ffxApiGetSurfaceFormatVK(FfxFormat());
+
+    for (auto& output : params->outputs)
+    {
+        if (output.resource != nullptr)
+            output.description.format = params->presentColor.description.format;
+    }
+
     return _ffx->Dispatch(&_fgContext, &params->header);
 }
 
@@ -1063,7 +1108,7 @@ void FSRFG_Vk::DispatchHudShaders(ffxDispatchDescFrameGeneration* params)
     const auto hudlessLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 
     auto presentImage = (VkImage) params->presentColor.resource;
-    auto presentInfo = GetImageInfo(presentImage, PresentView(presentImage), _swapchainFormat,
+    auto presentInfo = GetImageInfo(presentImage, PresentView(presentImage), FfxFormat(),
                                     params->presentColor.description.width, params->presentColor.description.height);
     auto presentLayout = GetLayout(params->presentColor.state);
 
@@ -1099,7 +1144,7 @@ VkImageView FSRFG_Vk::PresentView(VkImage image)
     VkImageViewCreateInfo viewInfo { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     viewInfo.image = image;
     viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viewInfo.format = _swapchainFormat;
+    viewInfo.format = FfxFormat();
     viewInfo.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 
     VkImageView view = VK_NULL_HANDLE;

@@ -69,6 +69,14 @@ class FSRFG_Vk : public virtual IFGFeature_Vk
     void QueryVersions();
     bool IsDriverVersionSelected();
     bool UsesDriver() const;
+
+    // HACK: FFX gets sRGB swapchain images described as UNORM, otherwise the generated frames are too dark.
+    // Its Vulkan backend reads sRGB images through sRGB views (decoded) but writes them through UNORM ones (not encoded
+    // again), while its shaders expect the stored values and decode sRGB themselves.
+    // Applies to the SDK's and custom providers' FG on sRGB swapchains (e.g. Path of Exile 2), where it covers the
+    // FG context, present color, outputs, hudless and our HUD shaders. Other formats and the driver's FG are unchanged.
+    // See also FfxCreateImage
+    VkFormat FfxFormat() const;
     void ReleaseSwapchainContext();
     ffxReturnCode_t ConfigureEnabled(bool enabled);
     void ConfigureFramePaceTuning();
