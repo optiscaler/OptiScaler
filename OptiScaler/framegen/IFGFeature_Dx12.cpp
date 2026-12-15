@@ -622,6 +622,24 @@ bool IFGFeature_Dx12::CopyResource(ID3D12GraphicsCommandList* cmdList, ID3D12Res
     return result;
 }
 
+// DXGI rejects (E_INVALIDARG) a resize that adds or removes these, they stay as the swapchain was created. Only for
+// Flip Meter, the other outputs recover from a failed reuse by discarding the kept swapchain and creating a new one
+// with the game's flags.
+static UINT FlagsForSwapchainReuse(IDXGISwapChain* swapchain, UINT flags)
+{
+    if (State::Instance().activeFgOutput != FGOutput::FlipMeter)
+        return flags;
+    constexpr UINT immutable = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    DXGI_SWAP_CHAIN_DESC kept {};
+    if (swapchain == nullptr || FAILED(swapchain->GetDesc(&kept)))
+        return flags;
+    if ((flags & immutable) == (kept.Flags & immutable))
+        return flags;
+    LOG_WARN("Reusing swapchain with flags {:X}, it was created with {:X}, keeping its creation flags", flags,
+             kept.Flags);
+    return (flags & ~immutable) | (kept.Flags & immutable);
+}
+
 bool IFGFeature_Dx12::CreateSwapchain(IDXGIFactory* factory, ID3D12CommandQueue* cmdQueue, DXGI_SWAP_CHAIN_DESC* desc,
                                       IDXGISwapChain** swapChain, bool readyToRelease)
 {
@@ -630,9 +648,10 @@ bool IFGFeature_Dx12::CreateSwapchain(IDXGIFactory* factory, ID3D12CommandQueue*
         if (Config::Instance()->FGPreserveSwapChain.value_or_default())
         {
             LOG_WARN("FG swapchain already created for the same output window!");
-            auto result = State::Instance().currentFGSwapchain->ResizeBuffers(
-                              desc->BufferCount, desc->BufferDesc.Width, desc->BufferDesc.Height,
-                              desc->BufferDesc.Format, desc->Flags) == S_OK;
+            auto result =
+                State::Instance().currentFGSwapchain->ResizeBuffers(
+                    desc->BufferCount, desc->BufferDesc.Width, desc->BufferDesc.Height, desc->BufferDesc.Format,
+                    FlagsForSwapchainReuse(State::Instance().currentFGSwapchain, desc->Flags)) == S_OK;
 
             if (!result)
                 return false;
@@ -670,7 +689,8 @@ bool IFGFeature_Dx12::CreateSwapchain1(IDXGIFactory* factory, ID3D12CommandQueue
         {
             LOG_WARN("FG swapchain already created for the same output window!");
             auto result = State::Instance().currentFGSwapchain->ResizeBuffers(
-                              desc->BufferCount, desc->Width, desc->Height, desc->Format, desc->Flags) == S_OK;
+                              desc->BufferCount, desc->Width, desc->Height, desc->Format,
+                              FlagsForSwapchainReuse(State::Instance().currentFGSwapchain, desc->Flags)) == S_OK;
 
             if (!result)
                 return false;
