@@ -10,9 +10,9 @@ namespace
 bool same_frame(const std::weak_ptr<Frame>& a, const FramePtr& b) { return !a.owner_before(b) && !b.owner_before(a); }
 
 // A GPU that idles less than this between two frames' work is saturated
-constexpr Interval GPU_IDLE_TARGET_NS = 2'000'000;
+constexpr Interval GPU_IDLE_TARGET_NS = 300'000;
 // The wait reported per missing idle time. The pacing lengthens a frame by 15% of the wait it sees beyond its 2 ms
-// bias, and a frame has to get longer than the GPU's work by the idle time asked for: 1 ms of idle takes about 10 ms.
+// bias and shortens it below that, so a GPU without any idle time has to report more than the bias.
 constexpr Interval GPU_IDLE_GAIN = 10;
 // Frames further apart aren't consecutive work (loading, a paused game)
 constexpr Interval MAX_FRAME_CYCLE_NS = 100'000'000;
