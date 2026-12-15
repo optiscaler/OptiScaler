@@ -827,6 +827,10 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
         _isInited = false;
     }
 
+    // Left from a Vulkan swapchain when the game switches the API, back buffers are drawn to with UNORM views here
+    if (std::exchange(State::Instance().menuTargetSrgb, false))
+        MenuOverlayBase::ApplyThemeStyle();
+
     // Init
     if (!_isInited)
     {

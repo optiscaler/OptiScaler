@@ -1571,6 +1571,13 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
         if (Config::Instance()->OverlayMenu.value_or_default())
             usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
+        // Menu is drawn on a UNORM copy of sRGB images and copied back
+        if (Config::Instance()->OverlayMenu.value_or_default() &&
+            IFGFeature_Vk::WithoutSrgb(pCreateInfo->imageFormat) != pCreateInfo->imageFormat)
+        {
+            usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        }
+
         // ExactSwapchain_Vk copies to the swapchain's images when there are too many of them
         if (exactImageCount)
             usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
