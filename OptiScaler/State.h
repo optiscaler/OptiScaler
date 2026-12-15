@@ -9,6 +9,7 @@
 #include <inputs/FG/Streamline_Inputs_Sl1_Dx12.h>
 
 #include <menu/PresentRateMeter.h>
+#include <atomic>
 #include <chrono>
 #include <set>
 #include <deque>
@@ -183,10 +184,14 @@ typedef struct CapturedHudlessInfo
 class State
 {
   public:
+    // DllMain initializes State before installing hooks. Once initialized, the fast path must not touch the MSVC
+    // magic-static TLS guard: some loader threads do not have a static TLS array.
     static State& Instance()
     {
-        static State instance;
-        return instance;
+        auto* instance = _instance.load(std::memory_order_acquire);
+        if (instance == nullptr)
+            return InitializeInstance();
+        return *instance;
     }
 
     std::string gameExe;
@@ -674,6 +679,20 @@ class State
 
     inline static bool _serveOriginal = false;
     inline static UINT _serveOwner = 0;
+
+    // Publish only after construction completes. Keep the original static object's CRT-managed lifetime, including
+    // destruction on DLL unload.
+    inline static constinit std::atomic<State*> _instance { nullptr };
+    static_assert(std::atomic<State*>::is_always_lock_free);
+
+    // Retain lazy initialization for pre-DllMain callers, but keep the TLS guard out of Instance() even when building
+    // with link-time optimization.
+    static __declspec(noinline) State& InitializeInstance()
+    {
+        static State instance;
+        _instance.store(&instance, std::memory_order_release);
+        return instance;
+    }
 
     State() = default;
 };
