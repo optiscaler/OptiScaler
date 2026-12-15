@@ -164,6 +164,9 @@
     <ClInclude Include="proxies\FfxModule.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="hooks\ExactSwapchain_Vk.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="hooks\Vulkan_Hooks.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1437,6 +1440,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="inputs\XeSS_UE_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="hooks\ExactSwapchain_Vk.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="hooks\Vulkan_Hooks.cpp">

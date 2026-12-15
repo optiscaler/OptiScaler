@@ -1,6 +1,7 @@
 #include <pch.h>
 
 #include "Streamline_Hooks.h"
+#include "Vulkan_Hooks.h"
 
 #include <Util.h>
 #include <Config.h>
@@ -2194,6 +2195,16 @@ void StreamlineHooks::hkcommon_slSetParameters_sl1(void* params)
         o_common_slSetParameters_sl1(params);
 }
 
+// Streamline's vkQueuePresentKHR returns the result of this one instead of the present's, the game would never see that
+// its swapchain has to be recreated
+VkResult StreamlineHooks::hkcommon_slHookVkAfterPresent()
+{
+    const auto result = o_common_slHookVkAfterPresent != nullptr ? o_common_slHookVkAfterPresent() : VK_SUCCESS;
+    const auto request = VulkanHooks::TakeRecreateRequest();
+
+    return result == VK_SUCCESS ? request : result;
+}
+
 void* StreamlineHooks::hkcommon_slGetPluginFunction(PFN_slGetPluginFunction original, const char* functionName,
                                                     void* caller)
 {
@@ -2210,6 +2221,12 @@ void* StreamlineHooks::hkcommon_slGetPluginFunction(PFN_slGetPluginFunction orig
     {
         o_common_slSetParameters_sl1 = (PFN_slSetParameters_sl1) original(functionName);
         return &hkcommon_slSetParameters_sl1;
+    }
+
+    if (strcmp(functionName, "slHookVkAfterPresent") == 0)
+    {
+        o_common_slHookVkAfterPresent = (PFN_slHookVkAfterPresent) original(functionName);
+        return o_common_slHookVkAfterPresent != nullptr ? (void*) &hkcommon_slHookVkAfterPresent : nullptr;
     }
 
     return original(functionName);
@@ -2744,6 +2761,7 @@ void StreamlineHooks::clearPluginPointersInRange(uintptr_t base, size_t size)
     clear(systemCaps, "systemCaps");
     clear(systemCapsSl15, "systemCapsSl15");
     clear(o_common_slSetParameters_sl1, "o_common_slSetParameters_sl1");
+    clear(o_common_slHookVkAfterPresent, "o_common_slHookVkAfterPresent");
 }
 
 // Caller holds pluginMutex(plugin)

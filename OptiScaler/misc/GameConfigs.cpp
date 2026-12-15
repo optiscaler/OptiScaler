@@ -194,11 +194,12 @@ const std::vector<GameConfig> gameConfigs = {
     },
 
     // Path of Exile 2
+    // Vulkan: crashes when a present mode override creates more swapchain images than the 3 it asks for
     {
         .exes = { "pathofexile.exe", "pathofexile_x64.exe", "pathofexile_kg.exe", "pathofexile_x64_kg.exe",
                   "pathofexilesteam.exe", "pathofexile_x64steam.exe" },
         .defaults = { DxgiSpoofing = false },
-        .quirks = { LoadD3D12Manually },
+        .quirks = { LoadD3D12Manually, ExactSwapchainImageCount },
     },
 
     // Where Winds Meet

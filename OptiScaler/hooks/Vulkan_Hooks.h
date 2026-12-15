@@ -90,6 +90,10 @@ class VulkanHooks
     // The calling thread is inside the FG output's swapchain call (ScopedFGCall)
     static bool InFGCall();
 
+    // The result that asked the game to recreate its swapchain in the calling thread's last present, once. VK_SUCCESS
+    // when there was none. For Streamline, which loses the result of the present.
+    static VkResult TakeRecreateRequest();
+
     // The game's device and its physical device, VK_NULL_HANDLE before the device is created or after it's destroyed
     static VkDevice GameDevice();
     static VkPhysicalDevice GamePhysicalDevice();

@@ -401,7 +401,8 @@ bool FlipMeterFG_Vk::CreateSwapchain(VkDevice device, const VkSwapchainCreateInf
 
     // One with the game, one with the presenter and a spare
     // ponytail: no mutable format, a game making sRGB views of a UNORM swapchain needs it mirrored here
-    _proxies.resize(std::max(pCreateInfo->minImageCount, 2u) + 1);
+    const bool exactCount = static_cast<bool>(state.gameQuirks & GameQuirk::ExactSwapchainImageCount);
+    _proxies.resize(std::max(pCreateInfo->minImageCount, 2u) + (exactCount ? 0 : 1));
 
     bool proxiesCreated = true;
 

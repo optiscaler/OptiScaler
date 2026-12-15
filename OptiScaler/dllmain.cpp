@@ -1494,6 +1494,9 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
     if (quirks & GameQuirk::PadToMaxUpscaleSize)
         stringQuirks.push_back("Keep DLSS/XeSS at the max FFX upscale size");
 
+    if (quirks & GameQuirk::ExactSwapchainImageCount)
+        stringQuirks.push_back("Limit Vulkan swapchains to the image count the game asked for");
+
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
         spdlog::info("Quirk: {}", stringQuirk);

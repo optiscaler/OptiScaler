@@ -31,6 +31,7 @@
 #include <nvapi/fakenvapi.h>
 #include <hooks/Reflex_Hooks.h>
 #include <hooks/Vulkan_Hooks.h>
+#include <hooks/ExactSwapchain_Vk.h>
 #include <hooks/LibraryLoad_Hooks.h>
 
 #include <BuildInfo.h>
@@ -9792,7 +9793,26 @@ void MenuCommon::RenderPresentModeSettings(RenderMenuContext& ctx)
     const char* preview = forced.has_value() ? VulkanHooks::PresentModeName(forced.value()) : "Game's";
     bool changed = false;
 
-    if (ImGui::BeginCombo("Present Mode", preview))
+    const auto copyStatus = ExactSwapchain_Vk::GetStatus();
+    const auto comboPos = ImGui::GetCursorScreenPos();
+    const float comboWidth = ImGui::CalcItemWidth();
+    auto comboDrawList = ImGui::GetWindowDrawList(); // The popup's is the current one while the combo is open
+
+    const bool comboOpen = ImGui::BeginCombo("Present Mode", preview);
+
+    // Dimmed tag in the combo itself, left of its arrow
+    if (copyStatus.has_value())
+    {
+        const char* tag = "Copy";
+        auto& style = ImGui::GetStyle();
+
+        const ImVec2 tagPos(comboPos.x + comboWidth - ImGui::GetFrameHeight() - style.FramePadding.x -
+                                ImGui::CalcTextSize(tag).x,
+                            comboPos.y + style.FramePadding.y);
+        comboDrawList->AddText(tagPos, ImGui::GetColorU32(ImGuiCol_TextDisabled), tag);
+    }
+
+    if (comboOpen)
     {
         if (ImGui::Selectable("Game's", !forced.has_value()))
         {
@@ -9817,14 +9837,24 @@ void MenuCommon::RenderPresentModeSettings(RenderMenuContext& ctx)
         ImGui::EndCombo();
     }
 
-    ShowTooltip("Overrides the Vulkan swapchain's present mode, the swapchain is recreated to apply it.\n\n"
-                "Immediate: no V-Sync, tears.\n"
-                "Mailbox: no tearing, newest frame replaces the queued one.\n"
-                "FIFO: V-Sync.\n"
-                "FIFO Relaxed: V-Sync, tears when below the refresh rate.\n"
-                "FIFO Latest Ready: V-Sync, shows the newest ready frame at each refresh.\n\n"
-                "Mailbox and FIFO Latest Ready can drop generated frames above the refresh rate.\n"
-                "Only modes the display supports are listed.");
+    std::string tip = "Overrides the Vulkan swapchain's present mode, the swapchain is recreated to apply it.\n\n"
+                      "Immediate: no V-Sync, tears.\n"
+                      "Mailbox: no tearing, newest frame replaces the queued one.\n"
+                      "FIFO: V-Sync.\n"
+                      "FIFO Relaxed: V-Sync, tears when below the refresh rate.\n"
+                      "FIFO Latest Ready: V-Sync, shows the newest ready frame at each refresh.\n\n"
+                      "Mailbox and FIFO Latest Ready can drop generated frames above the refresh rate.\n"
+                      "Only modes the display supports are listed.";
+
+    if (copyStatus.has_value())
+    {
+        tip += std::format("\n\nCopy: this mode's swapchain has {} images, but the game breaks with more than the {}\n"
+                           "it asked for. It renders to {} separate ones, each frame is copied when presented.\n"
+                           "Has a small performance impact.",
+                           copyStatus->swapchainImages, copyStatus->gameImages, copyStatus->gameImages);
+    }
+
+    ShowTooltip(tip.c_str());
 
     if (state.vkGamePresentMode >= 0)
         ImGui::Text("Game's present mode: %s", VulkanHooks::PresentModeName(state.vkGamePresentMode));

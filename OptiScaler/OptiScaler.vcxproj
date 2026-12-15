@@ -362,6 +362,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="shaders\Shader_Dx11.h" />
     <ClInclude Include="spoofing\User32_Spoofing.h" />
     <ClInclude Include="hooks\VulkanwDx12_Hooks.h" />
+    <ClInclude Include="hooks\ExactSwapchain_Vk.h" />
     <ClInclude Include="misc\IdentifyGpu.h" />
     <ClInclude Include="misc\CrashDumps.h" />
     <ClInclude Include="inputs\FSR2_Dx11.h" />
@@ -653,6 +654,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="hooks\Kernel_Hooks.cpp" />
     <ClCompile Include="hooks\LibraryLoad_Hooks.cpp" />
     <ClCompile Include="hooks\VulkanwDx12_Hooks.cpp" />
+    <ClCompile Include="hooks\ExactSwapchain_Vk.cpp" />
     <ClCompile Include="shaders\reproject\mouseInputs\InputCollection.cpp" />
     <ClCompile Include="shaders\reproject\CameraGate_Dx12.cpp" />
     <ClCompile Include="shaders\reproject\CameraLatch.cpp" />
