@@ -503,8 +503,14 @@ void FlipMeterFG_Dx12::SetFrameParameters(int fIndex, ID3D12Resource* backbuffer
     UINT rectHeight = 0;
     UINT rectLeft = 0;
     UINT rectTop = 0;
-    GetInterpolationRect(rectWidth, rectHeight, fIndex);
-    GetInterpolationPos(rectLeft, rectTop, fIndex);
+    // The upscaler's output size isn't the frame's rect: games can upscale each view of a split screen on its own, and
+    // the replacements may leave everything outside the rect unwritten. Without a rect the whole backbuffer is used.
+    const bool upscalerInput = State::Instance().activeFgInput == FGInput::Upscaler;
+    if (!upscalerInput)
+    {
+        GetInterpolationRect(rectWidth, rectHeight, fIndex);
+        GetInterpolationPos(rectLeft, rectTop, fIndex);
+    }
 
     if (rectWidth == 0 || rectHeight == 0 || rectLeft + rectWidth > backbufferDesc.Width ||
         rectTop + rectHeight > backbufferDesc.Height)
@@ -522,10 +528,23 @@ void FlipMeterFG_Dx12::SetFrameParameters(int fIndex, ID3D12Resource* backbuffer
     ResourceSize(depth, depthWidth, depthHeight);
     ResourceSize(velocity, mvWidth, mvHeight);
 
+    // OptiFG uses the whole backbuffer. A HUDLess from an individual view may not cover it.
+    auto* hudlessResource = hudless != nullptr ? hudless->GetResource() : nullptr;
+    if (upscalerInput && hudlessResource != nullptr)
+    {
+        const auto hudlessDesc = hudlessResource->GetDesc();
+        if (hudless->left != 0 || hudless->top != 0 || (hudless->width != 0 && hudless->width < rectWidth) ||
+            (hudless->height != 0 && hudless->height < rectHeight) || hudlessDesc.Width < rectWidth ||
+            hudlessDesc.Height < rectHeight)
+        {
+            hudlessResource = nullptr;
+        }
+    }
+
     _parameters.Set("DLSSG.Backbuffer", backbuffer);
     _parameters.Set("DLSSG.Depth", depth->GetResource());
     _parameters.Set("DLSSG.MVecs", velocity->GetResource());
-    _parameters.Set("DLSSG.HUDLess", hudless != nullptr ? hudless->GetResource() : (ID3D12Resource*) nullptr);
+    _parameters.Set("DLSSG.HUDLess", hudlessResource);
     _parameters.Set("DLSSG.UI", (ID3D12Resource*) nullptr);
     _parameters.Set("DLSSG.OutputReal", (ID3D12Resource*) nullptr);
 
@@ -533,7 +552,10 @@ void FlipMeterFG_Dx12::SetFrameParameters(int fIndex, ID3D12Resource* backbuffer
     SetSubrect(_parameters, "DLSSG.OutputInterpolated", rectLeft, rectTop, (UINT) rectWidth, rectHeight);
     SetSubrect(_parameters, "DLSSG.Depth", 0, 0, depthWidth, depthHeight);
     SetSubrect(_parameters, "DLSSG.MVecs", 0, 0, mvWidth, mvHeight);
-    SetSubrect(_parameters, "DLSSG.HUDLess", rectLeft, rectTop, (UINT) rectWidth, rectHeight);
+    if (upscalerInput && hudlessResource == nullptr)
+        SetSubrect(_parameters, "DLSSG.HUDLess", 0, 0, 0, 0);
+    else
+        SetSubrect(_parameters, "DLSSG.HUDLess", rectLeft, rectTop, (UINT) rectWidth, rectHeight);
     SetSubrect(_parameters, "DLSSG.UI", 0, 0, 0, 0);
 
     // DLSSG wants near < far, the upscaler input has them swapped for inverted depth like FFX wants
