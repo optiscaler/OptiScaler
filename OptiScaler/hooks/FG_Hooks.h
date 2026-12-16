@@ -31,6 +31,9 @@ class FGHooks
     // Releases a kept FG swapchain the game dropped, when a swapchain is created for another window or queue
     static void ReleaseUnusableFGSwapchain(HWND hwnd, IUnknown* pDevice);
 
+    // Releases the swapchain kept after the game's release, for a game that switches to Vulkan and won't reuse it
+    static void ReleaseKeptFGSwapchain();
+
     // Force V-Sync's sync interval and tearing flag for a present. Not on dxvk/vkd3d-proton while V-Sync goes through
     // their Vulkan swapchain's present mode
     static void ApplyForcedVsync(IDXGISwapChain* pSwapChain, UINT& SyncInterval, UINT& Flags);

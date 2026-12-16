@@ -281,6 +281,7 @@ class State
     HMODULE optiSlDLSSG = nullptr;
     HMODULE optiSlReflex = nullptr;
     HMODULE optiSlPCL = nullptr;
+    HMODULE optiSlLowLatencyVk = nullptr; // NvLowLatencyVk.dll, its Reflex calls on Vulkan go through it
     HMODULE optiDLSSG = nullptr;
 
     // One of the modules of OptiScaler's own Streamline (DLSSG output)
@@ -288,7 +289,7 @@ class State
     {
         return module != nullptr && optiSlInterposer != nullptr &&
                (module == optiSlInterposer || module == optiSlCommon || module == optiSlDLSSG ||
-                module == optiSlReflex || module == optiSlPCL || module == optiDLSSG);
+                module == optiSlReflex || module == optiSlPCL || module == optiSlLowLatencyVk || module == optiDLSSG);
     }
 
     // NGX OTA

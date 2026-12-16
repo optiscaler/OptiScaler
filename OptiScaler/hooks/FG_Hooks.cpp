@@ -322,6 +322,16 @@ void FGHooks::ReleaseUnusableFGSwapchain(HWND hwnd, IUnknown* pDevice)
     DiscardKeptFGSwapchain(swapchain);
 }
 
+void FGHooks::ReleaseKeptFGSwapchain()
+{
+    if (auto swapchain = State::Instance().currentFGSwapchain;
+        swapchain != nullptr && _releasedFGSwapchain == swapchain)
+    {
+        LOG_INFO("Releasing kept FG swapchain {:X}, the game switches to Vulkan", (size_t) swapchain);
+        DiscardKeptFGSwapchain(swapchain);
+    }
+}
+
 void FGHooks::DiscardKeptFGSwapchain(IUnknown* swapchain)
 {
     // Repeating a failed teardown isn't safe, XeFG cleans up even when its context stays

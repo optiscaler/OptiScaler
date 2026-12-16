@@ -7,6 +7,7 @@
 
 #include <proxies/Ntdll_Proxy.h>
 #include <proxies/KernelBase_Proxy.h>
+#include <hooks/Reflex_Hooks.h>
 #include <hooks/Streamline_Hooks.h>
 
 #include <sl.h>
@@ -97,8 +98,7 @@ class StreamlineProxy
         if (_dll != nullptr)
         {
             State::Instance().optiSlInterposer = _dll;
-            auto slCommonPath = localSlPath / L"sl.common.dll";
-            State::Instance().optiSlCommon = NtdllProxy::LoadLibraryExW_Ldr(slCommonPath.c_str(), NULL, NULL);
+            LoadCommon();
             auto dlssgPath = localSlPath / L"nvngx_dlssg.dll"; // TODO: maybe some search?
             State::Instance().optiDLSSG = NtdllProxy::LoadLibraryExW_Ldr(dlssgPath.c_str(), NULL, NULL);
 
@@ -106,6 +106,19 @@ class StreamlineProxy
         }
 
         return false;
+    }
+
+    // Loaded before slInit to tell it apart from the game's
+    static void LoadCommon()
+    {
+        auto& optiSlCommon = State::Instance().optiSlCommon;
+
+        if (optiSlCommon != nullptr)
+            return;
+
+        std::filesystem::path path(Config::Instance()->MainDllPath.value());
+        path = path / L"streamline" / L"sl.common.dll";
+        optiSlCommon = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, NULL);
     }
 
     static bool HookStreamline(HMODULE slModule)
@@ -372,6 +385,8 @@ class StreamlineProxy
         if (!StreamlineProxy::LoadStreamline())
             return false;
 
+        LoadCommon();
+
         sl::Preferences pref;
 
 #if _DEBUG
@@ -467,6 +482,45 @@ class StreamlineProxy
         return initResult == sl::Result::eOk;
     }
 
+    // Streamline takes one API and one device per slInit. A game that switches the API or recreates its device needs it
+    // shut down in between, after the FG swapchain is gone and before the device is.
+    static void Release()
+    {
+        if (!_isD3D12Requested && !_isVulkanRequested)
+            return;
+
+        LOG_INFO("slShutdown result: {}", (int) _slShutdown());
+
+        auto& state = State::Instance();
+
+        // Its plugins crash when they are initialized again without being unloaded, our reference would keep this one
+        if (state.optiSlCommon != nullptr)
+            NtdllProxy::FreeLibrary_Ldr(state.optiSlCommon);
+
+        state.optiSlCommon = nullptr;
+        state.optiSlDLSSG = nullptr;
+        state.optiSlReflex = nullptr;
+        state.optiSlPCL = nullptr;
+        state.optiSlLowLatencyVk = nullptr;
+
+        _slDLSSGSetOptions = nullptr;
+        _slDLSSGGetState = nullptr;
+        _slReflexGetState = nullptr;
+        _slReflexSleep = nullptr;
+        _slReflexSetOptions = nullptr;
+        _slReflexSetCameraData = nullptr;
+        _slReflexGetPredictedCameraData = nullptr;
+        _slPCLGetState = nullptr;
+        _slPCLSetMarker = nullptr;
+        _slPCLSetOptions = nullptr;
+
+        _isD3D12Requested = false;
+        _isD3D12Prepared = false;
+        _isD3D12Inited = false;
+        _isVulkanRequested = false;
+        _isVulkanInited = false;
+    }
+
     // slInit for D3D12, without a device. Streamline keeps a reference to the device it's given, and D3D12 has one
     // device object per adapter for as long as it's alive: a device the game only probes with would stay, and be what
     // the game's own D3D12CreateDevice returns afterwards. That one can come from the driver's extensions (AGS on
@@ -513,7 +567,11 @@ class StreamlineProxy
         if (_isVulkanRequested)
             return true;
 
-        // Streamline can only be initialized once per process, reinitializing crashes in its plugins
+        // The game rendered with D3D12 before and its swapchain is gone, it's switching to Vulkan.
+        // Without a swapchain so far the Vulkan device can be something else's.
+        if (_isD3D12Inited && State::Instance().currentFGSwapchain == nullptr)
+            Release();
+
         if (_isD3D12Requested)
         {
             LOG_ERROR("Streamline is already initialized for D3D12");
@@ -532,8 +590,16 @@ class StreamlineProxy
         if (!_isVulkanRequested || _slSetVulkanInfo == nullptr)
             return false;
 
+        // sl.reflex sets its sleep mode in here already
+        ScopedOptiScalerReflex optiScalerCall {};
+
         auto result = _slSetVulkanInfo(info);
         LOG_INFO("slSetVulkanInfo result: {}", (int) result);
+
+        // Loaded by it. The game's Streamline has its own.
+        std::filesystem::path path(Config::Instance()->MainDllPath.value());
+        path = path / L"streamline" / L"NvLowLatencyVk.dll";
+        State::Instance().optiSlLowLatencyVk = KernelBaseProxy::GetModuleHandleW_()(path.c_str());
 
         _isVulkanInited = result == sl::Result::eOk && BindActiveFeatures() && DisableReflex();
         return _isVulkanInited;

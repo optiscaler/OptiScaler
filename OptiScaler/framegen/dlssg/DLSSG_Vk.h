@@ -23,7 +23,7 @@ class DLSSG_Vk : public virtual IFGFeature_Vk, public DLSSG_Common
         PFN_vkSetHdrMetadataEXT setHdrMetadata = nullptr;
     } _sl;
 
-    // Streamline is set up on the first device that creates a swapchain
+    // Streamline is set up on the first device that creates a swapchain, until that device is destroyed
     VkDevice _slDevice = VK_NULL_HANDLE;
     std::unordered_set<VkSwapchainKHR> _slSwapchains;
 
@@ -62,6 +62,7 @@ class DLSSG_Vk : public virtual IFGFeature_Vk, public DLSSG_Common
 
     // IFGFeature_Vk
     void PrepareDevice(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo) override final;
+    void OnDeviceDestroyed() override final;
 
     // Streamline's sl.reflex sets the sleep mode on it
     bool HasDriverSwapchain() const override final { return true; }
@@ -81,6 +82,9 @@ class DLSSG_Vk : public virtual IFGFeature_Vk, public DLSSG_Common
     void SetHdrMetadata(VkDevice device, VkSwapchainKHR swapchain, const VkHdrMetadataEXT* pMetadata) override final;
 
     void EvaluateState(FG_Constants& fgConstants) override final;
+
+    // Also takes Streamline over from the DX12 output of a game that switched to Vulkan
+    static bool InitStreamline();
 
     // Streamline has to be initialized before, it tells what the device needs
     DLSSG_Vk();

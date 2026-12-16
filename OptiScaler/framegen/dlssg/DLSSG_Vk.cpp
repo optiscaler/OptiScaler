@@ -4,6 +4,7 @@
 #include <State.h>
 #include <hooks/Reflex_Hooks.h>
 #include <hooks/Vulkan_Hooks.h>
+#include <hooks/FG_Hooks.h>
 #include <framegen/nvngx/Nvngx_FG.h>
 
 #include <magic_enum.hpp>
@@ -56,6 +57,12 @@ DLSSG_Vk::DLSSG_Vk() : IFGFeature_Vk(), DLSSG_Common(), IFGFeature()
 
 DLSSG_Vk::~DLSSG_Vk() { Shutdown(); }
 
+bool DLSSG_Vk::InitStreamline()
+{
+    FGHooks::ReleaseKeptFGSwapchain();
+    return StreamlineProxy::InitWithVulkan();
+}
+
 // Graphics families with more queues than the game takes
 static bool HasFreeGraphicsQueue(VkPhysicalDevice physicalDevice, const VkDeviceCreateInfo& createInfo)
 {
@@ -86,6 +93,10 @@ static bool HasFreeGraphicsQueue(VkPhysicalDevice physicalDevice, const VkDevice
 
 void DLSSG_Vk::PrepareDevice(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo)
 {
+    // It's shut down with the previous device
+    if (!InitStreamline())
+        LOG_ERROR("Can't init Streamline for the new device, DLSSG won't be available");
+
     // Some drivers have a single graphics queue, which the game takes. A compute queue that can present stands in for
     // it, FFX presents its generated frames from one too.
     if (!HasFreeGraphicsQueue(physicalDevice, createInfo))
@@ -99,6 +110,23 @@ void DLSSG_Vk::PrepareDevice(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo
     IFGFeature_Vk::PrepareDevice(physicalDevice, createInfo);
     AddExtensions(physicalDevice, createInfo);
     EnableFeatures(physicalDevice, createInfo);
+}
+
+void DLSSG_Vk::OnDeviceDestroyed()
+{
+    Disable();
+
+    if (_slDevice == _device)
+    {
+        StreamlineProxy::Release();
+
+        _sl = {};
+        _slDevice = VK_NULL_HANDLE;
+        _slSwapchains.clear();
+        _frameToken = nullptr;
+    }
+
+    IFGFeature_Vk::OnDeviceDestroyed();
 }
 
 void DLSSG_Vk::AddExtensions(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo)
@@ -194,7 +222,7 @@ void DLSSG_Vk::EnableFeatures(VkPhysicalDevice physicalDevice, VkDeviceCreateInf
 
 bool DLSSG_Vk::SetupStreamline(VkDevice device)
 {
-    // Streamline takes one device for the process' lifetime, the last created one has the queues reserved
+    // Streamline takes one device until it's shut down, the last created one has the queues reserved
     if (_slDevice != VK_NULL_HANDLE || device != _device)
         return device == _slDevice;
 
