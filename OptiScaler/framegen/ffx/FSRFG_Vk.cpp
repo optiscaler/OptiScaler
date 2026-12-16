@@ -167,6 +167,11 @@ template <typename CreateInfo, typename Handle, auto Destroy> struct Create
     inline static VkResult(VKAPI_PTR* original)(VkDevice, const CreateInfo*, const VkAllocationCallbacks*,
                                                 Handle*) = nullptr;
 
+    static void DestroyObject(VkDevice device, void* address, const VkAllocationCallbacks* allocator)
+    {
+        Destroy(device, *(Handle*) address, allocator);
+    }
+
     static VkResult VKAPI_CALL Hook(VkDevice device, const CreateInfo* pCreateInfo,
                                     const VkAllocationCallbacks* pAllocator, Handle* pHandle)
     {
@@ -174,9 +179,7 @@ template <typename CreateInfo, typename Handle, auto Destroy> struct Create
 
         if (result == VK_SUCCESS)
         {
-            Track(pHandle,
-                  { device, pAllocator, [](VkDevice device, void* address, const VkAllocationCallbacks* allocator)
-                    { Destroy(device, *(Handle*) address, allocator); } });
+            Track(pHandle, { device, pAllocator, &DestroyObject });
         }
 
         return result;
