@@ -20,6 +20,7 @@
 
 #include <misc/FrameLimit.h>
 #include <misc/DeferredRelease.h>
+#include <plugins/PatcherRetry.h>
 #include "Reflex_Hooks.h"
 #include "ExactSwapchain_Vk.h"
 
@@ -947,6 +948,8 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
                                    VkInstance* pInstance)
 {
     LOG_FUNC();
+
+    RetryPendingPatchers();
 
     VkInstanceCreateInfo localCreateInfo {};
     memcpy(&localCreateInfo, pCreateInfo, sizeof(VkInstanceCreateInfo));

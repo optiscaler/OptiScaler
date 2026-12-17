@@ -13,6 +13,7 @@
 #include <inputs/FSR2_Dx11.h>
 #include <inputs/XeSS_Dx11.h>
 #include <inputs/NVNGX_DLSS.h>
+#include <plugins/PatcherRetry.h>
 
 #include <detours/detours.h>
 
@@ -229,6 +230,8 @@ static HRESULT hkD3D11CreateDevice(IDXGIAdapter* pAdapter, D3D_DRIVER_TYPE Drive
 
     LOG_DEBUG("Caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 
+    RetryPendingPatchers();
+
 #ifdef ENABLE_DEBUG_LAYER_DX11
     Flags |= D3D11_CREATE_DEVICE_DEBUG;
 #endif
@@ -348,6 +351,8 @@ static HRESULT hkD3D11CreateDeviceAndSwapChain(IDXGIAdapter* pAdapter, D3D_DRIVE
     }
 
     LOG_DEBUG("Caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
+
+    RetryPendingPatchers();
 
 #ifdef ENABLE_DEBUG_LAYER_DX11
     Flags |= D3D11_CREATE_DEVICE_DEBUG;
