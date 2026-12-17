@@ -8,6 +8,8 @@
 #include "LibraryLoad_Hooks.h"
 #include "Hook_Utils.h"
 
+#include <fsr4/FSR4DriverProviderDx12.h>
+
 #include <cwctype>
 
 #pragma intrinsic(_ReturnAddress)
@@ -22,6 +24,15 @@ class NtdllHooks
     inline static NtdllProxy::PFN_LdrLoadDll o_LdrLoadDll = nullptr;
     inline static NtdllProxy::PFN_LdrUnloadDll o_LdrUnloadDll = nullptr;
 
+    static bool IsMlFgModule(HMODULE module)
+    {
+        if (module == nullptr)
+            return false;
+
+        return module == KernelBaseProxy::GetModuleHandleW_()(L"amd_fidelityfx_framegeneration_dx12.dll") ||
+               module == FSR4DriverProviderDx12::LoadedModule();
+    }
+
     static NTSTATUS NTAPI hkRtlGetVersion(PRTL_OSVERSIONINFOW lpVersionInformation)
     {
         if (lpVersionInformation == nullptr)
@@ -29,10 +40,12 @@ class NtdllHooks
 
         auto result = o_RtlGetVersion(lpVersionInformation);
 
+        // ML FG (SDK and driver) checks for Windows 11 (build 21996+) and hides itself on Windows 10 and Wine.
+        // FFX SDK 2.4+ also asks the driver provider through isSupported, so the driver needs it too
         if (lpVersionInformation->dwMajorVersion <= 10 && lpVersionInformation->dwBuildNumber < 21996 &&
-            State::Instance().activeFgOutput == FGOutput::FSRFG && State::Instance().isRunningOnLinux &&
-            Util::GetCallerModule(_ReturnAddress()) ==
-                KernelBaseProxy::GetModuleHandleW_()(L"amd_fidelityfx_framegeneration_dx12.dll"))
+            (State::Instance().activeFgOutput == FGOutput::FSRFG ||
+             State::Instance().activeFgNvngx == FGNvngxReplacement::FFX) &&
+            IsMlFgModule(Util::GetCallerModule(_ReturnAddress())))
         {
             lpVersionInformation->dwMajorVersion = 10;
             lpVersionInformation->dwBuildNumber = 21996;
