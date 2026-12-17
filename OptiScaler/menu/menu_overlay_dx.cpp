@@ -343,7 +343,6 @@ static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
         if (ImGui::GetCurrentContext() && g_pd3dRenderTarget)
         {
             ImGui_ImplDX11_NewFrame();
-            ImGui_ImplWin32_NewFrame();
 
             ID3D11Texture2D* backBuffer = nullptr;
             pSwapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));

@@ -1118,6 +1118,7 @@ CODE
 #include "imgui.h"
 #ifndef IMGUI_DISABLE
 #include "imgui_internal.h"
+#include "imgui_modern_theme.h" // [ModernTheme]
 
 // System includes
 #include <stdio.h>      // vsnprintf, sscanf, printf
@@ -3716,7 +3717,10 @@ void ImGui::RenderText(ImVec2 pos, const char* text, const char* text_end, bool 
 
     if (text != text_display_end)
     {
-        window->DrawList->AddText(g.Font, g.FontSize, pos, GetColorU32(ImGuiCol_Text), text, text_display_end);
+        ImU32 text_col = GetColorU32(ImGuiCol_Text);
+        if (ModernTheme::IsActive() && (g.CurrentItemFlags & ImGuiItemFlags_Disabled)) // [ModernTheme]
+            text_col = ModernTheme::EtchedText(window->DrawList, g.Font, g.FontSize, pos, text, text_display_end, 0.0f, NULL);
+        window->DrawList->AddText(g.Font, g.FontSize, pos, text_col, text, text_display_end);
         if (g.LogEnabled)
             LogRenderedText(&pos, text, text_display_end);
     }
@@ -3732,7 +3736,10 @@ void ImGui::RenderTextWrapped(ImVec2 pos, const char* text, const char* text_end
 
     if (text != text_end)
     {
-        window->DrawList->AddText(g.Font, g.FontSize, pos, GetColorU32(ImGuiCol_Text), text, text_end, wrap_width);
+        ImU32 text_col = GetColorU32(ImGuiCol_Text);
+        if (ModernTheme::IsActive() && (g.CurrentItemFlags & ImGuiItemFlags_Disabled)) // [ModernTheme]
+            text_col = ModernTheme::EtchedText(window->DrawList, g.Font, g.FontSize, pos, text, text_end, wrap_width, NULL);
+        window->DrawList->AddText(g.Font, g.FontSize, pos, text_col, text, text_end, wrap_width);
         if (g.LogEnabled)
             LogRenderedText(&pos, text, text_end);
     }
@@ -3760,14 +3767,17 @@ void ImGui::RenderTextClippedEx(ImDrawList* draw_list, const ImVec2& pos_min, co
     if (align.y > 0.0f) pos.y = ImMax(pos.y, pos.y + (pos_max.y - pos.y - text_size.y) * align.y);
 
     // Render
+    ImVec4 fine_clip_rect(clip_min->x, clip_min->y, clip_max->x, clip_max->y);
+    ImU32 text_col = GetColorU32(ImGuiCol_Text);
+    if (ModernTheme::IsActive() && (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled)) // [ModernTheme]
+        text_col = ModernTheme::EtchedText(draw_list, NULL, 0.0f, pos, text, text_display_end, 0.0f, need_clipping ? &fine_clip_rect : NULL);
     if (need_clipping)
     {
-        ImVec4 fine_clip_rect(clip_min->x, clip_min->y, clip_max->x, clip_max->y);
-        draw_list->AddText(NULL, 0.0f, pos, GetColorU32(ImGuiCol_Text), text, text_display_end, 0.0f, &fine_clip_rect);
+        draw_list->AddText(NULL, 0.0f, pos, text_col, text, text_display_end, 0.0f, &fine_clip_rect);
     }
     else
     {
-        draw_list->AddText(NULL, 0.0f, pos, GetColorU32(ImGuiCol_Text), text, text_display_end, 0.0f, NULL);
+        draw_list->AddText(NULL, 0.0f, pos, text_col, text, text_display_end, 0.0f, NULL);
     }
 }
 
@@ -3869,6 +3879,8 @@ void ImGui::RenderNavCursor(const ImRect& bb, ImGuiID id, ImGuiNavRenderCursorFl
 {
     ImGuiContext& g = *GImGui;
     if (id != g.NavId)
+        return;
+    if (ModernTheme::IsActive()) // [ModernTheme] Every widget draws its own focus rectangle
         return;
     if (!g.NavCursorVisible && !(flags & ImGuiNavRenderCursorFlags_AlwaysDraw))
         return;
@@ -7234,7 +7246,8 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
     else
     {
         // Window background
-        if (!(flags & ImGuiWindowFlags_NoBackground))
+        const bool modern_window = ModernTheme::IsActive() && ModernTheme::DrawWindow(window, title_bar_rect, title_bar_is_highlight); // [ModernTheme]
+        if (!(flags & ImGuiWindowFlags_NoBackground) && !modern_window)
         {
             bool is_docking_transparent_payload = false;
             if (g.DragDropActive && (g.FrameCount - g.DragDropAcceptFrameCount) <= 1 && g.IO.ConfigDockingTransparentPayload)
@@ -7283,7 +7296,7 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
         // Title bar
         // (when docked, DockNode are drawing their own title bar. Individual windows however do NOT set the _NoTitleBar flag,
         // in order for their pos/size to be matching their undocking state.)
-        if (!(flags & ImGuiWindowFlags_NoTitleBar) && !window->DockIsActive)
+        if (!(flags & ImGuiWindowFlags_NoTitleBar) && !window->DockIsActive && !modern_window)
         {
             ImU32 title_bar_col = GetColorU32(title_bar_is_highlight ? ImGuiCol_TitleBgActive : ImGuiCol_TitleBg);
             if (window->ViewportOwned)
@@ -7347,7 +7360,7 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
         }
 
         // Borders (for dock node host they will be rendered over after the tab bar)
-        if (handle_borders_and_resize_grips && !window->DockNodeAsHost)
+        if (handle_borders_and_resize_grips && !window->DockNodeAsHost && !modern_window)
             RenderWindowOuterBorders(window);
     }
     window->DC.NavLayerCurrent = ImGuiNavLayer_Main;
@@ -7360,6 +7373,12 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     ImGuiContext& g = *GImGui;
     ImGuiStyle& style = g.Style;
     ImGuiWindowFlags flags = window->Flags;
+
+    if (ModernTheme::IsActive()) // [ModernTheme]
+    {
+        ModernTheme::DrawWindowTitle(window, name, p_open);
+        return;
+    }
 
     const bool has_close_button = (p_open != NULL);
     const bool has_collapse_button = !(flags & ImGuiWindowFlags_NoCollapse) && (style.WindowMenuButtonPosition != ImGuiDir_None);
@@ -12264,7 +12283,12 @@ bool ImGui::BeginTooltipEx(ImGuiTooltipFlags tooltip_flags, ImGuiWindowFlags ext
     }
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking;
+    const bool modern_theme = ModernTheme::IsActive(); // [ModernTheme]
+    if (modern_theme)
+        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ModernTheme::Units(4.0f), ModernTheme::Units(3.0f)));
     Begin(window_name, NULL, flags | extra_window_flags);
+    if (modern_theme)
+        PopStyleVar();
     // 2023-03-09: Added bool return value to the API, but currently always returning true.
     // If this ever returns false we need to update BeginDragDropSource() accordingly.
     //if (!ret)

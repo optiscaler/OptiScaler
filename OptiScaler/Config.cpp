@@ -537,7 +537,7 @@ bool Config::Reload(std::filesystem::path iniPath)
 
             FGShortcutKey.set_from_config(readInt("Menu", "FGShortcutKey"));
 
-            LightTheme.set_from_config(readBool("Menu", "LightTheme"));
+            Theme.set_from_config(readString("Menu", "Theme", true).transform(CodeToEnum<MenuTheme>));
             MenuAccentColorR.set_from_config(readFloat("Menu", "AccentColorR"));
             MenuAccentColorG.set_from_config(readFloat("Menu", "AccentColorG"));
             MenuAccentColorB.set_from_config(readFloat("Menu", "AccentColorB"));
@@ -902,6 +902,13 @@ bool Config::Reload(std::filesystem::path iniPath)
             {
                 if (auto v = readEnum<LFX1Mode>("fakenvapi", "LatencyFlexMode"))
                     FN_LatencyFlex1Mode.set_from_config(*v);
+            }
+
+            // Only dark and light before there were more themes
+            if (!Theme.has_value())
+            {
+                if (readBool("Menu", "LightTheme").value_or(false))
+                    Theme.set_from_config(MenuTheme::Light);
             }
         }
 
@@ -1859,7 +1866,9 @@ bool Config::SaveIni()
         ini.SetValue("Menu", "TTFFontPath",
                      wstring_to_string(Instance()->TTFFontPath.value_for_config_or(L"auto")).c_str());
 
-        ini.SetValue("Menu", "LightTheme", GetBoolValue(Instance()->LightTheme.value_for_config()).c_str());
+        std::string theme = Theme.value_for_config().transform(EnumToCode<MenuTheme>).value_or("auto");
+        ini.SetValue("Menu", "Theme", theme.c_str());
+
         ini.SetValue("Menu", "AccentColorR", GetFloatValue(Instance()->MenuAccentColorR.value_for_config()).c_str());
         ini.SetValue("Menu", "AccentColorG", GetFloatValue(Instance()->MenuAccentColorG.value_for_config()).c_str());
         ini.SetValue("Menu", "AccentColorB", GetFloatValue(Instance()->MenuAccentColorB.value_for_config()).c_str());
@@ -2175,6 +2184,7 @@ bool Config::SaveIni()
         ini.Delete("FSR", "Fsr4ForceEnableInt8");
         ini.Delete("FSR", "Fsr4ForceModel");
         ini.Delete("fakenvapi", "LatencyFlexMode");
+        ini.Delete("Menu", "LightTheme");
         ini.Delete("Nukems", "MakeDepthCopy", true);
     }
 

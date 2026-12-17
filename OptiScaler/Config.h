@@ -341,6 +341,22 @@ template <> struct EnumConfig<ReprojectionCameraTranslation>
     };
 };
 
+enum class MenuTheme : uint32_t
+{
+    Dark,
+    Light,
+    Modern, // Comes with its own colors, font and sizes
+};
+
+template <> struct EnumConfig<MenuTheme>
+{
+    static constexpr auto default_value = MenuTheme::Dark;
+
+    static constexpr std::pair<MenuTheme, std::string_view> mapping[] = { { MenuTheme::Dark, "dark" },
+                                                                          { MenuTheme::Light, "light" },
+                                                                          { MenuTheme::Modern, "modern" } };
+};
+
 class Config
 {
   public:
@@ -516,7 +532,7 @@ class Config
     CustomOptional<float> FontSize { 14.0f };
     CustomOptional<std::wstring, NoDefault> TTFFontPath;
     CustomOptional<int> FGShortcutKey { VK_END };
-    CustomOptional<bool> LightTheme { false };
+    CustomOptional<MenuTheme> Theme { MenuTheme::Dark };
     CustomOptional<bool> OverlaysUseTheme { false };
     CustomOptional<float> MenuAccentColorR { 0.00f };
     CustomOptional<float> MenuAccentColorG { 0.40f };

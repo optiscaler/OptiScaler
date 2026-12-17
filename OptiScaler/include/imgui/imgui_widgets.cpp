@@ -43,6 +43,7 @@ Index of this file:
 #include "imgui.h"
 #ifndef IMGUI_DISABLE
 #include "imgui_internal.h"
+#include "imgui_modern_theme.h" // [ModernTheme]
 
 // System includes
 #include <stdint.h>     // intptr_t
@@ -775,7 +776,9 @@ bool ImGui::ButtonEx(const char* label, const ImVec2& size_arg, ImGuiButtonFlags
     ImVec2 pos = window->DC.CursorPos;
     if ((flags & ImGuiButtonFlags_AlignTextBaseLine) && style.FramePadding.y < window->DC.CurrLineTextBaseOffset) // Try to vertically align buttons that are smaller/have no padding so that text baseline matches (bit hacky, since it shouldn't be a flag)
         pos.y += window->DC.CurrLineTextBaseOffset - style.FramePadding.y;
-    ImVec2 size = CalcItemSize(size_arg, label_size.x + style.FramePadding.x * 2.0f, label_size.y + style.FramePadding.y * 2.0f);
+    const bool modern_theme = ModernTheme::IsActive(); // [ModernTheme]
+    const float extra_width = modern_theme && label_size.x > g.FontSize && style.FramePadding.y > 0.0f ? ModernTheme::Units(12.0f) : 0.0f;
+    ImVec2 size = CalcItemSize(size_arg, label_size.x + style.FramePadding.x * 2.0f + extra_width, label_size.y + style.FramePadding.y * 2.0f);
 
     const ImRect bb(pos, pos + size);
     ItemSize(size, style.FramePadding.y);
@@ -784,6 +787,17 @@ bool ImGui::ButtonEx(const char* label, const ImVec2& size_arg, ImGuiButtonFlags
 
     bool hovered, held;
     bool pressed = ButtonBehavior(bb, id, &hovered, &held, flags);
+
+    if (modern_theme) // [ModernTheme]
+    {
+        const bool down = held && hovered;
+        if (style.Colors[ImGuiCol_Button].w > 0.0f)
+            ModernTheme::DrawButton(window->DrawList, bb, down, ModernTheme::IsFocused(id));
+        const float shift = down ? ModernTheme::Units(1.0f) : 0.0f;
+        const float shift_y = shift - (size.y > label_size.y + style.FramePadding.y * 2.0f ? ModernTheme::Units(1.0f) : 0.0f); // Captions of large buttons sit a bit above the center
+        RenderTextClipped(bb.Min + style.FramePadding + ImVec2(shift, shift_y), bb.Max - style.FramePadding + ImVec2(shift, shift_y), label, NULL, &label_size, style.ButtonTextAlign, &bb);
+        return pressed;
+    }
 
     // Render
     const ImU32 col = GetColorU32((held && hovered) ? ImGuiCol_ButtonActive : hovered ? ImGuiCol_ButtonHovered : ImGuiCol_Button);
@@ -862,6 +876,14 @@ bool ImGui::ArrowButtonEx(const char* str_id, ImGuiDir dir, ImVec2 size, ImGuiBu
     bool hovered, held;
     bool pressed = ButtonBehavior(bb, id, &hovered, &held, flags);
 
+    if (ModernTheme::IsActive()) // [ModernTheme]
+    {
+        const bool down = held && hovered;
+        ModernTheme::DrawButton(window->DrawList, bb, down, false);
+        ModernTheme::DrawSpriteCentered(window->DrawList, bb, dir == ImGuiDir_Left ? ModernTheme::Sprite::ArrowLeft : dir == ImGuiDir_Right ? ModernTheme::Sprite::ArrowRight : dir == ImGuiDir_Up ? ModernTheme::Sprite::ArrowUp : ModernTheme::Sprite::ArrowDown, down);
+        return pressed;
+    }
+
     // Render
     const ImU32 bg_col = GetColorU32((held && hovered) ? ImGuiCol_ButtonActive : hovered ? ImGuiCol_ButtonHovered : ImGuiCol_Button);
     const ImU32 text_col = GetColorU32(ImGuiCol_Text);
@@ -887,7 +909,8 @@ bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos)
 
     // Tweak 1: Shrink hit-testing area if button covers an abnormally large proportion of the visible region. That's in order to facilitate moving the window away. (#3825)
     // This may better be applied as a general hit-rect reduction mechanism for all widgets to ensure the area to move window is always accessible?
-    const ImRect bb(pos, pos + ImVec2(g.FontSize, g.FontSize));
+    const bool modern_theme = ModernTheme::IsActive(); // [ModernTheme]
+    const ImRect bb(pos, pos + (modern_theme ? ImVec2(ModernTheme::Units(16.0f), ModernTheme::Units(14.0f)) : ImVec2(g.FontSize, g.FontSize)));
     ImRect bb_interact = bb;
     const float area_to_visible_ratio = window->OuterRectClipped.GetArea() / bb.GetArea();
     if (area_to_visible_ratio < 1.5f)
@@ -901,6 +924,15 @@ bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos)
     bool pressed = ButtonBehavior(bb_interact, id, &hovered, &held);
     if (is_clipped)
         return pressed;
+
+    if (modern_theme) // [ModernTheme]
+    {
+        const bool down = held && hovered;
+        const float shift = ModernTheme::Units(down ? 1.0f : 0.0f);
+        ModernTheme::DrawButton(window->DrawList, bb, down, false);
+        ModernTheme::DrawSprite(window->DrawList, pos + ImVec2(ModernTheme::Units(4.0f) + shift, ModernTheme::Units(3.0f) + shift), ModernTheme::Sprite::Close, ModernTheme::GetColor(ModernTheme::Color::Dark));
+        return pressed;
+    }
 
     // Render
     ImU32 bg_col = GetColorU32(held ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered);
@@ -965,6 +997,13 @@ ImRect ImGui::GetWindowScrollbarRect(ImGuiWindow* window, ImGuiAxis axis)
     IM_ASSERT(scrollbar_size >= 0.0f);
     const float border_size = IM_ROUND(window->WindowBorderSize * 0.5f);
     const float border_top = (window->Flags & ImGuiWindowFlags_MenuBar) ? IM_ROUND(g.Style.FrameBorderSize * 0.5f) : 0.0f;
+    if (ModernTheme::IsActive() && ModernTheme::IsComboPopup(window)) // [ModernTheme] Scrollbar is inside of the border on all sides
+    {
+        const float border = ModernTheme::Units(1.0f);
+        if (axis == ImGuiAxis_X)
+            return ImRect(inner_rect.Min.x + border, outer_rect.Max.y - border - scrollbar_size, inner_rect.Max.x - border, outer_rect.Max.y - border);
+        return ImRect(outer_rect.Max.x - border - scrollbar_size, inner_rect.Min.y + border, outer_rect.Max.x - border, inner_rect.Max.y - border);
+    }
     if (axis == ImGuiAxis_X)
         return ImRect(inner_rect.Min.x + border_size, ImMax(outer_rect.Min.y + border_size, outer_rect.Max.y - border_size - scrollbar_size), inner_rect.Max.x - border_size, outer_rect.Max.y - border_size);
     else
@@ -1029,7 +1068,44 @@ bool ImGui::ScrollbarEx(const ImRect& bb_frame, ImGuiID id, ImGuiAxis axis, ImS6
     const bool allow_interaction = (alpha >= 1.0f);
 
     ImRect bb = bb_frame;
-    bb.Expand(ImVec2(-ImClamp(IM_TRUNC((bb_frame_width - 2.0f) * 0.5f), 0.0f, 3.0f), -ImClamp(IM_TRUNC((bb_frame_height - 2.0f) * 0.5f), 0.0f, 3.0f)));
+    const bool modern_theme = ModernTheme::IsActive(); // [ModernTheme]
+    if (modern_theme)
+    {
+        // Arrow buttons on both ends, the track takes the whole space between them
+        const float arrow_size = (axis == ImGuiAxis_X) ? bb_frame_height : bb_frame_width;
+        if (bb_frame.GetSize()[axis] >= arrow_size * 3.0f)
+        {
+            bb.Min[axis] += arrow_size;
+            bb.Max[axis] -= arrow_size;
+
+            PushItemFlag(ImGuiItemFlags_ButtonRepeat, true);
+            for (int n = 0; n < 2; n++)
+            {
+                ImRect arrow_bb = bb_frame;
+                if (n == 0)
+                    arrow_bb.Max[axis] = bb.Min[axis];
+                else
+                    arrow_bb.Min[axis] = bb.Max[axis];
+
+                const ImGuiID arrow_id = ImHashStr(n == 0 ? "#Less" : "#More", 0, id);
+                bool arrow_hovered, arrow_held;
+                KeepAliveID(arrow_id);
+                if (ButtonBehavior(arrow_bb, arrow_id, &arrow_hovered, &arrow_held, ImGuiButtonFlags_NoNavFocus))
+                {
+                    const ImS64 step = (ImS64)(g.FontSize * 3.0f);
+                    *p_scroll_v = ImClamp(*p_scroll_v + (n == 0 ? -step : step), (ImS64)0, ImMax((ImS64)0, size_contents_v - size_visible_v));
+                }
+
+                const bool arrow_down = arrow_hovered && arrow_held;
+                const ModernTheme::Sprite sprite = (axis == ImGuiAxis_X) ? (n == 0 ? ModernTheme::Sprite::ArrowLeft : ModernTheme::Sprite::ArrowRight) : (n == 0 ? ModernTheme::Sprite::ArrowUp : ModernTheme::Sprite::ArrowDown);
+                ModernTheme::DrawFrame(window->DrawList, arrow_bb, arrow_down ? ModernTheme::Frame::ArrowButtonPressed : ModernTheme::Frame::ArrowButton);
+                ModernTheme::DrawSpriteCentered(window->DrawList, arrow_bb, sprite, arrow_down);
+            }
+            PopItemFlag();
+        }
+    }
+    else
+        bb.Expand(ImVec2(-ImClamp(IM_TRUNC((bb_frame_width - 2.0f) * 0.5f), 0.0f, 3.0f), -ImClamp(IM_TRUNC((bb_frame_height - 2.0f) * 0.5f), 0.0f, 3.0f)));
 
     // V denote the main, longer axis of the scrollbar (= height for a vertical scrollbar)
     const float scrollbar_size_v = (axis == ImGuiAxis_X) ? bb.GetWidth() : bb.GetHeight();
@@ -1098,13 +1174,19 @@ bool ImGui::ScrollbarEx(const ImRect& bb_frame, ImGuiID id, ImGuiAxis axis, ImS6
     // Render
     const ImU32 bg_col = GetColorU32(ImGuiCol_ScrollbarBg);
     const ImU32 grab_col = GetColorU32(held ? ImGuiCol_ScrollbarGrabActive : hovered ? ImGuiCol_ScrollbarGrabHovered : ImGuiCol_ScrollbarGrab, alpha);
-    window->DrawList->AddRectFilled(bb_frame.Min, bb_frame.Max, bg_col, window->WindowRounding, draw_rounding_flags);
+    if (modern_theme) // [ModernTheme]
+        ModernTheme::DrawScrollbarTrack(window->DrawList, bb);
+    else
+        window->DrawList->AddRectFilled(bb_frame.Min, bb_frame.Max, bg_col, window->WindowRounding, draw_rounding_flags);
     ImRect grab_rect;
     if (axis == ImGuiAxis_X)
         grab_rect = ImRect(ImLerp(bb.Min.x, bb.Max.x, grab_v_norm), bb.Min.y, ImLerp(bb.Min.x, bb.Max.x, grab_v_norm) + grab_h_pixels, bb.Max.y);
     else
         grab_rect = ImRect(bb.Min.x, ImLerp(bb.Min.y, bb.Max.y, grab_v_norm), bb.Max.x, ImLerp(bb.Min.y, bb.Max.y, grab_v_norm) + grab_h_pixels);
-    window->DrawList->AddRectFilled(grab_rect.Min, grab_rect.Max, grab_col, style.ScrollbarRounding);
+    if (modern_theme) // [ModernTheme]
+        ModernTheme::DrawFrame(window->DrawList, ImRect(ImTrunc(grab_rect.Min), ImTrunc(grab_rect.Max)), ModernTheme::Frame::ArrowButton);
+    else
+        window->DrawList->AddRectFilled(grab_rect.Min, grab_rect.Max, grab_col, style.ScrollbarRounding);
 
     return held;
 }
@@ -1222,7 +1304,8 @@ bool ImGui::Checkbox(const char* label, bool* v)
     const ImGuiID id = window->GetID(label);
     const ImVec2 label_size = CalcTextSize(label, NULL, true);
 
-    const float square_sz = GetFrameHeight();
+    const bool modern_theme = ModernTheme::IsActive(); // [ModernTheme]
+    const float square_sz = modern_theme ? ModernTheme::Units(ModernTheme::CheckboxSize) : GetFrameHeight();
     const ImVec2 pos = window->DC.CursorPos;
     const ImRect total_bb(pos, pos + ImVec2(square_sz + (label_size.x > 0.0f ? style.ItemInnerSpacing.x + label_size.x : 0.0f), label_size.y + style.FramePadding.y * 2.0f));
     ItemSize(total_bb, style.FramePadding.y);
@@ -1258,7 +1341,17 @@ bool ImGui::Checkbox(const char* label, bool* v)
 
     const ImRect check_bb(pos, pos + ImVec2(square_sz, square_sz));
     const bool mixed_value = (g.LastItemData.ItemFlags & ImGuiItemFlags_MixedValue) != 0;
-    if (is_visible)
+    if (is_visible && modern_theme) // [ModernTheme]
+    {
+        ModernTheme::DrawCheckbox(window->DrawList, pos + ImVec2(0.0f, style.FramePadding.y), *v, mixed_value, held && hovered);
+        if (label_size.x > 0.0f && ModernTheme::IsFocused(id))
+        {
+            ImRect focus_bb(pos + ImVec2(square_sz + style.ItemInnerSpacing.x, style.FramePadding.y), total_bb.Max - ImVec2(0.0f, style.FramePadding.y));
+            focus_bb.Expand(ImVec2(ModernTheme::Units(2.0f), ModernTheme::Units(1.0f)));
+            ModernTheme::DrawFocusRect(window->DrawList, focus_bb, GetColorU32(ImGuiCol_Text));
+        }
+    }
+    else if (is_visible)
     {
         RenderNavCursor(total_bb, id);
         RenderFrame(check_bb.Min, check_bb.Max, GetColorU32((held && hovered) ? ImGuiCol_FrameBgActive : hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), true, style.FrameRounding);
@@ -1344,7 +1437,8 @@ bool ImGui::RadioButton(const char* label, bool active)
     const ImGuiID id = window->GetID(label);
     const ImVec2 label_size = CalcTextSize(label, NULL, true);
 
-    const float square_sz = GetFrameHeight();
+    const bool modern_theme = ModernTheme::IsActive(); // [ModernTheme]
+    const float square_sz = modern_theme ? ModernTheme::Units(12.0f) : GetFrameHeight();
     const ImVec2 pos = window->DC.CursorPos;
     const ImRect check_bb(pos, pos + ImVec2(square_sz, square_sz));
     const ImRect total_bb(pos, pos + ImVec2(square_sz + (label_size.x > 0.0f ? style.ItemInnerSpacing.x + label_size.x : 0.0f), label_size.y + style.FramePadding.y * 2.0f));
@@ -1361,6 +1455,23 @@ bool ImGui::RadioButton(const char* label, bool active)
     bool pressed = ButtonBehavior(total_bb, id, &hovered, &held);
     if (pressed)
         MarkItemEdited(id);
+
+    if (modern_theme) // [ModernTheme]
+    {
+        ModernTheme::DrawRadioButton(window->DrawList, pos + ImVec2(0.0f, style.FramePadding.y + ModernTheme::Units(1.0f)), active, held && hovered);
+        if (label_size.x > 0.0f)
+        {
+            const ImVec2 text_pos(check_bb.Max.x + style.ItemInnerSpacing.x, pos.y + style.FramePadding.y);
+            RenderText(text_pos, label);
+            if (ModernTheme::IsFocused(id))
+            {
+                ImRect focus_bb(text_pos, text_pos + label_size);
+                focus_bb.Expand(ImVec2(ModernTheme::Units(2.0f), ModernTheme::Units(1.0f)));
+                ModernTheme::DrawFocusRect(window->DrawList, focus_bb, GetColorU32(ImGuiCol_Text));
+            }
+        }
+        return pressed;
+    }
 
     RenderNavCursor(total_bb, id);
     const int num_segment = window->DrawList->_CalcCircleAutoSegmentCount(radius);
@@ -1622,6 +1733,11 @@ void ImGui::SeparatorEx(ImGuiSeparatorFlags flags, float thickness)
         return;
 
     ImGuiContext& g = *GImGui;
+    if (ModernTheme::IsActive() && ModernTheme::IsComboPopup(window)) // [ModernTheme]
+    {
+        ModernTheme::ListSeparator();
+        return;
+    }
     IM_ASSERT(ImIsPowerOfTwo(flags & (ImGuiSeparatorFlags_Horizontal | ImGuiSeparatorFlags_Vertical)));   // Check that only 1 option is selected
     IM_ASSERT(thickness > 0.0f);
 
@@ -1666,7 +1782,10 @@ void ImGui::SeparatorEx(ImGuiSeparatorFlags flags, float thickness)
         if (ItemAdd(bb, 0))
         {
             // Draw
-            window->DrawList->AddRectFilled(bb.Min, bb.Max, GetColorU32(ImGuiCol_Separator));
+            if (ModernTheme::IsActive()) // [ModernTheme]
+                ModernTheme::DrawGroove(window->DrawList, bb.Min.x, bb.Max.x, bb.Min.y);
+            else
+                window->DrawList->AddRectFilled(bb.Min, bb.Max, GetColorU32(ImGuiCol_Separator));
             if (g.LogEnabled)
                 LogRenderedText(&bb.Min, "--------------------------------\n");
 
@@ -1726,6 +1845,15 @@ void ImGui::SeparatorTextEx(ImGuiID id, const char* label, const char* label_end
     window->DC.CursorPosPrevLine.x = label_pos.x + label_size.x;
 
     const ImU32 separator_col = GetColorU32(ImGuiCol_Separator);
+    if (ModernTheme::IsActive()) // [ModernTheme]
+    {
+        const float gap = label_size.x > 0.0f ? ModernTheme::Units(3.0f) : 0.0f;
+        if (label_size.x > 0.0f)
+            RenderText(pos + ImVec2(0.0f, text_baseline_y), label, label_end, false);
+        ModernTheme::DrawGroove(window->DrawList, pos.x + label_size.x + extra_w + gap, bb.Max.x, pos.y + text_baseline_y + ModernTheme::Units(6.0f));
+        window->DC.CursorPosPrevLine.x = pos.x + label_size.x;
+        return;
+    }
     if (label_size.x > 0.0f)
     {
         const float sep1_x2 = label_pos.x - style.ItemSpacing.x;
@@ -1890,6 +2018,8 @@ static float CalcMaxPopupHeightFromItemCount(int items_count)
     ImGuiContext& g = *GImGui;
     if (items_count <= 0)
         return FLT_MAX;
+    if (ModernTheme::IsActive()) // [ModernTheme] Rows without any spacing, inside of a thin border
+        return g.FontSize * items_count + ModernTheme::Units(2.0f);
     return (g.FontSize + g.Style.ItemSpacing.y) * items_count - g.Style.ItemSpacing.y + (g.Style.WindowPadding.y * 2);
 }
 
@@ -1928,6 +2058,57 @@ bool ImGui::BeginCombo(const char* label, const char* preview_value, ImGuiComboF
     {
         OpenPopupEx(popup_id, ImGuiPopupFlags_None);
         popup_open = true;
+    }
+
+    if (ModernTheme::IsActive()) // [ModernTheme]
+    {
+        const float unit = ModernTheme::Units(1.0f);
+        const bool disabled = (g.CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
+        const bool no_arrow = (flags & ImGuiComboFlags_NoArrowButton) != 0;
+        ImRect value_bb = bb;
+        value_bb.Expand(-2.0f * unit);
+
+        ModernTheme::DrawFrame(window->DrawList, bb, disabled ? ModernTheme::Frame::FieldDisabled : ModernTheme::Frame::Field);
+
+        if (!no_arrow)
+        {
+            const ImRect arrow_bb(ImMax(value_bb.Min.x, value_bb.Max.x - 16.0f * unit), value_bb.Min.y, value_bb.Max.x, value_bb.Max.y);
+            const bool down = held && hovered;
+            ModernTheme::DrawFrame(window->DrawList, arrow_bb, down ? ModernTheme::Frame::ArrowButtonPressed : ModernTheme::Frame::ArrowButton);
+            ModernTheme::DrawSpriteCentered(window->DrawList, arrow_bb, ModernTheme::Sprite::ArrowDown, down);
+            value_bb.Max.x = arrow_bb.Min.x;
+        }
+
+        if (flags & ImGuiComboFlags_CustomPreview)
+        {
+            g.ComboPreviewData.PreviewRect = value_bb;
+            preview_value = NULL;
+        }
+
+        if (preview_value != NULL && !(flags & ImGuiComboFlags_NoPreview))
+        {
+            const bool focused = !disabled && !popup_open && ModernTheme::IsFocused(id); // The list has the highlight while it's open
+            if (focused)
+            {
+                ImRect select_bb = value_bb;
+                select_bb.Expand(-unit);
+                window->DrawList->AddRectFilled(select_bb.Min, select_bb.Max, ModernTheme::GetColor(ModernTheme::Color::Select));
+                ModernTheme::DrawFocusRect(window->DrawList, select_bb, ModernTheme::GetColor(ModernTheme::Color::SelectFocus));
+                PushStyleColor(ImGuiCol_Text, ModernTheme::GetColor(ModernTheme::Color::SelectText));
+            }
+            RenderTextClipped(bb.Min + style.FramePadding, value_bb.Max - ImVec2(unit, 0.0f), preview_value, NULL, NULL);
+            if (focused)
+                PopStyleColor();
+        }
+
+        if (label_size.x > 0)
+            RenderText(ImVec2(bb.Max.x + style.ItemInnerSpacing.x, bb.Min.y + style.FramePadding.y), label);
+
+        if (!popup_open)
+            return false;
+
+        g.NextWindowData.HasFlags = backup_next_window_data_flags;
+        return BeginComboPopup(popup_id, bb, flags);
     }
 
     // Render shape
@@ -2024,6 +2205,9 @@ bool ImGui::BeginComboPopup(ImGuiID popup_id, const ImRect& bb, ImGuiComboFlags 
     // We don't use BeginPopupEx() solely because we have a custom name string, which we could make an argument to BeginPopupEx()
     ImGuiWindowFlags window_flags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_Popup | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove;
     PushStyleVarX(ImGuiStyleVar_WindowPadding, g.Style.FramePadding.x); // Horizontally align ourselves with the framed text
+    const bool modern_theme = ModernTheme::IsActive(); // [ModernTheme]
+    if (modern_theme)
+        g.Style.WindowPadding = ImVec2(ModernTheme::Units(3.0f), ModernTheme::Units(1.0f)); // Restored by the PopStyleVar() below, it keeps both components
     bool ret = Begin(name, NULL, window_flags);
     PopStyleVar();
     if (!ret)
@@ -2032,6 +2216,8 @@ bool ImGui::BeginComboPopup(ImGuiID popup_id, const ImRect& bb, ImGuiComboFlags 
         IM_ASSERT(0);   // This should never happen as we tested for IsPopupOpen() above
         return false;
     }
+    if (modern_theme) // [ModernTheme] Popped in EndCombo()
+        PushStyleVarY(ImGuiStyleVar_ItemSpacing, 0.0f);
     g.BeginComboDepth++;
     return true;
 }
@@ -2039,6 +2225,8 @@ bool ImGui::BeginComboPopup(ImGuiID popup_id, const ImRect& bb, ImGuiComboFlags 
 void ImGui::EndCombo()
 {
     ImGuiContext& g = *GImGui;
+    if (ModernTheme::IsActive()) // [ModernTheme]
+        PopStyleVar();
     EndPopup();
     g.BeginComboDepth--;
 }
@@ -2741,7 +2929,10 @@ bool ImGui::DragScalar(const char* label, ImGuiDataType data_type, void* p_data,
     // Draw frame
     const ImU32 frame_col = GetColorU32(g.ActiveId == id ? ImGuiCol_FrameBgActive : hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg);
     RenderNavCursor(frame_bb, id);
-    RenderFrame(frame_bb.Min, frame_bb.Max, frame_col, true, style.FrameRounding);
+    if (ModernTheme::IsActive()) // [ModernTheme]
+        ModernTheme::DrawFrame(window->DrawList, frame_bb, (g.CurrentItemFlags & ImGuiItemFlags_Disabled) ? ModernTheme::Frame::FieldDisabled : ModernTheme::Frame::Field);
+    else
+        RenderFrame(frame_bb.Min, frame_bb.Max, frame_col, true, style.FrameRounding);
 
     // Drag behavior
     const bool value_changed = DragBehavior(id, data_type, p_data, v_speed, p_min, p_max, format, flags);
@@ -3067,7 +3258,7 @@ bool ImGui::SliderBehaviorT(const ImRect& bb, ImGuiID id, ImGuiDataType data_typ
     const float grab_padding = 2.0f; // FIXME: Should be part of style.
     const float slider_sz = (bb.Max[axis] - bb.Min[axis]) - grab_padding * 2.0f;
     float grab_sz = style.GrabMinSize;
-    if (!is_floating_point && v_range_f >= 0.0f)                         // v_range_f < 0 may happen on integer overflows
+    if (!is_floating_point && v_range_f >= 0.0f && !ModernTheme::IsActive()) // [ModernTheme] // v_range_f < 0 may happen on integer overflows
         grab_sz = ImMax(slider_sz / (v_range_f + 1), style.GrabMinSize); // For integer sliders: if possible have the grab size represent 1 unit
     grab_sz = ImMin(grab_sz, slider_sz);
     const float slider_usable_sz = slider_sz - grab_sz;
@@ -3291,7 +3482,23 @@ bool ImGui::SliderScalar(const char* label, ImGuiDataType data_type, void* p_dat
     if (format == NULL)
         format = DataTypeGetInfo(data_type)->PrintFmt;
 
-    const bool hovered = ItemHoverable(frame_bb, id, g.LastItemData.ItemFlags);
+    // [ModernTheme] The value is shown next to the track instead of over it
+    const bool modern_theme = ModernTheme::IsActive();
+    ImRect track_bb = frame_bb;
+    if (modern_theme)
+    {
+        const void* values[] = { p_min, p_max, p_data };
+        float value_width = 0.0f;
+        for (const void* value : values)
+        {
+            char buf[64];
+            const char* buf_end = buf + DataTypeFormatString(buf, IM_ARRAYSIZE(buf), data_type, value, format);
+            value_width = ImMax(value_width, CalcTextSize(buf, buf_end).x);
+        }
+        track_bb = ModernTheme::SliderTrack(id, frame_bb, value_width);
+    }
+
+    const bool hovered = ItemHoverable(track_bb, id, g.LastItemData.ItemFlags);
     bool temp_input_is_active = temp_input_allowed && TempInputIsActive(id);
     if (!temp_input_is_active)
     {
@@ -3327,16 +3534,19 @@ bool ImGui::SliderScalar(const char* label, ImGuiDataType data_type, void* p_dat
     // Draw frame
     const ImU32 frame_col = GetColorU32(g.ActiveId == id ? ImGuiCol_FrameBgActive : hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg);
     RenderNavCursor(frame_bb, id);
-    RenderFrame(frame_bb.Min, frame_bb.Max, frame_col, true, g.Style.FrameRounding);
+    if (!modern_theme)
+        RenderFrame(frame_bb.Min, frame_bb.Max, frame_col, true, g.Style.FrameRounding);
 
     // Slider behavior
     ImRect grab_bb;
-    const bool value_changed = SliderBehavior(frame_bb, id, data_type, p_data, p_min, p_max, format, flags, &grab_bb);
+    const bool value_changed = SliderBehavior(track_bb, id, data_type, p_data, p_min, p_max, format, flags, &grab_bb);
     if (value_changed)
         MarkItemEdited(id);
 
     // Render grab
-    if (grab_bb.Max.x > grab_bb.Min.x)
+    if (modern_theme)
+        ModernTheme::DrawSlider(window->DrawList, track_bb, grab_bb.GetCenter().x);
+    else if (grab_bb.Max.x > grab_bb.Min.x)
         window->DrawList->AddRectFilled(grab_bb.Min, grab_bb.Max, GetColorU32(g.ActiveId == id ? ImGuiCol_SliderGrabActive : ImGuiCol_SliderGrab), style.GrabRounding);
 
     // Display value using user-provided display format so user can add prefix/suffix/decorations to the value.
@@ -3344,7 +3554,10 @@ bool ImGui::SliderScalar(const char* label, ImGuiDataType data_type, void* p_dat
     const char* value_buf_end = value_buf + DataTypeFormatString(value_buf, IM_ARRAYSIZE(value_buf), data_type, p_data, format);
     if (g.LogEnabled)
         LogSetNextTextDecoration("{", "}");
-    RenderTextClipped(frame_bb.Min, frame_bb.Max, value_buf, value_buf_end, NULL, ImVec2(0.5f, 0.5f));
+    if (modern_theme)
+        RenderTextClipped(ImVec2(track_bb.Max.x + ModernTheme::Units(6.0f), frame_bb.Min.y + style.FramePadding.y), frame_bb.Max, value_buf, value_buf_end, NULL);
+    else
+        RenderTextClipped(frame_bb.Min, frame_bb.Max, value_buf, value_buf_end, NULL, ImVec2(0.5f, 0.5f));
 
     if (label_size.x > 0.0f)
         RenderText(ImVec2(frame_bb.Max.x + style.ItemInnerSpacing.x, frame_bb.Min.y + style.FramePadding.y), label);
@@ -3770,10 +3983,11 @@ bool ImGui::InputScalar(const char* label, ImGuiDataType data_type, void* p_data
     else
     {
         const float button_size = GetFrameHeight();
+        const bool modern_theme = ModernTheme::IsActive(); // [ModernTheme]
 
         BeginGroup(); // The only purpose of the group here is to allow the caller to query item data e.g. IsItemActive()
         PushID(label);
-        SetNextItemWidth(ImMax(1.0f, CalcItemWidth() - (button_size + style.ItemInnerSpacing.x) * 2));
+        SetNextItemWidth(ImMax(1.0f, CalcItemWidth() - (modern_theme ? ModernTheme::Units(ModernTheme::SpinnerWidth) : (button_size + style.ItemInnerSpacing.x) * 2)));
         if (InputText("", buf, IM_ARRAYSIZE(buf), flags)) // PushId(label) + "" gives us the expected ID from outside point of view
             value_changed = DataTypeApplyFromText(buf, data_type, p_data, format, (flags & ImGuiInputTextFlags_ParseEmptyRefVal) ? p_data_default : NULL);
         IMGUI_TEST_ENGINE_ITEM_INFO(g.LastItemData.ID, label, g.LastItemData.StatusFlags | ImGuiItemStatusFlags_Inputable);
@@ -3783,15 +3997,28 @@ bool ImGui::InputScalar(const char* label, ImGuiDataType data_type, void* p_data
         style.FramePadding.x = style.FramePadding.y;
         if (flags & ImGuiInputTextFlags_ReadOnly)
             BeginDisabled();
+        if (modern_theme) // [ModernTheme]
+        {
+            ImRect field_bb = g.LastItemData.Rect;
+            field_bb.Max.x += ModernTheme::Units(ModernTheme::SpinnerWidth);
+            SameLine(0, 0);
+            if (const int direction = ModernTheme::Spinner(field_bb))
+            {
+                DataTypeApplyOp(data_type, direction > 0 ? '+' : '-', p_data, p_data, g.IO.KeyCtrl && p_step_fast ? p_step_fast : p_step);
+                value_changed = true;
+            }
+        }
         PushItemFlag(ImGuiItemFlags_ButtonRepeat, true);
-        SameLine(0, style.ItemInnerSpacing.x);
-        if (ButtonEx("-", ImVec2(button_size, button_size)))
+        if (!modern_theme)
+            SameLine(0, style.ItemInnerSpacing.x);
+        if (!modern_theme && ButtonEx("-", ImVec2(button_size, button_size)))
         {
             DataTypeApplyOp(data_type, '-', p_data, p_data, g.IO.KeyCtrl && p_step_fast ? p_step_fast : p_step);
             value_changed = true;
         }
-        SameLine(0, style.ItemInnerSpacing.x);
-        if (ButtonEx("+", ImVec2(button_size, button_size)))
+        if (!modern_theme)
+            SameLine(0, style.ItemInnerSpacing.x);
+        if (!modern_theme && ButtonEx("+", ImVec2(button_size, button_size)))
         {
             DataTypeApplyOp(data_type, '+', p_data, p_data, g.IO.KeyCtrl && p_step_fast ? p_step_fast : p_step);
             value_changed = true;
@@ -5220,7 +5447,12 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
         ClearActiveID();
 
     // Render frame
-    if (!is_multiline)
+    const bool modern_theme = ModernTheme::IsActive(); // [ModernTheme]
+    const bool modern_disabled = modern_theme && (g.CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
+    ImRect modern_select_bb(FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX);
+    if (!is_multiline && modern_theme)
+        ModernTheme::DrawFrame(window->DrawList, frame_bb, modern_disabled ? ModernTheme::Frame::FieldDisabled : ModernTheme::Frame::Field);
+    else if (!is_multiline)
     {
         RenderNavCursor(frame_bb, id);
         RenderFrame(frame_bb.Min, frame_bb.Max, GetColorU32(ImGuiCol_FrameBg), true, style.FrameRounding);
@@ -5228,6 +5460,8 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
 
     const ImVec4 clip_rect(frame_bb.Min.x, frame_bb.Min.y, frame_bb.Min.x + inner_size.x, frame_bb.Min.y + inner_size.y); // Not using frame_bb.Max because we have adjusted size
     ImVec2 draw_pos = is_multiline ? draw_window->DC.CursorPos : frame_bb.Min + style.FramePadding;
+    if (modern_theme && !is_multiline) // [ModernTheme]
+        draw_pos -= ImVec2(ModernTheme::Units(1.0f), ModernTheme::Units(1.0f));
     ImVec2 text_size(0.0f, 0.0f);
 
     // Set upper limit of single-line InputTextEx() at 2 million characters strings. The current pathological worst case is a long line
@@ -5371,6 +5605,12 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
                     if (rect_size.x <= 0.0f) rect_size.x = IM_TRUNC(g.FontBaked->GetCharAdvance((ImWchar)' ') * 0.50f); // So we can see selected empty lines
                     ImRect rect(rect_pos + ImVec2(0.0f, bg_offy_up - g.FontSize), rect_pos + ImVec2(rect_size.x, bg_offy_dn));
                     rect.ClipWith(clip_rect);
+                    if (modern_theme && !is_multiline) // [ModernTheme]
+                    {
+                        rect.Min.y = draw_pos.y;
+                        rect.Max.y = draw_pos.y + g.FontSize;
+                        modern_select_bb = rect;
+                    }
                     if (rect.Overlaps(clip_rect))
                         draw_window->DrawList->AddRectFilled(rect.Min, rect.Max, bg_color);
                     rect_pos.x = draw_pos.x - draw_scroll.x;
@@ -5383,8 +5623,13 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
         // FIXME-OPT: Multiline could submit a smaller amount of contents to AddText() since we already iterated through it.
         if (is_multiline || (buf_display_end - buf_display) < buf_display_max_length)
         {
-            ImU32 col = GetColorU32(is_displaying_hint ? ImGuiCol_TextDisabled : ImGuiCol_Text);
+            ImU32 col = modern_disabled ? ModernTheme::GetColor(ModernTheme::Color::Shadow) : GetColorU32(is_displaying_hint ? ImGuiCol_TextDisabled : ImGuiCol_Text);
             draw_window->DrawList->AddText(g.Font, g.FontSize, draw_pos - draw_scroll, col, buf_display, buf_display_end, 0.0f, is_multiline ? NULL : &clip_rect);
+            if (modern_select_bb.Max.x > modern_select_bb.Min.x) // [ModernTheme] The selected part again in another color
+            {
+                const ImVec4 select_clip(modern_select_bb.Min.x, modern_select_bb.Min.y, modern_select_bb.Max.x, modern_select_bb.Max.y);
+                draw_window->DrawList->AddText(g.Font, g.FontSize, draw_pos - draw_scroll, ModernTheme::GetColor(ModernTheme::Color::SelectText), buf_display, buf_display_end, 0.0f, &select_clip);
+            }
         }
 
         // Draw blinking cursor
@@ -5428,7 +5673,7 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
                 draw_pos.x = ImMin(draw_pos.x, frame_bb.Max.x - CalcTextSize(buf_display, NULL).x - style.FramePadding.x);
 
             const ImVec2 draw_scroll = /*state ? ImVec2(state->Scroll.x, 0.0f) :*/ ImVec2(0.0f, 0.0f); // Preserve scroll when inactive?
-            ImU32 col = GetColorU32(is_displaying_hint ? ImGuiCol_TextDisabled : ImGuiCol_Text);
+            ImU32 col = modern_disabled ? ModernTheme::GetColor(ModernTheme::Color::Shadow) : GetColorU32(is_displaying_hint ? ImGuiCol_TextDisabled : ImGuiCol_Text);
             draw_window->DrawList->AddText(g.Font, g.FontSize, draw_pos - draw_scroll, col, buf_display, buf_display_end, 0.0f, is_multiline ? NULL : &clip_rect);
         }
     }
@@ -5572,6 +5817,11 @@ bool ImGui::ColorEdit4(const char* label, float col[4], ImGuiColorEditFlags flag
         return false;
 
     ImGuiContext& g = *GImGui;
+    if (ModernTheme::IsActive() && !(flags & ImGuiColorEditFlags_NoPicker)) // [ModernTheme] The picker itself uses color edits without one
+    {
+        g.NextItemData.ClearFlags();
+        return ModernTheme::ColorDropdown(label, col, flags);
+    }
     const ImGuiStyle& style = g.Style;
     const float square_sz = GetFrameHeight();
     const char* label_display_end = FindRenderedTextEnd(label);
@@ -6263,7 +6513,9 @@ bool ImGui::ColorButton(const char* desc_id, const ImVec4& col, ImGuiColorEditFl
             window->DrawList->AddRectFilled(bb_inner.Min, bb_inner.Max, GetColorU32(col_source), rounding);
     }
     RenderNavCursor(bb, id);
-    if ((flags & ImGuiColorEditFlags_NoBorder) == 0)
+    if (ModernTheme::IsActive()) // [ModernTheme]
+        ModernTheme::DrawFrame(window->DrawList, bb, ModernTheme::Frame::Field, false);
+    else if ((flags & ImGuiColorEditFlags_NoBorder) == 0)
     {
         if (g.Style.FrameBorderSize > 0.0f)
             RenderFrameBorder(bb.Min, bb.Max, rounding);
@@ -6854,7 +7106,27 @@ bool ImGui::TreeNodeBehavior(ImGuiID id, ImGuiTreeNodeFlags flags, const char* l
         ImGuiNavRenderCursorFlags nav_render_cursor_flags = ImGuiNavRenderCursorFlags_Compact;
         if (is_multi_select)
             nav_render_cursor_flags |= ImGuiNavRenderCursorFlags_AlwaysDraw; // Always show the nav rectangle
-        if (display_frame)
+        if (ModernTheme::IsActive()) // [ModernTheme]
+        {
+            const float unit = ModernTheme::Units(1.0f);
+            if (span_all_columns && !span_all_columns_label)
+                TablePopBackgroundChannel();
+            text_pos.x += (display_frame ? 0.0f : padding.x) - text_offset_x;
+            if (!is_leaf)
+            {
+                ModernTheme::DrawTreeToggle(window->DrawList, text_pos + ImVec2(0.0f, 2.0f * unit), is_open);
+                text_pos.x += 14.0f * unit;
+            }
+            if (display_frame) // Line up to the right edge, like the ones separating groups of options
+                ModernTheme::DrawGroove(window->DrawList, text_pos.x + label_size.x + 5.0f * unit, frame_bb.Max.x, text_pos.y + 6.0f * unit);
+            if (ModernTheme::IsFocused(id))
+            {
+                ImRect focus_bb(text_pos, text_pos + label_size);
+                focus_bb.Expand(ImVec2(2.0f * unit, unit));
+                ModernTheme::DrawFocusRect(window->DrawList, focus_bb, text_col);
+            }
+        }
+        else if (display_frame)
         {
             // Framed type
             const ImU32 bg_col = GetColorU32((held && hovered) ? ImGuiCol_HeaderActive : hovered ? ImGuiCol_HeaderHovered : ImGuiCol_Header);
@@ -7251,7 +7523,13 @@ bool ImGui::Selectable(const char* label, bool selected, ImGuiSelectableFlags fl
         g.LastItemData.StatusFlags |= ImGuiItemStatusFlags_ToggledSelection;
 
     // Render
-    if (is_visible)
+    const bool modern_theme = ModernTheme::IsActive(); // [ModernTheme]
+    bool modern_highlight = false;
+    if (is_visible && modern_theme)
+    {
+        modern_highlight = ModernTheme::DrawListItem(window, id, bb, hovered || (flags & ImGuiSelectableFlags_Highlight), selected);
+    }
+    else if (is_visible)
     {
         const bool highlighted = hovered || (flags & ImGuiSelectableFlags_Highlight);
         if (highlighted || selected)
@@ -7278,8 +7556,13 @@ bool ImGui::Selectable(const char* label, bool selected, ImGuiSelectableFlags fl
     }
 
     // Text stays at the submission position. Alignment/clipping extents ignore SpanAllColumns.
+    ModernTheme::SetItemHighlighted(modern_highlight);
+    if (modern_highlight)
+        PushStyleColor(ImGuiCol_Text, ModernTheme::GetColor(ModernTheme::Color::SelectText));
     if (is_visible)
         RenderTextClipped(pos, ImVec2(ImMin(pos.x + size.x, window->WorkRect.Max.x), pos.y + size.y), label, NULL, &label_size, style.SelectableTextAlign, &bb);
+    if (modern_highlight)
+        PopStyleColor();
 
     // Automatically close popups
     if (pressed && (window->Flags & ImGuiWindowFlags_Popup) && !(flags & ImGuiSelectableFlags_NoAutoClosePopups) && (g.LastItemData.ItemFlags & ImGuiItemFlags_AutoClosePopups))
@@ -8602,7 +8885,10 @@ int ImGui::PlotEx(ImGuiPlotType plot_type, const char* label, float (*values_get
             scale_max = v_max;
     }
 
-    RenderFrame(frame_bb.Min, frame_bb.Max, GetColorU32(ImGuiCol_FrameBg), true, style.FrameRounding);
+    if (ModernTheme::IsActive()) // [ModernTheme]
+        ModernTheme::DrawFrame(window->DrawList, frame_bb, ModernTheme::Frame::FieldDark);
+    else
+        RenderFrame(frame_bb.Min, frame_bb.Max, GetColorU32(ImGuiCol_FrameBg), true, style.FrameRounding);
 
     const int values_count_min = (plot_type == ImGuiPlotType_Lines) ? 2 : 1;
     int idx_hovered = -1;

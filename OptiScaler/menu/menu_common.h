@@ -258,6 +258,7 @@ class MenuCommon
     static void RenderUpscalerTimeGraph(RenderMenuContext& ctx);
     static void RenderShaderTimes(RenderMenuContext& ctx);
     static void RenderMainMenuBottomBar(RenderMenuContext& ctx);
+    static void CloseMenu(ImGuiIO& io);
     static void RenderMipmapBiasWindow(RenderMenuContext& ctx, ImGuiWindowFlags flags);
     static void RenderHudlessResourcesWindow(RenderMenuContext& ctx, ImGuiWindowFlags flags);
 

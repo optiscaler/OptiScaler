@@ -332,6 +332,12 @@
     <ClInclude Include="..\plugin_sdk\optiscaler_plugin.h">
       <Filter>Plugins</Filter>
     </ClInclude>
+    <ClInclude Include="include\imgui\imgui_modern_font.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="include\imgui\imgui_modern_theme.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="menu\menu_common.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1513,6 +1519,9 @@
     </ClCompile>
     <ClCompile Include="plugins\PluginApi.cpp">
       <Filter>Plugins</Filter>
+    </ClCompile>
+    <ClCompile Include="include\imgui\imgui_modern_theme.cpp">
+      <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="menu\menu_common.cpp">
       <Filter>Source Files</Filter>
