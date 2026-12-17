@@ -34,7 +34,10 @@ bool DLSSDFeatureDx12::InitInternal(ID3D12GraphicsCommandList* InCommandList, NV
     if (IsInited())
         return true;
 
-    return InitDLSSD(InCommandList, InParameters);
+    bool result = false;
+    Util::RunWithStackHeadroom([&] { result = InitDLSSD(InCommandList, InParameters); });
+
+    return result;
 }
 
 bool DLSSDFeatureDx12::InitDLSSD(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters)

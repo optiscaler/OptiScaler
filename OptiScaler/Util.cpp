@@ -1291,6 +1291,82 @@ uint64_t Util::GetTimestamp()
     return time * 100;
 }
 
+namespace
+{
+struct StackSwitch
+{
+    void (*fn)(void*);
+    void* context;
+    void* returnFiber;
+    std::exception_ptr exception;
+};
+
+void WINAPI StackSwitchProc(void* param)
+{
+    auto* call = static_cast<StackSwitch*>(param);
+
+    try
+    {
+        call->fn(call->context);
+    }
+    catch (...)
+    {
+        call->exception = std::current_exception();
+    }
+
+    // A fiber must not return, that would end the thread
+    SwitchToFiber(call->returnFiber);
+}
+} // namespace
+
+void Util::RunWithStackHeadroom(void (*fn)(void*), void* context)
+{
+    constexpr size_t headroom = 512 * 1024;
+    constexpr size_t fiberStack = 2 * 1024 * 1024;
+
+    ULONG_PTR low = 0;
+    ULONG_PTR high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+
+    const auto sp = reinterpret_cast<ULONG_PTR>(&low);
+
+    // Outside of the registered stack something else is switching stacks, nothing to measure then
+    if (sp < low || sp >= high || sp - low >= headroom)
+    {
+        fn(context);
+        return;
+    }
+
+    const bool wasFiber = IsThreadAFiber();
+    void* returnFiber = wasFiber ? GetCurrentFiber() : ConvertThreadToFiber(nullptr);
+
+    StackSwitch call { fn, context, returnFiber, nullptr };
+    void* fiber = returnFiber != nullptr ? CreateFiberEx(0, fiberStack, 0, StackSwitchProc, &call) : nullptr;
+
+    if (fiber == nullptr)
+    {
+        LOG_ERROR("Only {} KB of stack left and couldn't switch to a bigger one: {:X}", (sp - low) / 1024,
+                  GetLastError());
+
+        if (returnFiber != nullptr && !wasFiber)
+            ConvertFiberToThread();
+
+        fn(context);
+        return;
+    }
+
+    LOG_INFO("Only {} KB of stack left, continuing on a bigger one", (sp - low) / 1024);
+
+    SwitchToFiber(fiber);
+    DeleteFiber(fiber);
+
+    if (!wasFiber)
+        ConvertFiberToThread();
+
+    if (call.exception)
+        std::rethrow_exception(call.exception);
+}
+
 void Util::SetFlagEnvVar(const wchar_t* name, bool enabled)
 {
     const wchar_t* crtValue = enabled ? L"1" : L"";
