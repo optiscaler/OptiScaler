@@ -222,25 +222,16 @@ HRESULT STDMETHODCALLTYPE AmdExtFfxApi::UpdateFfxApiProvider(void* pData, uint32
 
 HRESULT STDMETHODCALLTYPE AmdExtD3DShaderIntrinsics::GetInfo(void* ShaderIntrinsicsInfo)
 {
-    if (!State::Instance().isRunningOnLinux && Amdxc64Hooks::o_amdExtD3DShaderIntrinsics)
-        return Amdxc64Hooks::o_amdExtD3DShaderIntrinsics->GetInfo(ShaderIntrinsicsInfo);
-
     LOG_FUNC();
     return S_OK;
 }
 HRESULT STDMETHODCALLTYPE AmdExtD3DShaderIntrinsics::CheckSupport(AmdExtD3DShaderIntrinsicsSupport intrinsic)
 {
-    if (!State::Instance().isRunningOnLinux && Amdxc64Hooks::o_amdExtD3DShaderIntrinsics)
-        return Amdxc64Hooks::o_amdExtD3DShaderIntrinsics->CheckSupport(intrinsic);
-
     LOG_TRACE(": {}", magic_enum::enum_name(intrinsic));
     return S_OK;
 }
 HRESULT STDMETHODCALLTYPE AmdExtD3DShaderIntrinsics::Enable()
 {
-    if (!State::Instance().isRunningOnLinux && Amdxc64Hooks::o_amdExtD3DShaderIntrinsics)
-        return Amdxc64Hooks::o_amdExtD3DShaderIntrinsics->Enable();
-
     LOG_FUNC();
     return S_OK;
 }
