@@ -489,7 +489,7 @@ class State
     bool menuTargetSrgb = false;
 
     std::optional<ApiUpscalerInput> setInputApiName;
-    ApiUpscalerInput currentInputApiName;
+    ApiUpscalerInput currentInputApiName = ApiUpscalerInput::None;
 
     bool isShuttingDown = false;
     std::set<PVOID> modulesToFree;

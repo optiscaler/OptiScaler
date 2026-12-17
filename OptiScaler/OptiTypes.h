@@ -110,6 +110,7 @@ enum class ApiUpscalerInput
     FSR2X_VK,
     FSR2_TinyTina,
     FSR3_DX12,
+    None,
 };
 
 enum class SharpenShader

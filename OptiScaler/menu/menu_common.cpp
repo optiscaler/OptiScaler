@@ -10353,6 +10353,13 @@ static std::string NvngxFgName(const State& state)
     }
 }
 
+static std::string InputApiLabel(const State& state, IFeature* currentFeature)
+{
+    if (currentFeature == nullptr || !currentFeature->IsInited())
+        return "None";
+    return ApiUpscalerInputName(state.currentInputApiName);
+}
+
 void MenuCommon::RenderStatusInfo(RenderMenuContext& ctx)
 {
     auto& state = ctx.state;
@@ -10455,7 +10462,7 @@ void MenuCommon::RenderStatusInfo(RenderMenuContext& ctx)
                                : IdentifyGpu::gameUsesVkd3dProton() ? " (VKD3D)"
                                                                     : ""));
             pair("Swapchain", ApiName(state.swapchainApi));
-            pair("Input", ApiUpscalerInputName(state.currentInputApiName));
+            pair("Input", InputApiLabel(state, currentFeature));
 
             if (active)
             {
@@ -11653,7 +11660,7 @@ void MenuCommon::RenderHudlessResourcesWindow(RenderMenuContext& ctx, ImGuiWindo
 }
 
 // API | GPU | Input, above the tabs
-static void RenderGameInfoRow(State& state, const GpuInformation& primaryGpu)
+static void RenderGameInfoRow(State& state, const GpuInformation& primaryGpu, IFeature* currentFeature)
 {
     // Game name is in the window title
     ScopedCard card;
@@ -11661,7 +11668,7 @@ static void RenderGameInfoRow(State& state, const GpuInformation& primaryGpu)
                               IdentifyGpu::gameUsesDxvk()          ? " (DXVK)"
                               : IdentifyGpu::gameUsesVkd3dProton() ? " (VKD3D)"
                                                                    : "",
-                              primaryGpu.name.c_str(), ApiUpscalerInputName(state.currentInputApiName).c_str());
+                              primaryGpu.name.c_str(), InputApiLabel(state, currentFeature).c_str());
 
     const float avail = ImGui::GetContentRegionAvail().x;
     const float textWidth = ImGui::CalcTextSize(line.c_str()).x;
@@ -11758,8 +11765,8 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
         // Update and config notices shown above the tabs.
         RenderMainMenuHeaderMessages(ctx);
 
-        // Game name, API, GPU and input, above the tabs.
-        RenderGameInfoRow(state, *ctx.primaryGpu);
+        // API, GPU and input, above the tabs.
+        RenderGameInfoRow(state, *ctx.primaryGpu, ctx.currentFeature);
 
         // Tabs on the left, tab content on the right.
         RenderMainMenuTabs(ctx);
