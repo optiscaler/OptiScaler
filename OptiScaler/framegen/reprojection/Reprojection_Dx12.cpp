@@ -32,6 +32,7 @@ void Reprojection_Dx12::ReleaseObjects()
     _cameraGate.reset();
     _renderUI.reset();
     _hudlessCompare.reset();
+    _reproject.reset();
     _mvFlip.reset();
     _depthFlip.reset();
 
@@ -141,6 +142,9 @@ bool Reprojection_Dx12::ReleaseSwapchain(HWND hwnd)
     CameraLatch::getInstance().cancelWaits();
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
     ReleaseObjects();
+
+    ForgetDevice();
+
     return true;
 }
 

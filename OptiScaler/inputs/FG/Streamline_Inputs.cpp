@@ -1,8 +1,25 @@
 #include "pch.h"
 #include "Streamline_Inputs.h"
 #include <Config.h>
+#include <hooks/Streamline_Hooks.h>
 #include <resource_tracking/ResTrack_dx12.h>
 #include <magic_enum.hpp>
+
+// Both outputs stay around when the game switches between DX12 and Vulkan
+static IFGFeature* CurrentOutput()
+{
+    auto& state = State::Instance();
+    const auto renderApi = StreamlineHooks::RenderApi();
+
+    if (renderApi == sl::RenderAPI::eVulkan)
+        return state.currentVkFG;
+
+    // Also the default of games that don't set it
+    if (renderApi != sl::RenderAPI::eCount && state.currentFG != nullptr)
+        return state.currentFG;
+
+    return state.CurrentFG();
+}
 
 void Sl_Inputs::CheckForFrame(IFGFeature* fg, uint32_t frameId)
 {
@@ -53,7 +70,7 @@ int Sl_Inputs::IndexForFrameId(uint32_t frameId) const
 bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
 {
     auto& state = State::Instance();
-    auto fgOutput = state.CurrentFG();
+    auto fgOutput = CurrentOutput();
 
     if (fgOutput == nullptr)
         return false;
@@ -125,10 +142,10 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
             config->SaveXeFG();
         }
 
-        if (state.currentFG != nullptr)
-            state.currentFG->EvaluateState(state.currentD3D12Device, fgConstants);
-        else
+        if (fgOutput == state.currentVkFG)
             state.currentVkFG->EvaluateState(fgConstants);
+        else
+            state.currentFG->EvaluateState(state.currentD3D12Device, fgConstants);
 
         if (!config->IsFGEnabled())
         {
@@ -319,7 +336,7 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
 
 bool Sl_Inputs::evaluateState()
 {
-    auto fgOutput = State::Instance().CurrentFG();
+    auto fgOutput = CurrentOutput();
 
     if (fgOutput == nullptr)
         return false;
@@ -379,7 +396,7 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
     auto& state = State::Instance();
     state.dlssgLastFrame = state.fgLastFrame;
 
-    auto fgOutput = state.CurrentFG();
+    auto fgOutput = CurrentOutput();
     auto config = Config::Instance();
 
     // It's possible for only some resources to be marked ready if FGEnabled is enabled during resource tagging
@@ -452,7 +469,7 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
     }
 
     // Vulkan resources come with their size
-    const bool isVulkan = state.currentFG == nullptr;
+    const bool isVulkan = fgOutput == state.currentVkFG;
     auto d3dRes = (ID3D12Resource*) tag.resource->native;
     D3D12_RESOURCE_DESC desc {};
 
@@ -526,6 +543,6 @@ void Sl_Inputs::markPresent(uint64_t frameId)
     _isFrameFinished = true;
     _lastPresentFrameId = static_cast<uint32_t>(frameId);
 
-    if (auto fg = State::Instance().CurrentFG(); fg != nullptr)
+    if (auto fg = CurrentOutput(); fg != nullptr)
         fg->SetFrameCount(frameId);
 }

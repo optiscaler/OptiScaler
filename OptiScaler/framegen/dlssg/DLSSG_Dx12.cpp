@@ -859,6 +859,8 @@ bool DLSSG_Dx12::ReleaseSwapchain(HWND hwnd)
 
     ReleaseObjects();
 
+    ForgetDevice();
+
     if (Config::Instance()->FGUseMutexForSwapchain.value_or_default())
     {
         LOG_TRACE("Releasing Mutex: {}", Mutex.getOwner());

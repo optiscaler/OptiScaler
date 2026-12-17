@@ -198,6 +198,9 @@ class StreamlineHooks
     static bool isReflexHooked();
     static bool isDlssdHooked();
 
+    // What the game's last slInit asked for, eCount before it
+    static sl::RenderAPI RenderApi() { return renderApi; }
+
   private:
     enum class SlPlugin : size_t
     {

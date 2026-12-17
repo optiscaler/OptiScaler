@@ -339,6 +339,17 @@ void IFGFeature_Dx12::ReleaseResourceCopies()
     Hudfix_Dx12::ReleaseBuffers();
 }
 
+void IFGFeature_Dx12::ForgetDevice()
+{
+    for (size_t i = 0; i < BUFFER_COUNT; i++)
+    {
+        std::unique_lock<std::shared_mutex> lock(_resourceMutex[i]);
+        _frameResources[i].clear();
+    }
+
+    _device = nullptr;
+}
+
 bool IFGFeature_Dx12::WillFlip(const Dx12Resource* resource) const
 {
     if (State::Instance().activeFgInput != FGInput::Upscaler)

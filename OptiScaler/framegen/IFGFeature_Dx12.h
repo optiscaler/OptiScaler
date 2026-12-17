@@ -107,6 +107,10 @@ class IFGFeature_Dx12 : public virtual IFGFeature
     // Frees per frame copies and helper buffers, they get recreated on demand
     virtual void ReleaseResourceCopies();
 
+    // After releasing the swapchain, the next one can be on another device (DX12 -> Vulkan -> DX12). CreateContext has
+    // to run again
+    void ForgetDevice();
+
     virtual bool CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueue* cmdQueue,
                                          DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** swapChain) = 0;
     virtual bool CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQueue* cmdQueue, HWND hwnd,
