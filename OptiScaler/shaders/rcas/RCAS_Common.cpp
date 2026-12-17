@@ -32,7 +32,7 @@ int RCAS_Common::OptiModelSetting()
 
 const char* RCAS_Common::OptiVariantName(OptiVariant InVariant)
 {
-    static const char* names[] = { "Natural", "B50-E1", "Crisp" };
+    static const char* names[] = { "Natural", "B50-E1", "Crisp", "GT-16-Rich" };
     static_assert(std::size(names) == (size_t) OptiVariant::Count);
     return names[(size_t) InVariant];
 }
@@ -56,7 +56,8 @@ void RCAS_Common::SetTimedShader(SharpenShader InShader, OptiVariant InVariant)
     case SharpenShader::OptiSharpen:
     {
         // The variant is part of the name, timings are compared between them
-        static const char* names[] = { "OptiSharpen (Natural)", "OptiSharpen (B50-E1)", "OptiSharpen (Crisp)" };
+        static const char* names[] = { "OptiSharpen (Natural)", "OptiSharpen (B50-E1)",
+                                       "OptiSharpen (Crisp)", "OptiSharpen (GT-16-Rich)" };
         static_assert(std::size(names) == (size_t) OptiVariant::Count);
         name = names[(size_t) InVariant];
         break;
@@ -110,7 +111,7 @@ void RCAS_Common::FillMotionConstants(InternalConstantsBaba& OutConstants, const
 
     if (InShader == SharpenShader::OptiSharpen)
     {
-        // The preset in the variant's shader, the precompiled pipelines have it compiled in and ignore it
+        static_assert(OptiModel(OptiVariant::Rich) == 0);
         OutConstants.Model = OptiModel((OptiVariant) _optiModel);
         OutConstants.ViewMode = Config::Instance()->OptiSharpenDebugView.value_or_default();
     }

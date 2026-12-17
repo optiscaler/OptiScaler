@@ -8014,19 +8014,25 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                     ScopedIndent indent {};
                     ImGui::Spacing();
 
-                    const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50" };
-                    int optiModel = std::clamp(config->OptiSharpenModel.value_or_default(), 0, 2);
+                    const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50", "GT-16-Rich" };
+                    int optiModel = std::clamp(config->OptiSharpenModel.value_or_default(), 0, IM_ARRAYSIZE(optiModels) - 1);
 
                     if (ImGui::Combo("Model", &optiModel, optiModels, IM_ARRAYSIZE(optiModels)))
                         config->OptiSharpenModel = optiModel;
 
-                    ShowTooltip("Natural D10 (default): Natural sharpening.\n"
-                                "B50-E1: Natural, blended with a model taught by DLSS M, fewer dark outlines.\n"
-                                "Weaker on XeSS / DLSS, reaches twice the usual strength at the top of the slider.\n"
-                                "Crisp D10 p50: Stronger.\n"
-                                "Dx11 runs them in fp32, Dx12 / Vulkan in half precision written for packed math.\n"
-                                "All use a 25 tap (5x5) window and overshoot the local range by up to 15%.\n"
-                                "Each model scales the strength (Natural x0.85, B50-E1 x2.0, Crisp x1.075).");
+                    ShowTooltip("Natural D10\n"
+                                "Balanced sharpening with a natural look.\n"
+                                "Trained on HDR photos and synthetic scenes with simulated TAA.\n\n"
+                                "B50-E1\n"
+                                "Fewer dark outlines and a higher strength range.\n"
+                                "Trained using a blend of Natural-V4p2 and a DLSS M teacher.\n\n"
+                                "Crisp D10 p50\n"
+                                "Stronger sharpening for a crisper image.\n"
+                                "Trained on the same data as Natural, with sharper targets.\n\n"
+                                "GT-16-Rich\n"
+                                "Enhanced fine detail and texture recovery.\n"
+                                "Trained on rendered scenes including Sponza and Bistro,\n"
+                                "using supersampled reference images.");
 
                     const char* optiViews[] = { "Normal", "Sharpening map", "Change magnitude" };
                     int optiView = std::clamp(config->OptiSharpenDebugView.value_or_default(), 0, 2);

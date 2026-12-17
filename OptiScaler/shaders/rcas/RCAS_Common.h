@@ -33,6 +33,7 @@ enum class OptiVariant : uint32_t
     Natural,
     B50,
     Crisp,
+    Rich,
     Count
 };
 
@@ -42,12 +43,15 @@ class RCAS_Common
     // The sharpening shader that ran last, its GPU time is shown under this name
     const char* TimedShaderName() const { return _timedShaderName; }
 
-    // The OptiSharpenModel setting, 0 - 2
+    // The OptiSharpenModel setting, 0 - 3
     static int OptiModelSetting();
 
     static const char* OptiVariantName(OptiVariant InVariant);
     // The preset of the variant's shader (OPTI_MODEL): Crisp (D10 export) and B50-E1 (nv4p2_e1 export) are Model 1
-    static int OptiModel(OptiVariant InVariant) { return InVariant == OptiVariant::Natural ? 0 : 1; }
+    static constexpr int OptiModel(OptiVariant InVariant)
+    {
+        return InVariant == OptiVariant::B50 || InVariant == OptiVariant::Crisp ? 1 : 0;
+    }
 
   protected:
     // Called by Dispatch with the shader it runs, after the fallbacks

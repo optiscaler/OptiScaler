@@ -10,9 +10,11 @@
 #include "precompile/opti_sharpen_fp16p_crisp_Shader.h"
 #include "precompile/opti_sharpen_fp16p_natural_Shader.h"
 #include "precompile/opti_sharpen_fp16p_b50_Shader.h"
+#include "precompile/opti_sharpen_fp16p_rich_Shader.h"
 
 #include "shaders/OPTI_SHARPEN_FP16P_Shader.h"
 #include "shaders/OPTI_SHARPEN_NV4P2_B50_FP16P_Shader.h"
+#include "shaders/OPTI_SHARPEN_RICH_FP16P_Shader.h"
 
 #include <Config.h>
 
@@ -149,6 +151,11 @@ bool RCAS_Dx12::EnsureNeuralPipeline(SharpenShader InShader, OptiVariant InVaria
             bytecode = opti_sharpen_fp16p_b50_cso;
             bytecodeSize = sizeof(opti_sharpen_fp16p_b50_cso);
             code = &optiSharpenNv4p2B50Fp16PackedCode;
+            break;
+        case OptiVariant::Rich:
+            bytecode = opti_sharpen_fp16p_rich_cso;
+            bytecodeSize = sizeof(opti_sharpen_fp16p_rich_cso);
+            code = &optiSharpenRichFp16PackedCode;
             break;
         default:
             bytecode = opti_sharpen_fp16p_crisp_cso;

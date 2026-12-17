@@ -10,6 +10,7 @@
 #include "precompile/opti_sharpen_fp16p_crisp_Shader_Vk.h"
 #include "precompile/opti_sharpen_fp16p_natural_Shader_Vk.h"
 #include "precompile/opti_sharpen_fp16p_b50_Shader_Vk.h"
+#include "precompile/opti_sharpen_fp16p_rich_Shader_Vk.h"
 
 RCAS_Vk::RCAS_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevice InPhysicalDevice)
     : Shader_Vk(InName, InDevice, InPhysicalDevice)
@@ -254,6 +255,9 @@ bool RCAS_Vk::EnsureOptiPipeline(OptiVariant InVariant)
         break;
     case OptiVariant::B50:
         assign(opti_sharpen_fp16p_b50_spv);
+        break;
+    case OptiVariant::Rich:
+        assign(opti_sharpen_fp16p_rich_spv);
         break;
     default:
         assign(opti_sharpen_fp16p_crisp_spv);

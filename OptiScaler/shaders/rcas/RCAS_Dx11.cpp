@@ -11,9 +11,11 @@
 #include "precompile/opti_sharpen_fp32_crisp_Shader_Dx11.h"
 #include "precompile/opti_sharpen_fp32_natural_Shader_Dx11.h"
 #include "precompile/opti_sharpen_fp32_b50_Shader_Dx11.h"
+#include "precompile/opti_sharpen_fp32_rich_Shader_Dx11.h"
 
 #include "shaders/OPTI_SHARPEN_FP32_Shader.h"
 #include "shaders/OPTI_SHARPEN_NV4P2_B50_FP32_Shader.h"
+#include "shaders/OPTI_SHARPEN_RICH_FP32_Shader.h"
 
 #include <Config.h>
 
@@ -264,6 +266,11 @@ bool RCAS_Dx11::EnsureNeuralShader(SharpenShader InShader, OptiVariant InVariant
             bytecode = opti_sharpen_fp32_b50_cso;
             bytecodeSize = sizeof(opti_sharpen_fp32_b50_cso);
             code = &optiSharpenNv4p2B50Fp32Code;
+            break;
+        case OptiVariant::Rich:
+            bytecode = opti_sharpen_fp32_rich_cso;
+            bytecodeSize = sizeof(opti_sharpen_fp32_rich_cso);
+            code = &optiSharpenRichFp32Code;
             break;
         default:
             bytecode = opti_sharpen_fp32_natural_cso;
