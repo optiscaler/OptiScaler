@@ -8015,7 +8015,8 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                     ImGui::Spacing();
 
                     const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50", "GT-16-Rich" };
-                    int optiModel = std::clamp(config->OptiSharpenModel.value_or_default(), 0, IM_ARRAYSIZE(optiModels) - 1);
+                    int optiModel =
+                        std::clamp(config->OptiSharpenModel.value_or_default(), 0, IM_ARRAYSIZE(optiModels) - 1);
 
                     if (ImGui::Combo("Model", &optiModel, optiModels, IM_ARRAYSIZE(optiModels)))
                         config->OptiSharpenModel = optiModel;

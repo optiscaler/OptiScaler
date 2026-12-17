@@ -56,8 +56,8 @@ void RCAS_Common::SetTimedShader(SharpenShader InShader, OptiVariant InVariant)
     case SharpenShader::OptiSharpen:
     {
         // The variant is part of the name, timings are compared between them
-        static const char* names[] = { "OptiSharpen (Natural)", "OptiSharpen (B50-E1)",
-                                       "OptiSharpen (Crisp)", "OptiSharpen (GT-16-Rich)" };
+        static const char* names[] = { "OptiSharpen (Natural)", "OptiSharpen (B50-E1)", "OptiSharpen (Crisp)",
+                                       "OptiSharpen (GT-16-Rich)" };
         static_assert(std::size(names) == (size_t) OptiVariant::Count);
         name = names[(size_t) InVariant];
         break;

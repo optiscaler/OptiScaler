@@ -260,7 +260,7 @@ float RunNetRich(float4 e0, float4 e1, float4 e2, float4 e3, float4 e4, float4 e
     h2 = mad(e1.zzzz, RICH_C[26], h2);
     h3 = mad(e1.zzzz, RICH_C[27], h3);
 )") +
-    R"(    h0 = mad(e1.wwww, RICH_C[28], h0);
+                                             R"(    h0 = mad(e1.wwww, RICH_C[28], h0);
     h1 = mad(e1.wwww, RICH_C[29], h1);
     h2 = mad(e1.wwww, RICH_C[30], h2);
     h3 = mad(e1.wwww, RICH_C[31], h3);
@@ -541,7 +541,7 @@ float RunNetCrisp(float4 e0, float4 e1, float4 e2, float4 e3, float4 e4, float4 
     h0 = mad(e4.wwww, CRISP_C1[57], h0);
     h1 = mad(e4.wwww, CRISP_C1[58], h1);
 )" +
-    R"(    h2 = mad(e4.wwww, CRISP_C1[59], h2);
+                                             R"(    h2 = mad(e4.wwww, CRISP_C1[59], h2);
     h0 = mad(e5.xxxx, CRISP_C1[60], h0);
     h1 = mad(e5.xxxx, CRISP_C1[61], h1);
     h2 = mad(e5.xxxx, CRISP_C1[62], h2);
@@ -949,7 +949,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     float4 d2 = mad(tapsW, inv4, negCInv4);
     float4 d3 = mad(tapsD0, inv4, negCInv4);
 )" +
-    R"(    float4 d4 = mad(tapsD1, inv4, negCInv4);
+                                             R"(    float4 d4 = mad(tapsD1, inv4, negCInv4);
     float4 d5 = mad(tapsD2, inv4, negCInv4);
 #if OPTI_DIAG_NONET  // timing diagnostic only: everything but the network (features still used, so they are kept)
     float r = 1e-30 * dot((float4)(d0 + d1 + d2 + d3 + d4 + d5), 1.0);

@@ -2,7 +2,8 @@
 
 #include "SysUtils.h"
 
-static std::string optiSharpenRichFp16PackedCode = std::string(R"(// GT-16-Rich.
+static std::string optiSharpenRichFp16PackedCode =
+    std::string(R"(// GT-16-Rich.
 #ifdef VK_MODE
 cbuffer Params : register(b0, space0)
 #else

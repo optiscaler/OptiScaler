@@ -4,7 +4,8 @@
 
 // Generated from precompile/opti_sharpen_fp32.hlsl
 // Split in several literals joined at runtime because of the MSVC limits for string literals
-static std::string optiSharpenFp32Code = std::string(R"(// OptiSharpen: small scale-equivariant neural sharpener, one compute pass, 3x3 luma neighbourhood.
+static std::string optiSharpenFp32Code =
+    std::string(R"(// OptiSharpen: small scale-equivariant neural sharpener, one compute pass, 3x3 luma neighbourhood.
 //
 // A new sharpener, separate from baba_neural_sharpen.hlsl. That shader was the structural reference for the bindings,
 // VK_MODE handling, the 16x16 group with an 18x18 groupshared luma tile, the motion adaptive sharpness, the debug
