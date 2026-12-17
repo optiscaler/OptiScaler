@@ -83,21 +83,18 @@ struct AmdExtD3DFactory : public IAmdExtD3DFactory
     {
         if (riid == __uuidof(IAmdExtD3DShaderIntrinsics))
         {
+            // The driver makes a new object for each request, the caller owns it and releases it
+            if (!linux && real != nullptr && SUCCEEDED(real->CreateInterface(pOuter, riid, ppvObject)) &&
+                *ppvObject != nullptr)
+            {
+                LOG_INFO("IAmdExtD3DShaderIntrinsics queried, returning the one from the driver");
+                return S_OK;
+            }
+
             if (Amdxc64Hooks::amdExtD3DShaderIntrinsics == nullptr)
                 Amdxc64Hooks::amdExtD3DShaderIntrinsics = new AmdExtD3DShaderIntrinsics();
 
             *ppvObject = Amdxc64Hooks::amdExtD3DShaderIntrinsics;
-
-            // FFX asks several times per context and the driver returns a new object each time
-            IAmdExtD3DShaderIntrinsics* intrinsics = nullptr;
-            if (real != nullptr && SUCCEEDED(real->CreateInterface(pOuter, riid, (void**) &intrinsics)) &&
-                intrinsics != nullptr)
-            {
-                auto last = (IAmdExtD3DShaderIntrinsics*) InterlockedExchangePointer(
-                    (PVOID*) &Amdxc64Hooks::o_amdExtD3DShaderIntrinsics, intrinsics);
-                if (last != nullptr)
-                    last->Release();
-            }
 
             LOG_INFO("Custom IAmdExtD3DShaderIntrinsics queried, returning custom AmdExtD3DShaderIntrinsics");
 
