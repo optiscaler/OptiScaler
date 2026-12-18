@@ -10,6 +10,19 @@
 // Without the game's own XeFG the hooked library is OptiScaler's, its XeFG output's calls aren't the game's
 static bool FromOptiScaler(void* returnAddress) { return Util::GetCallerModule(returnAddress) == dllModule; }
 
+// FGXeFGEmulateGame: with another FG input the game's XeFG would run for real and take the FG output's swapchain.
+// Some games can't do without it, so it's answered like the XeFG input does, minus the game's tags. Same gate as the FG
+// output's swapchain (CheckForFGStatus): no FG input or no FG output means there's no FG swapchain to take, the game's
+// XeFG stays native
+static bool EmulatesGameXeFG()
+{
+    auto& state = State::Instance();
+
+    return Config::Instance()->FGXeFGEmulateGame.value_or_default() && state.activeFgInput != FGInput::NoFG &&
+           state.activeFgInput != FGInput::XeFG && state.activeFgOutput != FGOutput::NoFG &&
+           state.activeFgOutput != FGOutput::XeFG;
+}
+
 void XeFGInputs::PassApply(xefg_swapchain_handle_t context)
 {
     auto& setting = Config::Instance()->FGXeFGOverrideInterpolationCount;
@@ -419,7 +432,7 @@ xefg_swapchain_result_t XeFGInputs::SetEnabled(xefg_swapchain_handle_t, uint32_t
     _enabled = enable != 0;
 
     // The game stops tagging frames once it disables FG, so the FG output has to stop now
-    if (auto fg = State::Instance().currentFG; !_enabled && fg != nullptr && fg->IsActive())
+    if (auto fg = State::Instance().currentFG; !_enabled && !EmulatesGameXeFG() && fg != nullptr && fg->IsActive())
     {
         fg->Disable();
         fg->ResetCounters();
@@ -433,7 +446,7 @@ xefg_swapchain_result_t XeFGInputs::TagFrameConstants(xefg_swapchain_handle_t, u
 {
     auto fg = State::Instance().currentFG;
 
-    if (fg == nullptr || _swapChain == nullptr)
+    if (fg == nullptr || _swapChain == nullptr || EmulatesGameXeFG())
         return XEFG_SWAPCHAIN_RESULT_SUCCESS;
 
     auto index = FrameIndex(fg, presentId);
@@ -542,7 +555,7 @@ xefg_swapchain_result_t XeFGInputs::TagFrameResource(xefg_swapchain_handle_t, ID
                                              FG_ResourceType::Velocity, FG_ResourceType::UIColor };
     auto fg = State::Instance().currentFG;
 
-    if (fg == nullptr || _swapChain == nullptr || data->type >= XEFG_SWAPCHAIN_RES_COUNT)
+    if (fg == nullptr || _swapChain == nullptr || EmulatesGameXeFG() || data->type >= XEFG_SWAPCHAIN_RES_COUNT)
         return XEFG_SWAPCHAIN_RESULT_SUCCESS;
 
     auto index = FrameIndex(fg, presentId);
@@ -613,7 +626,7 @@ xefg_swapchain_result_t XeFGInputs::SetPresentId(xefg_swapchain_handle_t, uint32
 {
     auto fg = State::Instance().currentFG;
 
-    if (fg == nullptr || _swapChain == nullptr)
+    if (fg == nullptr || _swapChain == nullptr || EmulatesGameXeFG())
         return XEFG_SWAPCHAIN_RESULT_SUCCESS;
 
     fg->SetPresentFrame(_frameNumbers[FrameIndex(fg, presentId)]);
@@ -738,8 +751,8 @@ bool XeFGInputs::IsXeFGSwapChainIID(REFIID riid)
         0x157e1000, 0x16f8, 0x16f8, { 0x16, 0xf8, 0x15, 0x7e, 0x94, 0x01, 0xa7, 0x10 }
     };
 
-    return riid == xefgSwapChain && State::Instance().activeFgInput == FGInput::XeFG && !Passthrough() &&
-           _swapChain != nullptr;
+    return riid == xefgSwapChain && (State::Instance().activeFgInput == FGInput::XeFG || EmulatesGameXeFG()) &&
+           !Passthrough() && _swapChain != nullptr;
 }
 
 void XeFGInputs::SetUpscalerInputs(ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* parameters,
@@ -816,7 +829,7 @@ void XeFGInputs::Hook(HMODULE libxessFg)
     if (libxessFg == nullptr || libxessFg == hooked)
         return;
 
-    if (State::Instance().activeFgInput != FGInput::XeFG)
+    if (State::Instance().activeFgInput != FGInput::XeFG && !EmulatesGameXeFG())
     {
         // One library, its trampoline is kept in the table
         if (_nativeHooks[0].target == nullptr)
@@ -834,7 +847,7 @@ void XeFGInputs::Hook(HMODULE libxessFg)
 
     if (!Passthrough())
     {
-        LOG_INFO("XeFG input hooks: {}", Attach(libxessFg, _xefgHooks));
+        LOG_INFO("XeFG {} hooks: {}", EmulatesGameXeFG() ? "emulation" : "input", Attach(libxessFg, _xefgHooks));
         return;
     }
 
