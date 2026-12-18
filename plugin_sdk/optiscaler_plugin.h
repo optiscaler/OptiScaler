@@ -113,7 +113,8 @@ extern "C"
 
         void (*Text)(const char* text);
         void (*TextDisabled)(const char* text);
-        // r, g, b, a in 0.0 - 1.0
+        // r, g, b, a in 0.0 - 1.0. Colors too close to the menu background (light and modern themes for example)
+        // are darkened or lightened until they are readable, the hue is kept
         void (*TextColored)(float r, float g, float b, float a, const char* text);
 
         // Widgets, only inside a draw callback --------------------------------------------------------------

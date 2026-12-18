@@ -2078,6 +2078,61 @@ static ImVec4 toneMapColor(const ImVec4& color)
     }
 }
 
+// Plugins pick their text colors without knowing the theme, a light green made for the dark one is unreadable on the
+// gray of the modern one or the light one. Colors too close to the background are darkened or lightened until they are
+// readable, the others are kept as they are. Takes and returns SDR colors, before tone mapping
+static ImVec4 ReadableTextColor(const ImVec4& color)
+{
+    // WCAG relative luminance and contrast ratio
+    auto luminance = [](const ImVec4& c)
+    { return 0.2126f * srgbToLinear(c.x) + 0.7152f * srgbToLinear(c.y) + 0.0722f * srgbToLinear(c.z); };
+    auto contrast = [](float a, float b) { return (std::max(a, b) + 0.05f) / (std::min(a, b) + 0.05f); };
+
+    // Child windows of the menu are transparent, plugin tabs are drawn right on the window
+    const ImVec4& window = SdrColors[ImGuiCol_WindowBg];
+
+    // Towards black on light backgrounds, which keeps the hue and saturation, towards white on dark ones
+    const float windowLum = luminance(window);
+    const float target = contrast(0.0f, windowLum) >= contrast(1.0f, windowLum) ? 0.0f : 1.0f;
+
+    // The game shows through a see-through window (MenuBGColorA), counted as the worst case of it,
+    // black behind a light window and white behind a dark one
+    const float alpha = std::clamp(window.w, 0.0f, 1.0f);
+    const ImVec4 background(window.x * alpha + target * (1.0f - alpha), window.y * alpha + target * (1.0f - alpha),
+                            window.z * alpha + target * (1.0f - alpha), 1.0f);
+
+    // Same as normal text in WCAG AA
+    constexpr float minContrast = 4.5f;
+
+    const float backgroundLum = luminance(background);
+    if (contrast(luminance(color), backgroundLum) >= minContrast)
+        return color;
+
+    auto mixed = [&](float t)
+    {
+        return ImVec4(color.x + (target - color.x) * t, color.y + (target - color.y) * t,
+                      color.z + (target - color.z) * t, color.w);
+    };
+
+    // Smallest change that reaches the contrast, all the way to black or white when nothing else does
+    float low = 0.0f;
+    float high = 1.0f;
+
+    for (int i = 0; i < 16; i++)
+    {
+        const float mid = (low + high) * 0.5f;
+
+        if (contrast(luminance(mixed(mid)), backgroundLum) >= minContrast)
+            high = mid;
+        else
+            low = mid;
+    }
+
+    return mixed(high);
+}
+
+static ImVec4 pluginTextColor(const ImVec4& color) { return toneMapColor(ReadableTextColor(color)); }
+
 static void MenuHdrCheck(ImGuiIO io)
 {
     if (!_hdrTonemapApplied)
@@ -10999,7 +11054,7 @@ void MenuCommon::RenderMainMenuTabs(RenderMenuContext& ctx)
     {
         if (selectedMenuTab >= builtinTabCount)
         {
-            PluginApi::DrawTab(selectedMenuTab - builtinTabCount, menuResScale, toneMapColor);
+            PluginApi::DrawTab(selectedMenuTab - builtinTabCount, menuResScale, pluginTextColor);
             return;
         }
 

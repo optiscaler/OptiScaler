@@ -3555,7 +3555,7 @@ bool ImGui::SliderScalar(const char* label, ImGuiDataType data_type, void* p_dat
     if (g.LogEnabled)
         LogSetNextTextDecoration("{", "}");
     if (modern_theme)
-        RenderTextClipped(ImVec2(track_bb.Max.x + ModernTheme::Units(6.0f), frame_bb.Min.y + style.FramePadding.y), frame_bb.Max, value_buf, value_buf_end, NULL);
+        RenderTextClipped(ImVec2(track_bb.Max.x + ModernTheme::Units(6.0f), frame_bb.Min.y + style.FramePadding.y), frame_bb.Max + ImVec2(ModernTheme::Units(1.0f), 0.0f), value_buf, value_buf_end, NULL); // The value ends at the frame, its etched highlight one unit after it
     else
         RenderTextClipped(frame_bb.Min, frame_bb.Max, value_buf, value_buf_end, NULL, ImVec2(0.5f, 0.5f));
 
