@@ -580,6 +580,9 @@ struct VulkanDeviceFeatureState::Impl
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR computeShaderDerivatives {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR
     };
+    VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT shaderImageAtomicInt64 {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT
+    };
     VkPhysicalDeviceShaderIntegerDotProductFeatures integerDotProduct {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES
     };
@@ -602,11 +605,12 @@ struct VulkanDeviceFeatureState::Impl
 
     void CopyOwnedFeatureChain()
     {
-        pCreateInfo->pNext = CopyFeatureChain(
-            pCreateInfo->pNext, features2, vulkan12Features, vulkan13Features, shaderFloat16Int8, storage8Bit,
-            descriptorIndexing, bufferDeviceAddress, vulkanMemoryModel, synchronization2, subgroupSizeControl,
-            timelineSemaphore, descriptorBuffer, shaderFloat8, cooperativeMatrix, cooperativeMatrix2,
-            cooperativeMatrixMaintenance1, computeShaderDerivatives, integerDotProduct, fifoLatestReady, antiLag);
+        pCreateInfo->pNext =
+            CopyFeatureChain(pCreateInfo->pNext, features2, vulkan12Features, vulkan13Features, shaderFloat16Int8,
+                             storage8Bit, descriptorIndexing, bufferDeviceAddress, vulkanMemoryModel, synchronization2,
+                             subgroupSizeControl, timelineSemaphore, descriptorBuffer, shaderFloat8, cooperativeMatrix,
+                             cooperativeMatrix2, cooperativeMatrixMaintenance1, computeShaderDerivatives,
+                             shaderImageAtomicInt64, integerDotProduct, fifoLatestReady, antiLag);
     }
 
     bool CanUpgradeExtBufferDeviceAddress(VkPhysicalDevice physicalDevice)
@@ -914,6 +918,10 @@ struct VulkanDeviceFeatureState::Impl
             EnableFeatureStruct(pCreateInfo, getFeatures2, physicalDevice, modifiedFeatures, computeShaderDerivatives,
                                 &VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR::computeDerivativeGroupQuads,
                                 &VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR::computeDerivativeGroupLinear);
+
+        if (HasExtension(pCreateInfo, VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME))
+            EnableFeatureStruct(pCreateInfo, getFeatures2, physicalDevice, modifiedFeatures, shaderImageAtomicInt64,
+                                &VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT::shaderImageInt64Atomics);
 
         if (HasExtension(pCreateInfo, VK_NV_LOW_LATENCY_2_EXTENSION_NAME))
             EnableTimelineSemaphores(physicalDevice);
@@ -1233,7 +1241,7 @@ VkResult VulkanSpoofing::hkvkCreateDevice(VkPhysicalDevice physicalDevice, VkDev
         static constexpr const char* ffxFeatureExtensions[] = {
             VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME,          VK_EXT_SHADER_FLOAT8_EXTENSION_NAME,
             VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,         VK_NV_COOPERATIVE_MATRIX_2_EXTENSION_NAME,
-            VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME,
+            VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME,
         };
 
         for (const auto* extension : ffxFeatureExtensions)

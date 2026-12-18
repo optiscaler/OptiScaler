@@ -76,6 +76,9 @@ class FSR4DriverProviderVk
     // Adds the driver FG to the end of a version list from the FFX SDK
     static void AddFgToVersionList(std::vector<uint64_t>& ids, std::vector<const char*>& names);
 
+    // FFX SDK 2.x FG dlls have the driver's ML FG shaders, their context creation gets the same shader rewrites
+    static void HookSdkFg(FfxModule& module);
+
   private:
     inline static DriverProvider _upscaler {};
     inline static FfxModule _module {};

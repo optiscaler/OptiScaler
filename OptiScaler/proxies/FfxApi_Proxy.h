@@ -1905,8 +1905,14 @@ class FfxApiProxy
 
     static bool InitFfxVk_FG(HMODULE module = nullptr)
     {
-        return InitFfxVkModule(fg_vk, fg_vk_hooked, module, { L"amd_fidelityfx_framegeneration_vk.dll" },
-                               Config::Instance()->FfxVkFGPath.value_or(L""));
+        if (!InitFfxVkModule(fg_vk, fg_vk_hooked, module, { L"amd_fidelityfx_framegeneration_vk.dll" },
+                             Config::Instance()->FfxVkFGPath.value_or(L"")))
+        {
+            return false;
+        }
+
+        FSR4DriverProviderVk::HookSdkFg(fg_vk);
+        return true;
     }
 
     static feature_version VersionVk()
