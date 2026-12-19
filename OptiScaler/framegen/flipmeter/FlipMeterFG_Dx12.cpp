@@ -713,7 +713,7 @@ Dx12Resource FlipMeterFG_Dx12::FloatDepth(ID3D12GraphicsCommandList* cmdList, Dx
 
 bool FlipMeterFG_Dx12::Dispatch(int fIndex)
 {
-    if (_proxy == nullptr || !IsActive() || IsPaused())
+    if (_proxy == nullptr || !IsGenerating())
         return false;
 
     if (!IsResourceReady(FG_ResourceType::Depth, fIndex) || !IsResourceReady(FG_ResourceType::Velocity, fIndex))
