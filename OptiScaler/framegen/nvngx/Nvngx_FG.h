@@ -117,6 +117,8 @@ class Nvngx_FG
     static feature_version extraVersion();
     static bool supportsDispatchFlags();
     static bool supportsInterpolationTime();
+    static bool supportsCaptureList();
+    static bool dx12OutputsWrittenLater();
     static VkImageLayout vkInputLayout();
 
     // Whether every provider in use (see getMaxFakeFramesCount) takes FrameInterpolation.InterpolationTime

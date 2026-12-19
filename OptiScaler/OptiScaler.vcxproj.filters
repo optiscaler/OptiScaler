@@ -935,6 +935,21 @@
     <ClInclude Include="hooks\Hook_Utils.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="framegen\overlap\FGOverlap.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\overlap\FGOverlapCore_Dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\overlap\FGOverlapStreamlineHost_Dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\overlap\FGOverlapFlipMeterHost_Dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\overlap\FGOverlapPacer.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="framegen\nvngx\FollowUpLists_Dx12.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1860,6 +1875,21 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="OptiTypes.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\overlap\FGOverlap.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\overlap\FGOverlapCore_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\overlap\FGOverlapStreamlineHost_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\overlap\FGOverlapFlipMeterHost_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\overlap\FGOverlapPacer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="framegen\nvngx\FollowUpLists_Dx12.cpp">

@@ -19,6 +19,8 @@
 
 #include <framegen/nvngx/Nvngx_FG.h>
 #include <framegen/nvngx/NvngxReprojection_Dx12.h>
+#include <framegen/overlap/FGOverlapCore_Dx12.h>
+#include <framegen/overlap/FGOverlapPacer.h>
 #include <upscalers/nvngx/Nvngx_RR.h>
 #include <framegen/reprojection/Reprojection_Dx12.h>
 #include <low_latency/input/camera_scan.h>
@@ -4757,6 +4759,126 @@ static void RenderFGStatus(State& state, Config* config)
     }
 }
 
+// MenuCommon::ShowTooltip for the free functions
+static void OverlapTip(const char* tip)
+{
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", tip);
+}
+
+// FG overlap (framegen/overlap/): the hosts are DLSSG via Nvngx as FG Input and the DLSSG and Flip Meter outputs, whose
+// evaluates all go through Nvngx_FG on D3D12. On Vulkan only OptiScaler's Streamline has a variant of its own, which
+// knows no modes: anything but Off turns it on.
+static void RenderFGOverlap(State& state, Config* config, float menuResScale)
+{
+    const bool nvngxInput = state.activeFgInput == FGInput::NvngxFG;
+    const bool dlssgOutput = state.activeFgOutput == FGOutput::DLSSG;
+    const bool flipMeter = state.activeFgOutput == FGOutput::FlipMeter;
+
+    if (!nvngxInput && !dlssgOutput && !flipMeter)
+        return;
+
+    const bool dx12 = state.api == API::DX12 || state.swapchainApi == API::DX12;
+    const bool vulkan = !dx12 && (state.api == API::Vulkan || state.swapchainApi == API::Vulkan);
+
+    if (vulkan && !dlssgOutput)
+        return;
+
+    if (auto ch = ScopedCollapsingHeader("FG Overlap (experimental)"); !ch.IsHeaderOpen())
+        return;
+
+    ScopedIndent indent {};
+    ImGui::Spacing();
+
+    static const char* what = "Starts the game's next frame while the generated frames are still being made.\n"
+                              "Can raise the frame rate when the GPU is the limit.";
+
+    if (vulkan)
+    {
+        if (bool overlap = config->FGOverlap.value_or_default() != FGOverlapMode::Off;
+            ImGui::Checkbox("Overlap", &overlap))
+        {
+            config->FGOverlap = overlap ? FGOverlapMode::AfterCapture : FGOverlapMode::Off;
+        }
+
+        OverlapTip(std::format("{}\nTurns on after a few frames, with one short FG restart.", what).c_str());
+        ImGui::Spacing();
+        return;
+    }
+
+    const bool native = Nvngx_FG::ActiveType() == FGNvngxReplacement::None;
+    // The replacement copies its inputs itself, otherwise OptiScaler does where it can
+    const bool byReplacement = Nvngx_FG::supportsCaptureList() && !config->NvngxFGMakeDepthCopy.value_or_default();
+    const bool byOptiScaler = !byReplacement && !native && !Nvngx_FG::dx12OutputsWrittenLater();
+
+    // Why the overlap can't be used with what's active, null when it can
+    const char* reason = nullptr;
+
+    if (native)
+        reason = "Not available with NVIDIA's own DLSSG, pick an FG Nvngx Replacement";
+    else if (!byReplacement && !byOptiScaler)
+        reason = "Not available with this FG Nvngx Replacement";
+    else if (NvngxReprojection_Dx12::Enabled())
+        reason = "Not available while the reprojection is on";
+
+    // Applied from the next set of generated frames, no restart. Turning it off stays possible whatever is active.
+    static const char* modes[] = { "Off", "Safe (3X and up)", "Aggressive (2X too)" };
+    int mode = (int) config->FGOverlap.value_or_default();
+
+    ImGui::BeginDisabled(reason != nullptr && mode == (int) FGOverlapMode::Off);
+    ImGui::PushItemWidth(220.0f * menuResScale);
+
+    if (ImGui::Combo("Overlap", &mode, modes, IM_ARRAYSIZE(modes)))
+        config->FGOverlap = (FGOverlapMode) mode;
+
+    ImGui::PopItemWidth();
+    ImGui::EndDisabled();
+
+    OverlapTip(reason != nullptr ? reason
+                                 : std::format("{}\n\n"
+                                               "Safe: the game goes on after the first generated frame.\n"
+                                               "Aggressive: it goes on right away. Glitches in generated frames?\n"
+                                               "Use Safe.",
+                                               what)
+                                       .c_str());
+
+    if (config->FGOverlap.value_or_default() == FGOverlapMode::Off)
+    {
+        ImGui::Spacing();
+        return;
+    }
+
+    int maxFrames = config->FGOverlapMaxFrames.value_or_default();
+    ImGui::PushItemWidth(220.0f * menuResScale);
+
+    if (ImGui::SliderInt("Max overlapped frames", &maxFrames, 0, 8, maxFrames == 0 ? "No limit" : "%d"))
+        config->FGOverlapMaxFrames = maxFrames;
+
+    ImGui::PopItemWidth();
+    OverlapTip("Only matters at 5X and up: overlapping more generated frames\n"
+               "than this tends to lower the frame rate. Default 3.");
+
+    if (reason != nullptr)
+    {
+        ImGui::TextColored(StatusWarn(), "%s", reason);
+    }
+    else
+    {
+        if (auto status = FGOverlapCore_Dx12::Status(); !status.empty())
+            ImGui::TextWrapped("%s", status.c_str());
+
+        ImGui::TextDisabled(byReplacement ? "Inputs are copied by the FG replacement"
+                                          : "Inputs are copied by OptiScaler (uses more VRAM)");
+
+        // DLSSG via Nvngx with the overlap turned on after the game started
+        if (FGOverlapPacer::Unpaced())
+            ImGui::TextColored(StatusWarn(), "Turned on while the game runs: frame pacing is off.\n"
+                                             "Save the settings and restart the game.");
+    }
+
+    ImGui::Spacing();
+}
+
 void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 {
     auto& state = ctx.state;
@@ -5356,6 +5478,8 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
         ImGui::EndDisabled();
     }
+
+    RenderFGOverlap(state, config, menuResScale);
 
     // Inputs where the game tags its own HUDless and UI for Opti's FG output
     const bool gameInput = state.activeFgInput == FGInput::DLSSG || state.activeFgInput == FGInput::FSRFG ||

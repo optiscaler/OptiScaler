@@ -3,10 +3,14 @@
 #include "FlipMeterSwapChain.h"
 
 #include <framegen/nvngx/Nvngx_FG.h>
+#include <framegen/nvngx/NvngxReprojection_Dx12.h>
+#include <framegen/overlap/FGOverlapFlipMeterHost_Dx12.h>
+#include <framegen/overlap/FGOverlapPacer.h>
 
 #include <hudfix/Hudfix_Dx11.h>
 #include <hudfix/Hudfix_Dx12.h>
 
+#include <low_latency/input/input_common.h>
 #include <menu/menu_overlay_dx.h>
 #include <misc/DeferredRelease.h>
 
@@ -45,6 +49,7 @@ void FlipMeterFG_Dx12::ReleaseObjects()
     }
 
     ReleaseFences();
+    ReleaseFGQueue();
 
     _renderUI.reset();
     _hudlessCompare.reset();
@@ -388,6 +393,9 @@ void FlipMeterFG_Dx12::ReleaseFeature()
 {
     if (_handle != nullptr)
     {
+        // The FG queue can still run the feature's evaluates, which the game's queue doesn't wait for
+        WaitForFGQueue();
+
         auto result = Nvngx_FG::D3D12_ReleaseFeature(_handle);
         LOG_DEBUG("ReleaseFeature result: {:X}", (UINT) result);
         _handle = nullptr;
@@ -783,6 +791,16 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
     if (cmdList == nullptr || !EnsureFeature(cmdList, backbuffer))
         return false;
 
+    // DLSS Enabler advances to the game's frame and runs its optical flow with MultiFrameIndex 1, and only moves the
+    // game's frame into its history with MultiFrameIndex == MultiFrameCount. At a constant rate each frame gets its
+    // FrameInterpolation.InterpolationTime, and a game frame without any still gets one call, into a buffer that isn't
+    // shown.
+    const UINT calls = constant ? std::max(frames, 1u) : frames;
+
+    // Before anything of the set is recorded: the list the evaluates go into has to be of the type of the queue that
+    // executes it, and the provider records into it before the plan says whether the set has a capture
+    const bool onFGQueue = PrepareFGQueue(fIndex, calls);
+
     auto depthInput = FloatDepth(cmdList, *depth);
     Dx12Resource* inputs[] = { &depthInput, &*velocity, useHudless ? &*hudless : nullptr };
 
@@ -798,46 +816,67 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
 
     UINT generated = 0;
 
-    // DLSS Enabler advances to the game's frame and runs its optical flow with MultiFrameIndex 1, and only moves the
-    // game's frame into its history with MultiFrameIndex == MultiFrameCount. At a constant rate each frame gets its
-    // FrameInterpolation.InterpolationTime, and a game frame without any still gets one call, into a buffer that isn't
-    // shown.
-    const UINT calls = constant ? std::max(frames, 1u) : frames;
+    // The FG overlap's core calls this host for the flip meter's evaluates, also for the sets that run on the game's
+    // queue
+    auto& host = FGOverlapFlipMeterHost_Dx12::Instance();
+    FGOverlap::ScopedHost scopedHost(&host);
 
-    for (UINT i = 0; i < calls; i++)
+    if (onFGQueue)
     {
-        auto output = _proxy->GeneratedBuffer(i);
+        const bool split = EvaluateOnFGQueue(fIndex, cmdList, calls, frames, constant ? times : nullptr, generated);
+        host.EndSet();
 
-        if (constant)
-            _parameters.Set("FrameInterpolation.InterpolationTime", frames > 0 ? times[i] : 0.5f);
+        if (!split)
+            return false;
+    }
+    else
+    {
+        host.StartSet(cmdList, nullptr, nullptr);
 
-        if (output == nullptr || !EvaluateFrame(cmdList, calls, i + 1, output))
-            break;
+        // A set before ran on the FG queue: this one's evaluates use the provider's resources after it
+        if (_fgFence != nullptr && _fgFenceValue != 0)
+            _gameCommandQueue->Wait(_fgFence, _fgFenceValue);
 
-        if (i < frames)
-            generated++;
-
-        // The GPU only switches to the presenter's queue between submissions, and the driver releases its held flips
-        // through it, so each frame goes in a submission of its own. The allocator stays in use until the last one.
-        if (i + 1 < calls)
+        for (UINT i = 0; i < calls; i++)
         {
-            const bool closed = cmdList->Close() == S_OK;
+            auto output = _proxy->GeneratedBuffer(i);
 
-            if (closed)
-                _gameCommandQueue->ExecuteCommandLists(1, (ID3D12CommandList**) &cmdList);
+            if (constant)
+                _parameters.Set("FrameInterpolation.InterpolationTime", frames > 0 ? times[i] : 0.5f);
 
-            if (!closed || cmdList->Reset(_scCommandAllocator[fIndex], nullptr) != S_OK)
+            if (output == nullptr || !EvaluateFrame(cmdList, calls, i + 1, output))
+                break;
+
+            if (i < frames)
+                generated++;
+
+            // The GPU only switches to the presenter's queue between submissions, and the driver releases its held
+            // flips through it, so each frame goes in a submission of its own. The allocator stays in use until the
+            // last one.
+            if (i + 1 < calls)
             {
-                LOG_ERROR("Splitting the FG command list failed");
-                _scCommandListResetted[fIndex] = false;
-                return false;
+                const bool closed = cmdList->Close() == S_OK;
+
+                if (closed)
+                    _gameCommandQueue->ExecuteCommandLists(1, (ID3D12CommandList**) &cmdList);
+
+                if (!closed || cmdList->Reset(_scCommandAllocator[fIndex], nullptr) != S_OK)
+                {
+                    LOG_ERROR("Splitting the FG command list failed");
+                    _scCommandListResetted[fIndex] = false;
+                    host.EndSet();
+                    return false;
+                }
             }
         }
+
+        host.EndSet();
     }
 
     if (constant)
         _parameters.Set("FrameInterpolation.InterpolationTime", 0.0f);
 
+    // On the FG queue path, cmdList is the game's list after the release
     for (auto input : inputs)
     {
         if (input != nullptr)
@@ -849,10 +888,384 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
     // A frame that couldn't be generated leaves a gap the game's frame fills
     _proxy->SetGeneratedFrames(generated, showReal || generated < frames);
 
-    LOG_DEBUG("_frameCount: {}, fIndex: {}, generated: {} of {}, real: {}", _frameCount, fIndex, generated, frames,
-              showReal);
+    LOG_DEBUG("_frameCount: {}, fIndex: {}, generated: {} of {}, real: {}, FG queue: {}", _frameCount, fIndex,
+              generated, frames, showReal, onFGQueue);
 
     return generated > 0;
+}
+
+// The FG overlap of the flip meter (framegen/overlap/FGOverlap.h). For a set whose inputs get
+// captured, one present of the game:
+//   game's queue: [its list so far: UI, FloatDepth, input barriers] Signal(_fgInputsFence, g)
+//   FG queue:     Wait(the presenter's copies of the buffer set) Wait(_fgInputsFence, g)
+//                 [capture list] Signal(_fgFence, c) [evaluate 1] Signal(_fgFence, e1) ... [evaluate n] Signal(en)
+//   game's queue: Wait(_fgFence, release) [barriers back, the rest of its list] [the swapchain's copy of the game's
+//                 frame] ... the game's next frame
+//   presenter:    waits for en on the CPU and on its queue before it copies the generated frames
+// release is c (AfterCapture with a capture list), e1 (AfterFirstFrame, or a capture in evaluate 1's list), the
+// evaluate FGOverlapMaxFrames moves it to, or en when the set got no capture after all.
+//
+// The FG queue is COMPUTE like Streamline's: on AMD's GPUs, the only ones the flip meter runs on, a second DIRECT queue
+// shares the graphics pipe with the game's and couldn't run beside its frame. Nothing on it needs DIRECT: the providers
+// record the same evaluates into Streamline's compute lists, the capture lists only copy and run compute shaders (the
+// HUD copy), and the states the inputs are handed over in (NON_PIXEL_SHADER_RESOURCE, COPY_DEST) and the outputs'
+// UNORDERED_ACCESS are compute states. The transitions from and to the game's states (depth, render target, present)
+// need DIRECT and stay on the game's list, with FloatDepth. The providers take only a capture list of the evaluate
+// list's type, so the capture runs on the FG queue right before evaluate 1 and the game's queue waits for it, like
+// Streamline's game queue waits for its compute queue.
+//
+// Order between sets: everything of the provider's after the first set on the FG queue is ordered by it, a set that
+// runs on the game's queue waits for the FG queue first. That also keeps the ring requirement of IFGOverlapHost:
+// captures and evaluates run on the one queue in order.
+void FlipMeterFG_Dx12::LogOverlapState(std::string state)
+{
+    if (state == _overlapState)
+        return;
+
+    // Sets can alternate, at a constant rate with a frame count that changes
+    if (_overlapStateChanges < OverlapInfoChanges)
+    {
+        _overlapStateChanges++;
+        LOG_INFO("Flip Meter FG overlap: {}", state);
+    }
+    else
+    {
+        LOG_DEBUG("Flip Meter FG overlap: {}", state);
+    }
+
+    _overlapState = std::move(state);
+}
+
+bool FlipMeterFG_Dx12::EnsureFGQueue()
+{
+    if (_fgQueue != nullptr)
+        return true;
+
+    if (_fgQueueFailed || _device == nullptr || _gameCommandQueue == nullptr)
+        return false;
+
+    D3D12_COMMAND_QUEUE_DESC desc {};
+    desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+    desc.NodeMask = _gameCommandQueue->GetDesc().NodeMask;
+
+    bool created = SUCCEEDED(_device->CreateCommandQueue(&desc, IID_PPV_ARGS(&_fgQueue))) &&
+                   SUCCEEDED(_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&_fgFence))) &&
+                   SUCCEEDED(_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&_fgInputsFence)));
+
+    for (size_t i = 0; created && i < BUFFER_COUNT; i++)
+    {
+        created = SUCCEEDED(_device->CreateCommandAllocator(desc.Type, IID_PPV_ARGS(&_fgAllocator[i]))) &&
+                  SUCCEEDED(_device->CreateCommandAllocator(desc.Type, IID_PPV_ARGS(&_fgCaptureAllocator[i])));
+
+        if (created)
+        {
+            _fgAllocator[i]->SetName(std::format(L"_fgAllocator[{}]", i).c_str());
+            _fgCaptureAllocator[i]->SetName(std::format(L"_fgCaptureAllocator[{}]", i).c_str());
+        }
+    }
+
+    created =
+        created &&
+        SUCCEEDED(_device->CreateCommandList(0, desc.Type, _fgAllocator[0], nullptr, IID_PPV_ARGS(&_fgCommandList))) &&
+        SUCCEEDED(_fgCommandList->Close()) &&
+        SUCCEEDED(
+            _device->CreateCommandList(0, desc.Type, _fgCaptureAllocator[0], nullptr, IID_PPV_ARGS(&_fgCaptureList))) &&
+        SUCCEEDED(_fgCaptureList->Close());
+
+    if (created)
+    {
+        _fgFenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+        created = _fgFenceEvent != nullptr;
+    }
+
+    if (!created)
+    {
+        LOG_ERROR("Flip Meter FG overlap: the FG queue couldn't be created, sets run on the game's queue");
+        ReleaseFGQueue();
+        _fgQueueFailed = true;
+        return false;
+    }
+
+    _fgQueue->SetName(L"Flip Meter FG queue");
+    _fgCommandList->SetName(L"_fgCommandList");
+    _fgCaptureList->SetName(L"_fgCaptureList");
+
+    LOG_INFO("Flip Meter FG overlap: FG queue created, type COMPUTE, normal priority");
+
+    // Outside the game's frames for LatencyFleX 2 and the driver's Reflex, like Streamline's queue
+    InputCommon::fg_queue_created(_fgQueue);
+
+    return true;
+}
+
+void FlipMeterFG_Dx12::WaitForFGQueue()
+{
+    if (_fgFence != nullptr && _fgFenceValue != 0)
+        WaitForFenceValue(_fgFence, _fgFenceEvent, _fgFenceValue);
+}
+
+void FlipMeterFG_Dx12::ReleaseFGQueue()
+{
+    // What it still runs uses the allocators, and the provider's resources until it's done
+    WaitForFGQueue();
+
+    for (size_t i = 0; i < BUFFER_COUNT; i++)
+    {
+        DeferredRelease::Release(_fgAllocator[i]);
+        DeferredRelease::Release(_fgCaptureAllocator[i]);
+        _fgAllocatorValues[i] = 0;
+    }
+
+    DeferredRelease::Release(_fgCommandList);
+    DeferredRelease::Release(_fgCaptureList);
+    DeferredRelease::Release(_fgQueue);
+
+    // Queued frames of the swapchain keep a reference of their fence
+    DeferredRelease::Release(_fgFence);
+    DeferredRelease::Release(_fgInputsFence);
+
+    if (_fgFenceEvent != nullptr)
+    {
+        CloseHandle(_fgFenceEvent);
+        _fgFenceEvent = nullptr;
+    }
+
+    _fgFenceValue = 0;
+    _fgInputsValue = 0;
+    _fgQueueFailed = false;
+    _overlapRetrySets = 0;
+}
+
+bool FlipMeterFG_Dx12::PrepareFGQueue(int fIndex, UINT calls)
+{
+    const auto mode = FGOverlap::Mode();
+
+    if (mode == FGOverlapMode::Off)
+    {
+        if (!_overlapState.empty())
+            LogOverlapState("off");
+
+        return false;
+    }
+
+    // What makes the core give the set no capture, known before the set. The rest (a switch requested meanwhile, a
+    // failed evaluate, a provider that doesn't capture after all) shows in the plan: such a set runs on the FG queue
+    // with the game waiting for all of it, and the sets after it run on the game's queue for a while.
+    const bool cooperative =
+        Nvngx_FG::supportsCaptureList() && !Config::Instance()->NvngxFGMakeDepthCopy.value_or_default();
+    const bool generic = !Nvngx_FG::dx12OutputsWrittenLater();
+    const int providerMax = Nvngx_FG::getMaxFakeFramesCount();
+
+    std::string blocked;
+
+    if (calls == 0)
+        blocked = "no frames to generate";
+    else if (Nvngx_FG::SwitchPending())
+        blocked = "a provider switch is pending, its feature is made on the evaluate's command list";
+    else if (NvngxReprojection_Dx12::Enabled())
+        blocked = "the reprojection over Nvngx FG reads the game's images on every evaluate";
+    else if (!cooperative && !generic)
+        blocked =
+            "the provider doesn't capture its inputs (or Fix broken visuals is on) and the generic capture can't be "
+            "used with it";
+    else if (providerMax > 0 && calls > (UINT) providerMax)
+        blocked = "more generated frames than the provider makes";
+    else if (!FGOverlap::ReleaseAfter(mode, true, mode == FGOverlapMode::AfterCapture, calls, FGOverlap::MaxFrames()))
+        blocked = std::format("{} generated frame(s) can't be released early with FGOverlap {}", calls,
+                              magic_enum::enum_name(mode));
+    else if (_overlapRetrySets > 0)
+        blocked = "a set before got no capture, the FG queue is tried again later";
+
+    if (!blocked.empty())
+    {
+        if (_overlapRetrySets > 0)
+            _overlapRetrySets--;
+
+        LogOverlapState(std::format("today's path on the game's queue, {}", blocked));
+        return false;
+    }
+
+    if (!EnsureFGQueue())
+        return false;
+
+    // The slot's lists of BUFFER_COUNT sets ago are done
+    if (!WaitForFenceValue(_fgFence, _fgFenceEvent, _fgAllocatorValues[fIndex]))
+    {
+        LogOverlapState("today's path on the game's queue, the FG queue didn't get done with a set");
+        return false;
+    }
+
+    if (FAILED(_fgAllocator[fIndex]->Reset()) || FAILED(_fgCaptureAllocator[fIndex]->Reset()) ||
+        FAILED(_fgCommandList->Reset(_fgAllocator[fIndex], nullptr)))
+    {
+        LogOverlapState("today's path on the game's queue, the FG queue's command lists couldn't be reset");
+        return false;
+    }
+
+    return true;
+}
+
+bool FlipMeterFG_Dx12::EvaluateOnFGQueue(int fIndex, ID3D12GraphicsCommandList* cmdList, UINT calls, UINT frames,
+                                         const float* times, UINT& generated)
+{
+    auto& host = FGOverlapFlipMeterHost_Dx12::Instance();
+
+    // GeneratedBuffer's reuse rule: the FG queue, which writes them, waits for the presenter's copies of their set
+    std::vector<ID3D12Resource*> outputs;
+    outputs.reserve(calls);
+
+    for (UINT i = 0; i < calls; i++)
+    {
+        auto output = _proxy->GeneratedBuffer(i, _fgQueue);
+
+        if (output == nullptr)
+            break;
+
+        outputs.push_back(output);
+    }
+
+    // What reads the game's resources before the capture runs on the game's queue, the FG queue starts after it. The
+    // game's allocator stays in use until the list's last part, as with the split per frame.
+    const bool closed = cmdList->Close() == S_OK;
+
+    if (closed)
+        _gameCommandQueue->ExecuteCommandLists(1, (ID3D12CommandList**) &cmdList);
+
+    if (!closed || FAILED(_gameCommandQueue->Signal(_fgInputsFence, _fgInputsValue + 1)) ||
+        cmdList->Reset(_scCommandAllocator[fIndex], nullptr) != S_OK)
+    {
+        LOG_ERROR("Splitting the FG command list for the FG queue failed");
+        _scCommandListResetted[fIndex] = false;
+        _fgCommandList->Close();
+        return false;
+    }
+
+    _fgInputsValue++;
+    _fgQueue->Wait(_fgInputsFence, _fgInputsValue);
+
+    // With DLSSG.IsRecording the providers submit nothing themselves, these only have to match the list
+    _parameters.Set("DLSSG.CmdAlloc", (void*) _fgAllocator[fIndex]);
+    _parameters.Set("DLSSG.CmdQueue", (void*) _fgQueue);
+
+    host.StartSet(_fgCommandList, _fgCaptureList, _fgCaptureAllocator[fIndex]);
+
+    const UINT64 before = _fgFenceValue;
+    UINT64 captureValue = 0;
+    std::vector<UINT64> values;
+    values.reserve(outputs.size());
+    bool open = true;
+
+    auto submit = [this](ID3D12GraphicsCommandList* list)
+    {
+        _fgQueue->ExecuteCommandLists(1, (ID3D12CommandList**) &list);
+        _fgQueue->Signal(_fgFence, ++_fgFenceValue);
+        return _fgFenceValue;
+    };
+
+    for (UINT i = 0; i < (UINT) outputs.size(); i++)
+    {
+        if (times != nullptr)
+            _parameters.Set("FrameInterpolation.InterpolationTime", frames > 0 ? times[i] : 0.5f);
+
+        const bool evaluated = EvaluateFrame(_fgCommandList, calls, i + 1, outputs[i]);
+
+        // The core recorded the capture of the set into it, it runs right before evaluate 1
+        if (i == 0)
+        {
+            if (auto plan = host.Plan(); plan != nullptr && plan->captureList != nullptr)
+                captureValue = submit(plan->captureList);
+        }
+
+        // Each frame in a submission of its own as on the game's queue, the presenter can show one while the next is
+        // generated. A failed evaluate's list runs too, as it does there.
+        open = false;
+
+        if (_fgCommandList->Close() != S_OK)
+        {
+            LOG_ERROR("Closing the FG queue's command list failed");
+            break;
+        }
+
+        values.push_back(submit(_fgCommandList));
+
+        if (!evaluated)
+            break;
+
+        if (i < frames)
+            generated++;
+
+        if (i + 1 < (UINT) outputs.size())
+        {
+            if (_fgCommandList->Reset(_fgAllocator[fIndex], nullptr) != S_OK)
+            {
+                LOG_ERROR("Resetting the FG queue's command list failed");
+                break;
+            }
+
+            open = true;
+        }
+    }
+
+    // Nothing was recorded into it
+    if (open)
+        _fgCommandList->Close();
+
+    _fgAllocatorValues[fIndex] = _fgFenceValue;
+
+    const auto plan = host.Plan();
+    const bool captured = plan != nullptr && plan->inputsCaptured;
+    const UINT64 last = _fgFenceValue;
+    UINT64 release = last;
+
+    if (captured && plan->releaseAfter.has_value())
+    {
+        const UINT after = plan->releaseAfter.value();
+
+        if (after == 0 && captureValue != 0)
+            release = captureValue;
+        else if (after >= 1 && after <= (UINT) values.size())
+            release = values[after - 1];
+    }
+
+    // The barriers back on the rest of the game's list and the game's next frame come after the release: from there
+    // on the FG queue reads no caller input
+    if (last != 0)
+        _gameCommandQueue->Wait(_fgFence, release);
+
+    // The generated frames are done on the FG queue, which the presenter waits for
+    if (last != before)
+        _proxy->SetGeneratedFence(_fgFence, last);
+
+    if (release < last)
+        FGOverlapPacer::ReleasedEarly(_gameCommandQueue);
+
+    // Nothing was evaluated, the set says nothing about the capture
+    if (values.empty())
+        return true;
+
+    if (captured)
+    {
+        _overlapRetrySets = 0;
+
+        LogOverlapState(release < last ? "on, the evaluates run on the FG queue beside the game's next frame"
+                                       : "on the FG queue, but the game's next frame waits for the whole set");
+    }
+    else
+    {
+        _overlapRetrySets = OverlapRetrySets;
+
+        const char* reason = plan == nullptr ? "its first evaluate failed before the core planned it"
+                             : plan->tier == FGOverlapTier::None
+                                 ? "the core gave it no capture, see the FG overlap line"
+                                 : "its inputs weren't captured, see the FG overlap line";
+
+        LogOverlapState(std::format("a set on the FG queue fell back to the game waiting for all of it, {}; the next "
+                                    "{} sets run today's way",
+                                    reason, OverlapRetrySets));
+    }
+
+    return true;
 }
 
 bool FlipMeterFG_Dx12::Present()

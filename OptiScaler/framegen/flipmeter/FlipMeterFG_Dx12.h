@@ -63,6 +63,46 @@ class FlipMeterFG_Dx12 : public virtual IFGFeature_Dx12
 
     bool Dispatch(int fIndex);
 
+    // FG overlap (framegen/overlap/FGOverlap.h), see EvaluateOnFGQueue. The evaluates of a set whose inputs get
+    // captured run on a queue of OptiScaler's own, beside the game's next frame.
+    ID3D12CommandQueue* _fgQueue = nullptr;
+    ID3D12Fence* _fgFence = nullptr; // Signaled on _fgQueue after each submission
+    UINT64 _fgFenceValue = 0;        // The last value signaled
+    HANDLE _fgFenceEvent = nullptr;
+    ID3D12Fence* _fgInputsFence = nullptr; // Signaled on the game's queue once a set's inputs are ready to capture
+    UINT64 _fgInputsValue = 0;
+    // A slot per frame index like the game's lists, free again once _fgFence reaches its value
+    ID3D12CommandAllocator* _fgAllocator[BUFFER_COUNT] {};
+    ID3D12CommandAllocator* _fgCaptureAllocator[BUFFER_COUNT] {};
+    UINT64 _fgAllocatorValues[BUFFER_COUNT] {};
+    // Reset with the slot's allocators for every set
+    ID3D12GraphicsCommandList* _fgCommandList = nullptr;
+    ID3D12GraphicsCommandList* _fgCaptureList = nullptr;
+    bool _fgQueueFailed = false; // Its creation failed, not tried again until the objects are made again
+
+    // Sets that run on the game's queue after one on the FG queue got no capture, before the FG queue is tried again
+    static constexpr UINT OverlapRetrySets = 120;
+    UINT _overlapRetrySets = 0;
+
+    // What the log said last about the overlap, it only speaks when that changes
+    static constexpr UINT OverlapInfoChanges = 32;
+    std::string _overlapState;
+    UINT _overlapStateChanges = 0;
+    void LogOverlapState(std::string state);
+
+    bool EnsureFGQueue();
+    void ReleaseFGQueue();
+    void WaitForFGQueue();
+
+    // Whether the set of calls evaluates goes to the FG queue. True: the FG queue's slot of fIndex is ready and its
+    // evaluate list open. Decided before anything of the set is recorded.
+    bool PrepareFGQueue(int fIndex, UINT calls);
+
+    // The evaluates of a set on the FG queue, cmdList is the game's list with the input barriers. times: at a constant
+    // rate, the frames' interpolation times. False when the game's list couldn't be split, like Dispatch's own split.
+    bool EvaluateOnFGQueue(int fIndex, ID3D12GraphicsCommandList* cmdList, UINT calls, UINT frames, const float* times,
+                           UINT& generated);
+
   protected:
     void ReleaseObjects() override final;
     void CreateObjects(ID3D12Device* InDevice) override final;

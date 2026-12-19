@@ -21,6 +21,10 @@
 #include <magic_enum.hpp>
 #include "detours/detours.h"
 #include <shaders/reproject/mouseInputs/InputCollection.h>
+#include <hooks/Reflex_Hooks.h>
+#include <framegen/overlap/FGOverlap.h>
+#include <framegen/overlap/FGOverlapPacer.h>
+#include <framegen/overlap/FGOverlapStreamlineHost_Dx12.h>
 
 #include <intrin.h>
 #include <psapi.h>
@@ -1689,6 +1693,7 @@ sl::Result StreamlineHooks::hkslDLSSGGetState(const sl::ViewportHandle& viewport
 
     sl::Result result {};
     bool streamlineDMFG = false;
+    void* inputsFence = nullptr;
 
     const auto originalStructVersion = state.structVersion;
     if (originalStructVersion < 4)
@@ -1717,12 +1722,18 @@ sl::Result StreamlineHooks::hkslDLSSGGetState(const sl::ViewportHandle& viewport
         }
 
         streamlineDMFG = newState.bIsDynamicMFGSupported == sl::eTrue;
+        inputsFence = newState.inputsProcessingCompletionFence;
     }
     else
     {
         result = o_slDLSSGGetState(viewport, state, options);
         streamlineDMFG = state.bIsDynamicMFGSupported == sl::eTrue;
+        inputsFence = state.inputsProcessingCompletionFence;
     }
+
+    // The FG overlap logs whether this is the fence its queue hooks saw the game's queue wait on
+    if (result == sl::Result::eOk)
+        FGOverlapStreamlineHost_Dx12::ReportInputsFence(inputsFence);
 
     if (!streamlineDMFG)
     {
@@ -2010,15 +2021,46 @@ void* StreamlineHooks::hkreflex_slGetPluginFunction(PFN_slGetPluginFunction orig
     }
 
     // TODO: Hopefully a game doesn't call both, maybe separate
+    // DLSSG via Nvngx: the FG overlap's pacing waits at the game's present end marker (PaceGamePresent). Only with
+    // the overlap on when the game loads Streamline, it changes nothing otherwise.
     if (strcmp(functionName, "slReflexSetMarker") == 0 &&
         (State::Instance().gameQuirks & GameQuirk::FixSlSimulationMarkers ||
-         State::Instance().activeFgInput == FGInput::DLSSG))
+         State::Instance().activeFgInput == FGInput::DLSSG ||
+         (State::Instance().activeFgInput == FGInput::NvngxFG && FGOverlap::Mode() != FGOverlapMode::Off)))
     {
         o_slPCLSetMarker = (decltype(&slPCLSetMarker)) original(functionName);
         return &hkslPCLSetMarker;
     }
 
     return original(functionName);
+}
+
+// FG Input DLSSG via Nvngx: the FG overlap's pacing for the game's own Streamline. Not in OptiScaler's wrapped
+// swapchain: Streamline presents the real and generated frames from its own present thread, a wait there would hold
+// back the generated frames' presents and not the game. The game's present end marker comes once per frame, on the
+// thread that called Present, after Streamline queued the frame's wait for the FG set on the game's queue (the wait
+// the overlap moves to its release) and before the game's sleep and input sampling for the next frame. After the
+// marker went to Streamline: Reflex sees the wait like a sleep, outside the present.
+static void PaceGamePresent(sl::PCLMarker marker, const sl::FrameToken& frame)
+{
+    static std::atomic_uint32_t lastFrame = 0;
+
+    auto& state = State::Instance();
+
+    // OptiScaler's own Streamline and the flip meter pace in their own present path
+    if (marker != sl::PCLMarker::ePresentEnd || state.activeFgInput != FGInput::NvngxFG ||
+        state.activeFgOutput == FGOutput::DLSSG || state.activeFgOutput == FGOutput::FlipMeter ||
+        ReflexHooks::optiScalerCall)
+    {
+        return;
+    }
+
+    // Some games send a marker twice
+    const uint32_t frameId = frame;
+    if (lastFrame.exchange(frameId) == frameId)
+        return;
+
+    FGOverlapPacer::OnPresent();
 }
 
 sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::FrameToken& frame)
@@ -2032,6 +2074,15 @@ sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::Fra
     {
         LOG_WARN("Null frame token for marker {}", (uint32_t) marker);
         return o_slPCLSetMarker(marker, frame);
+    }
+
+    // DLSSG via Nvngx hooks this only for the FG overlap's pacing, the rest is for the DLSSG input and game quirks
+    if (State::Instance().activeFgInput == FGInput::NvngxFG &&
+        !(State::Instance().gameQuirks & GameQuirk::FixSlSimulationMarkers))
+    {
+        auto result = o_slPCLSetMarker(marker, frame);
+        PaceGamePresent(marker, frame);
+        return result;
     }
 
     // HACK for broken games
@@ -2094,7 +2145,9 @@ sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::Fra
         }
     }
 
-    return o_slPCLSetMarker(marker, frame);
+    auto result = o_slPCLSetMarker(marker, frame);
+    PaceGamePresent(marker, frame);
+    return result;
 }
 
 bool StreamlineHooks::hkpcl_slOnPluginLoad(sl::param::IParameters* params, const char* loaderJSON,
@@ -2123,9 +2176,12 @@ void* StreamlineHooks::hkpcl_slGetPluginFunction(PFN_slGetPluginFunction origina
 {
     // LOG_DEBUG("{}", functionName);
 
+    // DLSSG via Nvngx: the FG overlap's pacing waits at the game's present end marker (PaceGamePresent). Only with
+    // the overlap on when the game loads Streamline, it changes nothing otherwise.
     if (strcmp(functionName, "slPCLSetMarker") == 0 &&
         (State::Instance().gameQuirks & GameQuirk::FixSlSimulationMarkers ||
-         State::Instance().activeFgInput == FGInput::DLSSG))
+         State::Instance().activeFgInput == FGInput::DLSSG ||
+         (State::Instance().activeFgInput == FGInput::NvngxFG && FGOverlap::Mode() != FGOverlapMode::Off)))
     {
         o_slPCLSetMarker = (decltype(&slPCLSetMarker)) original(functionName);
         return &hkslPCLSetMarker;

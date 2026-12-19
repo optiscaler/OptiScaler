@@ -21,6 +21,7 @@
 #include <hooks/Reflex_Hooks.h>
 #include <low_latency/input/input_common.h>
 #include <low_latency/low_latency_tech/ll_latencyflex2.h>
+#include <framegen/overlap/FGOverlapPacer.h>
 #include <menu/menu_overlay_dx.h>
 #include <imgui/ImGuiNotify.hpp>
 #include <wrapped/wrapped_swapchain.h>
@@ -1811,16 +1812,28 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
             Util::GetDeviceRemovedReason(state.currentD3D12Device);
     }
 
-    if (tokenResult == sl::Result::eOk && localToken != nullptr && fgFeatureActive &&
+    const bool marksOwnFrame =
+        tokenResult == sl::Result::eOk && localToken != nullptr && fgFeatureActive &&
         (!ReflexHooks::gameIsSendingMarkers() || !config->FGDLSSGUseGamesReflexMarkers.value_or_default()) &&
-        willPresent && state.activeFgOutput == FGOutput::DLSSG)
-    {
-        if (StreamlineProxy::PCLSetMarker() != nullptr)
-        {
-            ScopedOptiScalerReflex optiScalerCall {};
-            StreamlineProxy::PCLSetMarker()(sl::PCLMarker::ePresentEnd, *localToken);
-        }
+        willPresent && state.activeFgOutput == FGOutput::DLSSG;
 
+    if (marksOwnFrame && StreamlineProxy::PCLSetMarker() != nullptr)
+    {
+        ScopedOptiScalerReflex optiScalerCall {};
+        StreamlineProxy::PCLSetMarker()(sl::PCLMarker::ePresentEnd, *localToken);
+    }
+
+    // FG Output DLSSG: the FG overlap's pacing. Here Streamline's present (the call above) ran on this thread and
+    // queued the frame's wait for the FG set on the game's queue, the wait the overlap moves to its release; the
+    // generated frames go out from Streamline's present thread. Before OptiScaler's Reflex sleep and FPS limiter below
+    // and the game's own sleep and input sampling for the next frame, so it can't add a frame of latency. FG->Mutex
+    // may be held, as it is for that sleep: the GPU's progress doesn't need it and the wait is bounded. Also with FG
+    // paused, the pacing lets go of the queue after a few presents without an early release.
+    if (auto fgDx12 = state.currentFG; willPresent && state.activeFgOutput == FGOutput::DLSSG && fgDx12 != nullptr)
+        FGOverlapPacer::OnPresent(fgDx12->GetCommandQueue());
+
+    if (marksOwnFrame)
+    {
         LOG_DEBUG("Calling ReflexSleep");
         ScopedOptiScalerReflex optiScalerCall {};
         StreamlineProxy::ReflexSleep()(*localToken);

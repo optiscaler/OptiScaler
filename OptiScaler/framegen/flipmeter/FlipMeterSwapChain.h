@@ -65,8 +65,9 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     ID3D12Resource* GameBuffer() const { return _buffers.empty() ? nullptr : _buffers[_index]; }
 
     // Output for a generated frame of the next present, kept in UNORDERED_ACCESS state. Null when it can't be made.
-    // Waits until the presenter is done with the buffers of the game frame before last.
-    ID3D12Resource* GeneratedBuffer(UINT index);
+    // Waits until the presenter is done with the buffers of the game frame before last, and makes writer (the game's
+    // queue when null) wait for the presenter's copies of them.
+    ID3D12Resource* GeneratedBuffer(UINT index, ID3D12CommandQueue* writer = nullptr);
 
     // How many generated buffers the next present shows before the game's frame, in buffer order, and whether it shows
     // the game's frame after them
@@ -75,6 +76,11 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
         _pendingGenerated = count;
         _pendingShowReal = showReal;
     }
+
+    // The generated frames of the next present are made on another queue than the game's (the FG overlap of
+    // FlipMeterFG_Dx12): they are done once fence reaches value. The presenter waits for that before it copies them,
+    // WaitForGpu too. Without a call the game's queue made them, before the game's present.
+    void SetGeneratedFence(ID3D12Fence* fence, UINT64 value);
 
     // Constant frame rate: each game present shows the frames falling into its interval a fixed period apart. The
     // driver's modes 1 and 3 both spread generatedFrames + 1 presents over the time between its frames' first
@@ -244,6 +250,9 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
         UINT flags = 0;
         UINT64 readyValue = 0; // _gameCopies fence value its frames are ready at
         INT64 queuedQpc = 0;
+        // The generated frames are done once this reaches generatedValue as well, see SetGeneratedFence
+        Microsoft::WRL::ComPtr<ID3D12Fence> generatedFence;
+        UINT64 generatedValue = 0;
     };
 
     bool CreateObjects();
@@ -277,8 +286,8 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     void StopDoneWatcher();
     // When the GPU was done with the game's frames of a _gameCopies fence value, 0 when that wasn't seen (yet)
     INT64 DoneTime(UINT64 value) const;
-    // Waits for the presenter to be done with a set and makes the game's queue wait for its copies of it
-    void WaitForSet(UINT set);
+    // Waits for the presenter to be done with a set and makes queue (the game's when null) wait for its copies of it
+    void WaitForSet(UINT set, ID3D12CommandQueue* queue = nullptr);
     // Waits on _presenterCv for done, handling the messages the presenter's real Present can wait for
     template <typename Predicate> void WaitForPresenter(std::unique_lock<std::mutex>& lock, Predicate done);
     void HandleSentMessages();
@@ -342,6 +351,13 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     bool _setChosen = false;
     std::atomic<UINT> _pendingGenerated = 0;
     std::atomic<bool> _pendingShowReal = true;
+
+    // SetGeneratedFence's for the next present, and the newest one any present got for WaitForGpu
+    std::mutex _generatedFenceMutex;
+    Microsoft::WRL::ComPtr<ID3D12Fence> _pendingGeneratedFence;
+    UINT64 _pendingGeneratedValue = 0;
+    Microsoft::WRL::ComPtr<ID3D12Fence> _lastGeneratedFence;
+    UINT64 _lastGeneratedValue = 0;
 
     INT64 _targetPeriodQpc = 0; // Constant frame rate, 0 when off
     INT64 _constantPhase = 0;   // PlanConstantRate's

@@ -8,6 +8,7 @@
 #include <hooks/Amdxc64_Hooks.h>
 #include <misc/IdentifyGpu.h>
 #include <misc/DeferredRelease.h>
+#include <framegen/overlap/FGOverlapPacer.h>
 
 #include <SetupAPI.h>
 #include <devguid.h>
@@ -421,6 +422,19 @@ void FlipMeterSwapChain::WaitForGpu()
     // The idle presenter signaled all its copies
     if (_presenterCopies.fence != nullptr)
         WaitForFence(_presenterCopies.fence, _presenterCopies.value, _gameCopies.event);
+
+    // Generated frames of the FG queue, also the ones no present showed, write the buffers that can go next
+    ComPtr<ID3D12Fence> generatedFence;
+    UINT64 generatedValue = 0;
+
+    {
+        std::scoped_lock lock(_generatedFenceMutex);
+        generatedFence = _lastGeneratedFence;
+        generatedValue = _lastGeneratedValue;
+    }
+
+    if (generatedFence != nullptr && _gameCopies.event != nullptr)
+        WaitForFence(generatedFence.Get(), generatedValue, _gameCopies.event);
 }
 
 static ID3D12Resource* CreateLike(ID3D12Resource* model, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state,
@@ -451,13 +465,13 @@ static ID3D12Resource* CreateLike(ID3D12Resource* model, D3D12_RESOURCE_FLAGS fl
     return resource;
 }
 
-ID3D12Resource* FlipMeterSwapChain::GeneratedBuffer(UINT index)
+ID3D12Resource* FlipMeterSwapChain::GeneratedBuffer(UINT index, ID3D12CommandQueue* writer)
 {
     if (_buffers.empty() || _buffers[0] == nullptr)
         return nullptr;
 
     const UINT set = CurrentSet();
-    WaitForSet(set);
+    WaitForSet(set, writer);
 
     auto& generated = _generated[set];
 
@@ -484,6 +498,20 @@ ID3D12Resource* FlipMeterSwapChain::RealCopy(UINT set)
     }
 
     return _realCopies[set];
+}
+
+void FlipMeterSwapChain::SetGeneratedFence(ID3D12Fence* fence, UINT64 value)
+{
+    std::scoped_lock lock(_generatedFenceMutex);
+
+    _pendingGeneratedFence = fence;
+    _pendingGeneratedValue = value;
+
+    if (fence != nullptr)
+    {
+        _lastGeneratedFence = fence;
+        _lastGeneratedValue = value;
+    }
 }
 
 void FlipMeterSwapChain::SetGeneratedPerFrame(UINT count)
@@ -694,6 +722,17 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
     bool showReal = _pendingShowReal.exchange(true);
     const bool constant = IsConstantRate();
 
+    // Taken by every present, also one that shows no generated frame
+    ComPtr<ID3D12Fence> generatedFence;
+    UINT64 generatedValue = 0;
+
+    {
+        std::scoped_lock lock(_generatedFenceMutex);
+        generatedFence = std::move(_pendingGeneratedFence);
+        generatedValue = _pendingGeneratedValue;
+        _pendingGeneratedValue = 0;
+    }
+
     // Generated frames are only shown while the driver or, at a constant rate, the presenter paces them
     if (!constant && (!_metering || _averageFrameQpc == 0))
         generated = 0;
@@ -709,6 +748,7 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
         _planned = false;
 
         PaceGame();
+        FGOverlapPacer::OnPresent(_queue);
         return _lastResult;
     }
 
@@ -769,6 +809,8 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
     frame.flags = flags;
     frame.readyValue = readyValue;
     frame.queuedQpc = QpcNow();
+    frame.generatedFence = std::move(generatedFence);
+    frame.generatedValue = generatedValue;
 
     bool presentInline;
 
@@ -822,6 +864,11 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
 
     PaceGame(released);
 
+    // The FG overlap's pacing, once the game's frame and its present are on its queue and before the game samples input
+    // for its next frame. At a constant rate ReleaseGame waited for the GPU to be done with the frame before already,
+    // which is what the pacer waits for, so the two don't add up.
+    FGOverlapPacer::OnPresent(_queue);
+
     // What the presenter got for the frames before
     return _lastResult;
 }
@@ -862,9 +909,18 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
 {
     // Paced from when its frames are ready, frame generation takes its time on the GPU. They can have been ready
     // before the presenter got to them.
-    const bool wasReady = _gameCopies.fence->GetCompletedValue() >= frame.readyValue;
+    bool wasReady = _gameCopies.fence->GetCompletedValue() >= frame.readyValue;
     WaitForFence(_gameCopies.fence, frame.readyValue, _readyEvent);
     const INT64 gpuDoneQpc = DoneTime(frame.readyValue);
+
+    // Generated beside the game's next frame on the FG queue: the game's copy can be done before them
+    const bool generatedElsewhere = frame.generated > 0 && frame.generatedFence != nullptr;
+
+    if (generatedElsewhere && frame.generatedFence->GetCompletedValue() < frame.generatedValue)
+    {
+        wasReady = false;
+        WaitForFence(frame.generatedFence.Get(), frame.generatedValue, _readyEvent);
+    }
 
     // Chained from the previous game frame's last frame, kept between now and a step ahead. At a constant rate the
     // presents the driver holds go out ahead of their time, so the next game frame can come before the last one's
@@ -941,6 +997,10 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
 
     if (!_presenterCopies.Begin())
         return DXGI_ERROR_INVALID_CALL;
+
+    // Also when the wait above timed out: the copies mustn't read the generated frames before they're done
+    if (generatedElsewhere)
+        _presentQueue->Wait(frame.generatedFence.Get(), frame.generatedValue);
 
     HRESULT result = S_OK;
 
@@ -1513,7 +1573,7 @@ void FlipMeterSwapChain::WaitForPresenter(std::unique_lock<std::mutex>& lock, Pr
     }
 }
 
-void FlipMeterSwapChain::WaitForSet(UINT set)
+void FlipMeterSwapChain::WaitForSet(UINT set, ID3D12CommandQueue* queue)
 {
     std::unique_lock lock(_presenterMutex);
 
@@ -1522,7 +1582,7 @@ void FlipMeterSwapChain::WaitForSet(UINT set)
 
     // The presenter's copies run on its own queue
     if (_setReleased[set] != 0)
-        _queue->Wait(_presenterCopies.fence, _setReleased[set]);
+        (queue != nullptr ? queue : _queue)->Wait(_presenterCopies.fence, _setReleased[set]);
 }
 
 void FlipMeterSwapChain::PresentNextInline(OwnedMutex* fgMutex)
@@ -1682,6 +1742,14 @@ void FlipMeterSwapChain::Shutdown()
     }
 
     ReleaseBuffers();
+
+    {
+        std::scoped_lock lock(_generatedFenceMutex);
+        _pendingGeneratedFence.Reset();
+        _pendingGeneratedValue = 0;
+        _lastGeneratedFence.Reset();
+        _lastGeneratedValue = 0;
+    }
 
     _gameCopies.Release();
     _presenterCopies.Release();

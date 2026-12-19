@@ -14,6 +14,8 @@
 #include "Nvngx_Native.h"
 #include "NvngxVkLayouts.h"
 #include "NvngxReprojection_Dx12.h"
+#include <framegen/overlap/FGOverlapCore_Dx12.h>
+#include <framegen/overlap/FGOverlapPacer.h>
 #include <shaders/hud_copy/HudCopy_Dx12.h>
 #include <shaders/hud_copy/HudCopy_Vk.h>
 #include <imgui/ImGuiNotify.hpp>
@@ -1387,7 +1389,10 @@ NVSDK_NGX_Result ReleaseFeature(NVSDK_NGX_Handle* InHandle)
 
         // The next feature's frames have nothing to do with this one's
         if (handle->api == API::DX12)
+        {
             NvngxReprojection_Dx12::FeatureReleased();
+            FGOverlapCore_Dx12::FeatureReleased(handle);
+        }
 
         if (result == NVSDK_NGX_Result_Success)
         {
@@ -1899,6 +1904,8 @@ void Nvngx_FG::D3D12DeviceDestroyed(IUnknown* device)
 {
     ForgetDevice(API::DX12, device);
     NvngxReprojection_Dx12::DeviceDestroyed(device);
+    FGOverlapCore_Dx12::DeviceDestroyed(device);
+    FGOverlapPacer::DeviceDestroyed(device);
 }
 
 void Nvngx_FG::vkInputTagged(VkImage image, VkImageLayout layout)
@@ -2006,6 +2013,18 @@ bool Nvngx_FG::supportsInterpolationTime()
 {
     auto entry = ActiveEntry();
     return entry != nullptr && entry->provider->supportsInterpolationTime();
+}
+
+bool Nvngx_FG::supportsCaptureList()
+{
+    auto entry = ActiveEntry();
+    return entry != nullptr && entry->provider->supportsCaptureList();
+}
+
+bool Nvngx_FG::dx12OutputsWrittenLater()
+{
+    auto entry = ActiveEntry();
+    return entry != nullptr && entry->provider->dx12OutputsWrittenLater();
 }
 
 bool Nvngx_FG::supportsInterpolationTimeInUse()
@@ -2185,11 +2204,30 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
     std::shared_lock lock(handle->handleMutex);
     auto entry = handle->entry;
 
+    uint32_t frameCount = 1;
+    InParameters->Get("DLSSG.MultiFrameCount", &frameCount);
+    const int maxFrames = MaxFakeFrames(entry);
+
+    // The FG overlap's capture, see FGOverlapCore_Dx12. Does nothing with FGOverlap Off.
+    FGOverlapCore_Dx12::Evaluate overlap(
+        InCmdList, handle, InParameters, frameIndex,
+        { .providerName = entry->Name(),
+          .native = entry->IsNative(),
+          .supportsCaptureList = entry->provider->supportsCaptureList(),
+          .outputsWrittenLater = entry->provider->dx12OutputsWrittenLater(),
+          .handleMoved = moved,
+          .countLimited = !entry->IsNative() && maxFrames > 0 && (int64_t) frameCount > (int64_t) maxFrames,
+          .reprojection = NvngxReprojection_Dx12::Enabled(),
+          .exiting = IsProcessExiting() });
+
     // NVIDIA's DLSSG gets the parameters as they are
     if (!entry->IsNative())
     {
         bool applyHudCutoff = Config::Instance()->FGHudCutoff.value_or_default() > 0.0f ||
                               State::Instance().gameQuirks & GameQuirk::FSRFGHudlessMismatchFixup;
+
+        // It changes HUDLess, before anything captures it: on the capture list when there is one
+        auto inputsList = overlap.InputsList();
 
         if (applyHudCutoff && frameIndex == 1)
         {
@@ -2203,8 +2241,8 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
 
             // The copy runs on this list, its objects must be from the same device
             Microsoft::WRL::ComPtr<ID3D12Device> device;
-            if (InCmdList != nullptr)
-                InCmdList->GetDevice(IID_PPV_ARGS(&device));
+            if (inputsList != nullptr)
+                inputsList->GetDevice(IID_PPV_ARGS(&device));
 
             if (presentWithHud && hudlessResource && device)
             {
@@ -2228,7 +2266,7 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
                     if (Config::Instance()->FGHudCutoff.value_or_default() > 0.0f)
                         hudDetectionThreshold = Config::Instance()->FGHudCutoff.value_or_default() / 10.0f;
 
-                    hudCopy->Dispatch(InCmdList, hudlessResource, presentWithHud, hudlessState, presentWithHudState,
+                    hudCopy->Dispatch(inputsList, hudlessResource, presentWithHud, hudlessState, presentWithHudState,
                                       hudDetectionThreshold);
                 }
             }
@@ -2249,17 +2287,22 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
 
     std::optional<ScopedFrameCountLimit> countLimit;
 
+    // The overlap's Done first: its BeforeProvider changed the parameters after the reprojection did, it puts back what
+    // the reprojection had set, the reprojection then the caller's
     if (!LimitFrameCount(entry, InParameters, frameIndex, countLimit))
     {
+        overlap.Done(false, false);
         reprojection.Done(false, false);
         return NVSDK_NGX_Result_Success;
     }
 
-    ScopedHistoryReset historyReset(InParameters, moved);
+    ScopedHistoryReset historyReset(InParameters, moved || overlap.WantsHistoryReset());
+    overlap.BeforeProvider();
 
     // LOG_TRACE("Handle received from the game: {:X}", (uint64_t) InFeatureHandle);
 
     auto result = entry->provider->D3D12_EvaluateFeature(InCmdList, handle->nativeHandle, InParameters, InCallback);
+    overlap.Done(true, NVSDK_NGX_SUCCEED(result));
     reprojection.Done(true, NVSDK_NGX_SUCCEED(result));
 
     return result;

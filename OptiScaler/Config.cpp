@@ -144,6 +144,11 @@ bool Config::Reload(std::filesystem::path iniPath)
             FGModifyBufferState.set_from_config(readBool("FrameGen", "ModifyBufferState"));
             FGModifySCIndex.set_from_config(readBool("FrameGen", "ModifySCIndex"));
             FGHudCutoff.set_from_config(readFloat("FrameGen", "HudCutoff"));
+
+            FGOverlap.set_from_config(readString("FrameGen", "Overlap", true).transform(CodeToEnum<FGOverlapMode>));
+            FGOverlapMaxFrames.set_from_config(readInt("FrameGen", "OverlapMaxFrames"));
+            if (FGOverlapMaxFrames.has_value() && (FGOverlapMaxFrames.value() < 0 || FGOverlapMaxFrames.value() > 8))
+                FGOverlapMaxFrames.reset();
         }
 
         // FSR FG
@@ -1467,6 +1472,12 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->FGModifyBufferState.value_for_config()).c_str());
         ini.SetValue("FrameGen", "ModifySCIndex", GetBoolValue(Instance()->FGModifySCIndex.value_for_config()).c_str());
         ini.SetValue("FrameGen", "HudCutoff", GetFloatValue(Instance()->FGHudCutoff.value_for_config()).c_str());
+
+        std::string overlap =
+            Instance()->FGOverlap.value_for_config().transform(EnumToCode<FGOverlapMode>).value_or("auto");
+        ini.SetValue("FrameGen", "Overlap", overlap.c_str());
+        ini.SetValue("FrameGen", "OverlapMaxFrames",
+                     GetIntValue(Instance()->FGOverlapMaxFrames.value_for_config()).c_str());
     }
 
     // FSR FG output

@@ -14,6 +14,19 @@ class IFGNvngx
     feature_version _version { 0, 0, 0 };
 
   public:
+    // FG overlap (framegen/overlap/FGOverlapCore_Dx12.h). Reported by the provider among its PopulateParameters
+    // parameters, unsigned int 1: it takes the three below at MultiFrameIndex 1 of a set
+    static constexpr const char* SupportsCaptureListParameter = "OptiScaler.DLSSG.SupportsCaptureList";
+    // void*, an open ID3D12GraphicsCommandList of the type and device of the evaluate's, executed right before it, null
+    // when there's none. The provider records every read of the caller inputs of the whole set into it.
+    static constexpr const char* CaptureListParameter = "OptiScaler.DLSSG.CaptureList";
+    // unsigned int, OptiScaler sets 0 before the evaluate, the provider 1 when evaluates 2..n of the set read no caller
+    // input: they're captured in the capture list or in the evaluate's own list
+    static constexpr const char* InputsCapturedParameter = "OptiScaler.DLSSG.InputsCaptured";
+    // unsigned int, OptiScaler sets 0 before the evaluate, the provider 1 when the capture is in the capture list (not
+    // when it refused the list and captured in the evaluate's list)
+    static constexpr const char* CaptureListUsedParameter = "OptiScaler.DLSSG.CaptureListUsed";
+
     virtual feature_version version() { return _version; };
 
     virtual ~IFGNvngx() = default;
@@ -31,6 +44,10 @@ class IFGNvngx
     // Whether the provider reports FrameInterpolation.SupportsInterpolationTime: FrameInterpolation.InterpolationTime
     // in (0, 1) then places a generated frame instead of MultiFrameIndex / (MultiFrameCount + 1)
     virtual bool supportsInterpolationTime() { return false; }
+
+    // Whether the provider reports SupportsCaptureListParameter: it captures the caller inputs of a set for the FG
+    // overlap itself (FGOverlapCore_Dx12's cooperative tier)
+    virtual bool supportsCaptureList() { return false; }
 
     // Whether the provider fills the DLSSG outputs on D3D12 with a command list of its own, which runs after the one
     // the evaluate got. What is recorded into that one after the evaluate can't read or change the outputs then

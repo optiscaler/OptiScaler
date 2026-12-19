@@ -18,6 +18,7 @@
 #include <framegen/IFGFeature_Dx12.h>
 #include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 #include <nvapi/fakenvapi.h>
+#include <nvapi/NvApiHooks.h>
 
 #include <deque>
 
@@ -1301,6 +1302,25 @@ void InputCommon::fg_frame_type(bool interpolated)
 
     if (auto tech = currently_active_tech.load())
         tech->set_async_marker(nullptr, { 0, MarkerType::OUT_OF_BAND_PRESENT_START, interpolated });
+}
+
+void InputCommon::fg_queue_created(ID3D12CommandQueue* queue)
+{
+    if (queue == nullptr)
+        return;
+
+    // LatencyFleX 2 keeps it for when it starts. It times only DIRECT queues, this one can be either.
+    LatencyFlex2::notify_out_of_band(queue);
+
+    // The driver would count its submissions to the game's frame they come in. Harmless without the Reflex output.
+    if (driver_reflex_available(API::DX12) && NvApiHooks::o_NvAPI_QueryInterface != nullptr)
+    {
+        if (auto notify = GET_INTERFACE(NvAPI_D3D12_NotifyOutOfBandCommandQueue, NvApiHooks::o_NvAPI_QueryInterface))
+        {
+            auto result = notify(queue, OUT_OF_BAND_RENDER);
+            LOG_INFO("FG queue {:X} marked out of band for Reflex, result: {}", (size_t) queue, (int) result);
+        }
+    }
 }
 
 void InputCommon::dlssg_present()
