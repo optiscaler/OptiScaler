@@ -363,25 +363,25 @@ bool FSR31FeatureDx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
     }
 
     if (InParameters->Get("FSR.upscaleSize.width", &params.upscaleSize.width) == NVSDK_NGX_Result_Success &&
-        Config::Instance()->OutputScalingEnabled.value_or_default())
+        params.upscaleSize.width > 0)
     {
-        auto originalWidth = static_cast<float>(params.upscaleSize.width);
-        params.upscaleSize.width =
-            static_cast<uint32_t>(originalWidth * Config::Instance()->OutputScalingMultiplier.value_or_default());
+        if (DisplayWidth() > 0 && TargetWidth() != DisplayWidth())
+            params.upscaleSize.width =
+                static_cast<uint32_t>((uint64_t) params.upscaleSize.width * TargetWidth() / DisplayWidth());
     }
-    else if (params.upscaleSize.width == 0)
+    else
     {
         params.upscaleSize.width = TargetWidth();
     }
 
     if (InParameters->Get("FSR.upscaleSize.height", &params.upscaleSize.height) == NVSDK_NGX_Result_Success &&
-        Config::Instance()->OutputScalingEnabled.value_or_default())
+        params.upscaleSize.height > 0)
     {
-        auto originalHeight = static_cast<float>(params.upscaleSize.height);
-        params.upscaleSize.height =
-            static_cast<uint32_t>(originalHeight * Config::Instance()->OutputScalingMultiplier.value_or_default());
+        if (DisplayHeight() > 0 && TargetHeight() != DisplayHeight())
+            params.upscaleSize.height =
+                static_cast<uint32_t>((uint64_t) params.upscaleSize.height * TargetHeight() / DisplayHeight());
     }
-    else if (params.upscaleSize.height == 0)
+    else
     {
         params.upscaleSize.height = TargetHeight();
     }
@@ -506,23 +506,22 @@ bool FSR31FeatureDx11::InitFSR3(const NVSDK_NGX_Parameter* InParameters)
             _targetHeight = DisplayHeight();
         }
 
-        // extended limits changes how resolution
-        if (Config::Instance()->ExtendedLimits.value_or_default() && RenderWidth() > DisplayWidth())
+        // Handle supersampling/downscaling when render resolution exceeds display resolution
+        if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
         {
             _upscalerContextDesc.maxRenderSize.width = RenderWidth();
             _upscalerContextDesc.maxRenderSize.height = RenderHeight();
-
-            Config::Instance()->OutputScalingMultiplier.set_volatile_value(1.0f);
 
             // if output scaling active let it to handle downsampling
             if (Config::Instance()->OutputScalingEnabled.value_or_default() &&
                 (LowResMV() || RenderWidth() == DisplayWidth()))
             {
-                _upscalerContextDesc.maxUpscaleSize.width = _upscalerContextDesc.maxRenderSize.width;
-                _upscalerContextDesc.maxUpscaleSize.height = _upscalerContextDesc.maxRenderSize.height;
                 // update target res
-                _targetWidth = _upscalerContextDesc.maxRenderSize.width;
-                _targetHeight = _upscalerContextDesc.maxRenderSize.height;
+                _targetWidth = std::max(TargetWidth(), _upscalerContextDesc.maxRenderSize.width);
+                _targetHeight = std::max(TargetHeight(), _upscalerContextDesc.maxRenderSize.height);
+
+                _upscalerContextDesc.maxUpscaleSize.width = _targetWidth;
+                _upscalerContextDesc.maxUpscaleSize.height = _targetHeight;
             }
             else
             {

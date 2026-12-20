@@ -189,7 +189,9 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
         useRcas = false;
 
     bool useOutputScaling =
-        Config::Instance()->OutputScalingEnabled.value_or_default() && (LowResMV() || RenderWidth() == DisplayWidth());
+        (Config::Instance()->OutputScalingEnabled.value_or_default() &&
+         (LowResMV() || RenderWidth() == DisplayWidth())) ||
+        TargetWidth() != DisplayWidth() || TargetHeight() != DisplayHeight();
 
     if (!OutputScaler->IsInit())
         useOutputScaling = false;

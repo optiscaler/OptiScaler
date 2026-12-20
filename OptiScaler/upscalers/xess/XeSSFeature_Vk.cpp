@@ -215,17 +215,10 @@ bool XeSSFeature_Vk::InitInternal(VkCommandBuffer InCmdList, NVSDK_NGX_Parameter
             _targetHeight = DisplayHeight();
         }
 
-        if (Config::Instance()->ExtendedLimits.value_or(false) && RenderWidth() > DisplayWidth())
+        if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
         {
-            _targetWidth = RenderWidth();
-            _targetHeight = RenderHeight();
-
-            // enable output scaling to restore image
-            if (LowResMV())
-            {
-                Config::Instance()->OutputScalingMultiplier.set_volatile_value(1.0f);
-                Config::Instance()->OutputScalingEnabled.set_volatile_value(true);
-            }
+            _targetWidth = std::max(TargetWidth(), RenderWidth());
+            _targetHeight = std::max(TargetHeight(), RenderHeight());
         }
 
         xessParams.outputResolution.x = TargetWidth();

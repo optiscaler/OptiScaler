@@ -390,7 +390,9 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
         useRcas = false;
 
     bool useOutputScaling =
-        Config::Instance()->OutputScalingEnabled.value_or_default() && (LowResMV() || RenderWidth() == DisplayWidth());
+        (Config::Instance()->OutputScalingEnabled.value_or_default() &&
+         (LowResMV() || RenderWidth() == DisplayWidth())) ||
+        TargetWidth() != DisplayWidth() || TargetHeight() != DisplayHeight();
 
     if (!OutputScaler->IsInit())
         useOutputScaling = false;
