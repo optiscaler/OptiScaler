@@ -138,17 +138,20 @@ UINT64 IFGFeature::NextDispatchFrame()
 
     auto frame = _lastDispatchedFrame + 1; // By default render next one
 
-    auto diff = _frameCount - _lastDispatchedFrame;
-    if (diff > Config::Instance()->FGAllowedFrameAhead.value_or_default())
+    auto hasInputs = [this](int index)
     {
-        auto index = GetIndex();
+        return HasResource(FG_ResourceType::Depth, index) || HasResource(FG_ResourceType::Velocity, index) ||
+               HasResource(FG_ResourceType::UIColor, index) || HasResource(FG_ResourceType::HudlessColor, index);
+    };
 
-        if (HasResource(FG_ResourceType::Depth, index) || HasResource(FG_ResourceType::Velocity, index) ||
-            HasResource(FG_ResourceType::UIColor, index) || HasResource(FG_ResourceType::HudlessColor, index))
-        {
-            frame = _frameCount; // Set dispatch frame as latest one
-        }
-    }
+    // Nothing was tagged for the older frame: inputs placed through this function (Streamline with frameId 0)
+    // would otherwise keep landing one frame behind the present
+    if (frame < _frameCount && !hasInputs(frame % BUFFER_COUNT))
+        return _frameCount;
+
+    auto diff = _frameCount - _lastDispatchedFrame;
+    if (diff > Config::Instance()->FGAllowedFrameAhead.value_or_default() && hasInputs(GetIndex()))
+        frame = _frameCount; // Set dispatch frame as latest one
 
     return frame;
 }
