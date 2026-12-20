@@ -218,11 +218,9 @@ const std::vector<GameConfig> gameConfigs = {
     },
 
     // Arknights: Endfield
-    // DX12: Reflex hooking crashes the game
     {
         .exes = { "endfield.exe" },
-        .defaults = { UseFakenvapi = false, OnNonNvidia(VulkanSpoofing = true),
-                      OnNonNvidia(VulkanExtensionSpoofing = true) },
+        .defaults = { OnNonNvidia(VulkanSpoofing = true), OnNonNvidia(VulkanExtensionSpoofing = true) },
         .quirks = { ForceCreateD3D12Device, VulkanDLSSBarrierFixup, IgnoreTagsWithoutHudlessForFG },
     },
 
