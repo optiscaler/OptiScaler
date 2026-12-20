@@ -2,6 +2,7 @@
 #include "Dxgi_Hooks.h"
 
 #include "DxgiFactory_Hooks.h"
+#include "Streamline_Hooks.h"
 
 #include <proxies/Dxgi_Proxy.h>
 #include <proxies/D3D12_Proxy.h>
@@ -316,7 +317,7 @@ void DxgiHooks::Hook()
     if (!Config::Instance()->OverlayMenu.value_or_default() &&
         (Config::Instance()->FGInput.value_or_default() == FGInput::NoFG ||
          Config::Instance()->FGInput.value_or_default() == FGInput::NvngxFG) &&
-        !Config::Instance()->DxgiSpoofing.value_or_default())
+        !StreamlineHooks::nvngxUpgrade() && !Config::Instance()->DxgiSpoofing.value_or_default())
     {
         return;
     }
