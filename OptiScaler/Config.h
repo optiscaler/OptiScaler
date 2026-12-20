@@ -739,7 +739,7 @@ class Config
     CustomOptional<std::wstring, NoDefault> PluginPath;
     CustomOptional<bool> LoadSpecialK { false };
     CustomOptional<bool> LoadReShade { false };
-    CustomOptional<bool> LoadAsiPlugins { false };
+    CustomOptional<bool> LoadAsiPlugins { true };
     CustomOptional<int> LateAsiPluginsDelay { 30 };
 
     // Frame Generation
