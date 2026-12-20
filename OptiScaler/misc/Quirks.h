@@ -37,6 +37,8 @@ enum class GameQuirk : uint64_t
     DeferStreamlineUntilRenderApi, // RDR2 creates D3D12 probe devices even when rendering with Vulkan
     ExactSwapchainImageCount, // Vulkan: game breaks with more swapchain images than it asked for, like Mailbox has them
     NvngxSwapchainUpgrade,    // FG Input Nvngx: DLSS-G only sees swapchains that are created through Streamline
+    SkipPresentWorkOnRemovedDevice, // No OptiScaler present work or FG replacement evaluations on a removed D3D12
+                                    // device, the game's present goes straight through (Miles Morales)
     // Don't forget to add the new entry to printQuirks
     _
 };
