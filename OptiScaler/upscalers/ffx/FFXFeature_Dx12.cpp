@@ -627,8 +627,8 @@ bool FFXFeatureDx12::InitFFX(const NVSDK_NGX_Parameter* InParameters)
             auto createContext = [&]()
             {
                 return _customUpscaler != nullptr
-                           ? FfxApiProxy::D3D12_CreateContext(&_customUpscaler->module, &_context,
-                                                              &_contextDesc.header, NULL)
+                           ? FfxApiProxy::D3D12_CreateContext(&_customUpscaler->module, &_context, &_contextDesc.header,
+                                                              NULL)
                            : FfxApiProxy::D3D12_CreateContext(&_context, &_contextDesc.header, NULL);
             };
 
