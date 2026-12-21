@@ -1500,6 +1500,9 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
     if (quirks & GameQuirk::NvngxSwapchainUpgrade)
         stringQuirks.push_back("Create the game's swapchain through Streamline");
 
+    if (quirks & GameQuirk::ReleaseDlssMemoryWithFeature)
+        stringQuirks.push_back("Release DLSS memory before Streamline shuts down");
+
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
         spdlog::info("Quirk: {}", stringQuirk);
