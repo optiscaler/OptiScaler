@@ -13,6 +13,7 @@
 #include <menu/menu_overlay_base.h>
 #include <menu/menu_overlay_dx.h>
 #include <wrapped/wrapped_factory.h>
+#include <upscalers/UpscalerInstances.h>
 
 #include <misc/FrameLimit.h>
 #include <misc/DeferredRelease.h>
@@ -465,54 +466,27 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     // Upscaler GPU time computation
     if (willPresent && (fg == nullptr || !fg->IsActive() || fg->IsPaused()))
     {
-        if (auto currentFeature = State::Instance().currentFeature; currentFeature != nullptr)
+        ID3D11Device* dx11Device = nullptr;
+
+        // If using DX11 with DX12 interop
+        if (State::Instance().swapchainInteropApi == SwapchainInteropApi::Dx11wDx12)
+            dx11Device = State::Instance().currentD3D11Device;
+        // If DX12
+        else if (cq != nullptr)
+            UpscalerInstances::ReadGpuTimes(cq, nullptr);
+        // If DX11
+        else
+            dx11Device = device;
+
+        if (dx11Device != nullptr)
         {
-            std::optional<double> upscalerTimeOpt {};
+            ID3D11DeviceContext* context = nullptr;
+            dx11Device->GetImmediateContext(&context);
 
-            // If using DX11 with DX12 interop
-            if (State::Instance().swapchainInteropApi == SwapchainInteropApi::Dx11wDx12)
+            if (context != nullptr)
             {
-                if (State::Instance().currentD3D11Device != nullptr &&
-                    (currentFeature->Api() == API::DX11 || currentFeature->IsWithDx12()))
-                {
-                    ID3D11DeviceContext* context = nullptr;
-                    State::Instance().currentD3D11Device->GetImmediateContext(&context);
-
-                    if (upscalerTimeOpt = currentFeature->ReadUpscalerTime(context); upscalerTimeOpt.has_value())
-                        currentFeature->ReadDetailedGpuTimes(context, State::Instance().detailedGpuTimes);
-
-                    context->Release();
-                }
-            }
-            // If DX12
-            else if (cq != nullptr && currentFeature->Api() == API::DX12 && !currentFeature->IsWithDx12())
-            {
-                if (upscalerTimeOpt = currentFeature->ReadUpscalerTime(cq); upscalerTimeOpt.has_value())
-                    currentFeature->ReadDetailedGpuTimes(cq, State::Instance().detailedGpuTimes);
-            }
-            // If DX11
-            else if (device != nullptr && (currentFeature->Api() == API::DX11 || currentFeature->IsWithDx12()))
-            {
-                ID3D11DeviceContext* context = nullptr;
-                device->GetImmediateContext(&context);
-
-                if (upscalerTimeOpt = currentFeature->ReadUpscalerTime(context); upscalerTimeOpt.has_value())
-                    currentFeature->ReadDetailedGpuTimes(context, State::Instance().detailedGpuTimes);
-
+                UpscalerInstances::ReadGpuTimes(nullptr, context);
                 context->Release();
-            }
-
-            if (upscalerTimeOpt.has_value())
-            {
-                auto upscalerTime = upscalerTimeOpt.value();
-                // filter out possibly wrong measured high values
-                if (upscalerTime < 100.0)
-                {
-                    State::Instance().frameTimeMutex.lock();
-                    State::Instance().upscaleTimes.push_back(upscalerTime);
-                    State::Instance().upscaleTimes.pop_front();
-                    State::Instance().frameTimeMutex.unlock();
-                }
             }
         }
     }
@@ -526,14 +500,9 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
     if (willPresent)
     {
-        // Tick feature to let it know if it's frozen
-        if (auto currentFeature = State::Instance().currentFeature; currentFeature != nullptr)
-        {
-            if (auto currentFg = State::Instance().currentFG; currentFg != nullptr)
-                currentFeature->TickFrozenCheck(std::max(currentFg->GetInterpolatedFrameCount(), 1u));
-            else
-                currentFeature->TickFrozenCheck();
-        }
+        // Tick features to let them know if they're frozen
+        auto currentFg = State::Instance().currentFG;
+        UpscalerInstances::TickFrozenCheck(currentFg != nullptr ? currentFg->GetInterpolatedFrameCount() : 1);
 
         // Draw overlay
         MenuOverlayDx::Present(pSwapChain, SyncInterval, Flags, pPresentParameters, pDevice, hWnd, isUWP);

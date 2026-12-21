@@ -5,6 +5,7 @@
 #include "Config.h"
 
 #include "NVNGX_Parameter.h"
+#include "upscalers/UpscalerInstances.h"
 
 #include "upscalers/fsr2/FSR2Feature_Vk.h"
 #include "upscalers/dlss/DLSSFeature_Vk.h"
@@ -188,6 +189,7 @@ bool FeatureProvider_Vk::ChangeFeature(Upscaler upscaler, VkInstance instance, V
 
             State::Instance().currentFeature = nullptr;
 
+            UpscalerInstances::Remove(contextData->feature.get());
             Util::DelayedDestroy(std::move(contextData->feature));
         }
         else

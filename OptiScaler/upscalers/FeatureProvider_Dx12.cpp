@@ -5,6 +5,7 @@
 #include "Config.h"
 
 #include "NVNGX_Parameter.h"
+#include "upscalers/UpscalerInstances.h"
 
 #include "upscalers/dlss/DLSSFeature_Dx12.h"
 #include "upscalers/dlssd/DLSSDFeature_Dx12.h"
@@ -213,6 +214,7 @@ bool FeatureProvider_Dx12::ChangeFeature(Upscaler upscaler, ID3D12Device* device
 
             State::Instance().currentFeature = nullptr;
 
+            UpscalerInstances::Remove(contextData->feature.get());
             Util::DelayedDestroy(std::move(contextData->feature));
         }
         else // Clean up state if no feature is set

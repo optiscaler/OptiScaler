@@ -25,7 +25,7 @@
 #include <menu/menu_overlay_dx.h>
 #include <imgui/ImGuiNotify.hpp>
 #include <wrapped/wrapped_swapchain.h>
-#include <upscalers/IFeature_Dx11.h>
+#include <upscalers/UpscalerInstances.h>
 
 #include <d3d12.h>
 #include <detours/detours.h>
@@ -1650,54 +1650,22 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
 
     if (fg != nullptr && willPresent && fg->IsActive() && !fg->IsPaused())
     {
-        if (auto currentFeature = State::Instance().currentFeature; currentFeature != nullptr)
+        if (state.swapchainInteropApi == SwapchainInteropApi::Dx11wDx12 && state.currentD3D11Device != nullptr)
         {
-            std::optional<double> upscalerTimeOpt {};
+            // Native D3D12 upscalers can also run on an interop swapchain, they aren't read with the context
+            Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+            state.currentD3D11Device->GetImmediateContext(context.GetAddressOf());
 
-            if (state.swapchainInteropApi == SwapchainInteropApi::Dx11wDx12 && state.currentD3D11Device != nullptr)
-            {
-                // The current feature can be a native D3D12 upscaler on an interop swapchain. Only a D3D11
-                // feature (Dx11wDx12 ones included) takes the immediate context.
-                if (auto dx11Feature = dynamic_cast<IFeature_Dx11*>(currentFeature))
-                {
-                    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
-                    state.currentD3D11Device->GetImmediateContext(context.GetAddressOf());
+            if (context)
+                UpscalerInstances::ReadGpuTimes(nullptr, context.Get());
+        }
+        else if (state.swapchainInteropApi == SwapchainInteropApi::None && currentCommandQueue != nullptr &&
+                 state.currentFeature != nullptr)
+        {
+            UpscalerInstances::ReadGpuTimes(currentCommandQueue, nullptr);
 
-                    if (context)
-                    {
-                        upscalerTimeOpt = dx11Feature->ReadUpscalerTime(context.Get());
-                        if (upscalerTimeOpt.has_value())
-                            dx11Feature->ReadDetailedGpuTimes(context.Get(), state.detailedGpuTimes);
-                    }
-                }
-            }
-            else if (state.swapchainInteropApi == SwapchainInteropApi::None && currentCommandQueue != nullptr)
-            {
-                if (currentFeature->Api() == API::DX12 && !currentFeature->IsWithDx12())
-                {
-                    upscalerTimeOpt = currentFeature->ReadUpscalerTime(currentCommandQueue);
-                    if (upscalerTimeOpt.has_value())
-                        currentFeature->ReadDetailedGpuTimes(currentCommandQueue, state.detailedGpuTimes);
-                }
-
-                if (auto fgGpuTime = fg->ReadGpuTime(currentCommandQueue))
-                {
-                    state.detailedGpuTimes.emplace_back(DetailedGpuTime { fg->Name(), fgGpuTime.value(), false });
-                }
-            }
-
-            if (upscalerTimeOpt.has_value())
-            {
-                auto upscalerTime = upscalerTimeOpt.value();
-                // filter out possibly wrong measured high values
-                if (upscalerTime < 100.0)
-                {
-                    State::Instance().frameTimeMutex.lock();
-                    State::Instance().upscaleTimes.push_back(upscalerTime);
-                    State::Instance().upscaleTimes.pop_front();
-                    State::Instance().frameTimeMutex.unlock();
-                }
-            }
+            if (auto fgGpuTime = fg->ReadGpuTime(currentCommandQueue))
+                state.detailedGpuTimes.emplace_back(DetailedGpuTime { fg->Name(), fgGpuTime.value(), false });
         }
     }
 

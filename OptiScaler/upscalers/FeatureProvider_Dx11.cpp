@@ -5,6 +5,7 @@
 #include "Config.h"
 
 #include "NVNGX_Parameter.h"
+#include "upscalers/UpscalerInstances.h"
 
 #include "upscalers/dlss/DLSSFeature_Dx11.h"
 #include "upscalers/dlss/DLSSFeature_Dx11On12.h"
@@ -182,6 +183,7 @@ bool FeatureProvider_Dx11::ChangeFeature(Upscaler upscaler, ID3D11Device* device
 
             State::Instance().currentFeature = nullptr;
 
+            UpscalerInstances::Remove(contextData->feature.get());
             Util::DelayedDestroy(std::move(contextData->feature));
         }
         else

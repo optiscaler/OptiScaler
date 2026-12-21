@@ -10,6 +10,7 @@
 #include <proxies/XeSS_Proxy.h>
 #include <proxies/XeFG_Proxy.h>
 #include <proxies/FfxApi_Proxy.h>
+#include <upscalers/UpscalerInstances.h>
 #include <upscalers/ffx/FFXFeature.h>
 #include <upscalers/dlssd/DLSSDFeature.h>
 #include <fsr4/FSR4Models.h>
@@ -671,6 +672,29 @@ static std::string NameWithVersion(IFeature* feature)
 {
     const auto version = feature->Version();
     return StrFmt("%s %u.%u.%u", feature->ShortName().c_str(), version.major, version.minor, version.patch);
+}
+
+// " +1" for each upscaler that runs next to the shown one, empty with a single upscaler
+static std::string ExtraUpscalers(const std::vector<UpscalerInstances::Info>& upscalers)
+{
+    return upscalers.size() > 1 ? StrFmt(" +%zu", upscalers.size() - 1) : std::string();
+}
+
+static std::string UpscalerListTooltip(const std::vector<UpscalerInstances::Info>& upscalers)
+{
+    std::string text = "The game runs multiple upscalers at the same time:";
+
+    for (size_t i = 0; i < upscalers.size(); i++)
+    {
+        const auto& upscaler = upscalers[i];
+        text += StrFmt("\n#%zu %s, %ux%u -> %ux%u", i + 1, upscaler.name.c_str(), upscaler.renderWidth,
+                       upscaler.renderHeight, upscaler.targetWidth, upscaler.targetHeight);
+
+        if (upscaler.gpuTime.has_value())
+            text += StrFmt(", %.2f ms", upscaler.gpuTime.value());
+    }
+
+    return text;
 }
 
 // Folder name of the custom Nvngx FG in use. A live switch changes State's copy from the FG evaluate's thread,
@@ -2493,6 +2517,8 @@ struct MenuCommon::RenderMenuContext
     decltype(Config::Instance()) config;
     ImGuiIO& io;
     IFeature* currentFeature = nullptr;
+    // Every active upscaler, currentFeature is the first one
+    std::vector<UpscalerInstances::Info> upscalers;
 
     double now = 0.0;
     double frameTime = 0.0;
@@ -3279,7 +3305,8 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                 const bool usesDx12CompatLayer = currentFeature->IsWithDx12();
 
                 featureText = StrFmt("%s -> %s%s", ApiUpscalerInputName(state.currentInputApiName).c_str(),
-                                     NameWithVersion(currentFeature).c_str(), usesDx12CompatLayer ? " w/Dx12" : "");
+                                     NameWithVersion(currentFeature).c_str(), usesDx12CompatLayer ? " w/Dx12" : "") +
+                              ExtraUpscalers(ctx.upscalers);
             }
 
             // The values that change every frame, as their average over the update interval so they can be read
@@ -10653,6 +10680,12 @@ void MenuCommon::RenderStatusInfo(RenderMenuContext& ctx)
                 pair("Display", StrFmt("%dx%d (%.2fx)", currentFeature->DisplayWidth(), currentFeature->DisplayHeight(),
                                        (float) currentFeature->DisplayWidth() / (float) currentFeature->RenderWidth()));
                 pair("Frames", std::to_string(currentFeature->FrameCount()));
+
+                if (ctx.upscalers.size() > 1)
+                {
+                    pair("Instances", std::to_string(ctx.upscalers.size()));
+                    ShowTooltip(UpscalerListTooltip(ctx.upscalers).c_str());
+                }
             }
             else
             {
@@ -11029,7 +11062,8 @@ struct CompactStatus
 };
 
 // State of the upscaler, FG and spoofing in a few words, visible on every tab
-static std::vector<CompactStatus> GetCompactStatus(State& state, Config* config, IFeature* currentFeature)
+static std::vector<CompactStatus> GetCompactStatus(State& state, Config* config, IFeature* currentFeature,
+                                                   const std::vector<UpscalerInstances::Info>& upscalers)
 {
     std::vector<CompactStatus> items;
     const ImVec4 dimmed = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
@@ -11043,7 +11077,11 @@ static std::vector<CompactStatus> GetCompactStatus(State& state, Config* config,
         const float renderWidth = (float) currentFeature->RenderWidth();
         const float upscaleRatio = renderWidth > 0.0f ? (float) currentFeature->TargetWidth() / renderWidth : 0.0f;
 
-        items.push_back({ "SR", StrFmt("%s (%.2f)", currentFeature->ShortName().c_str(), upscaleRatio), StatusOk() });
+        // Ratio is the last one, narrow panes cut the end
+        items.push_back({ "SR",
+                          StrFmt("%s%s (%.2f)", currentFeature->ShortName().c_str(), ExtraUpscalers(upscalers).c_str(),
+                                 upscaleRatio),
+                          StatusOk() });
     }
 
     auto fg = state.CurrentFG();
@@ -11319,7 +11357,7 @@ void MenuCommon::RenderMainMenuTabs(RenderMenuContext& ctx)
         }
 
         // Compact state of the upscaler and FG pinned to the bottom of the sidebar
-        const auto statusItems = GetCompactStatus(state, config, currentFeature);
+        const auto statusItems = GetCompactStatus(state, config, currentFeature, ctx.upscalers);
         const float statusHeight =
             1.0f + ImGui::GetTextLineHeightWithSpacing() * (float) statusItems.size() + style.ItemSpacing.y;
         const float gap = ImGui::GetContentRegionAvail().y - statusHeight - style.ItemSpacing.y;
@@ -11404,7 +11442,17 @@ void MenuCommon::RenderUpscalerTimeGraph(RenderMenuContext& ctx)
     if (!IsUpscalerActive(currentFeature))
         return;
 
-    ImGui::Text("Upscaler GPU time: %.2fms (avg: %.2fms)", state.upscaleTimes.back(), averageUpscalerFT);
+    // Combined time of all the active upscalers
+    if (ctx.upscalers.size() > 1)
+    {
+        ImGui::Text("Upscalers (%zu): %.2fms (avg: %.2fms)", ctx.upscalers.size(), state.upscaleTimes.back(),
+                    averageUpscalerFT);
+        ShowTooltip(UpscalerListTooltip(ctx.upscalers).c_str());
+    }
+    else
+    {
+        ImGui::Text("Upscaler GPU time: %.2fms (avg: %.2fms)", state.upscaleTimes.back(), averageUpscalerFT);
+    }
 
     PlotLinesWithRange(
         "##UpscalerTime",
@@ -11457,13 +11505,34 @@ void MenuCommon::RenderShaderTimes(RenderMenuContext& ctx)
     if (ImGui::BeginTable("ShaderTimes", 2, ImGuiTableFlags_SizingFixedSame))
     {
         bool hasExtra = false;
+        uint32_t lastInstance = 0;
 
-        for (auto& [name, time, includedInUpscalerTime] : state.detailedGpuTimes)
+        for (auto& [name, time, includedInUpscalerTime, instance] : state.detailedGpuTimes)
         {
             if (!includedInUpscalerTime)
             {
                 hasExtra = true;
                 continue;
+            }
+
+            // Only set with multiple upscalers
+            if (instance != lastInstance)
+            {
+                lastInstance = instance;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+
+                if (instance <= ctx.upscalers.size())
+                {
+                    const auto& upscaler = ctx.upscalers[instance - 1];
+                    ImGui::TextDisabled("Upscaler #%u, %ux%u", instance, upscaler.targetWidth, upscaler.targetHeight);
+                }
+                else
+                {
+                    ImGui::TextDisabled("Upscaler #%u", instance);
+                }
+
+                ImGui::TableNextColumn();
             }
 
             auto formattedTime = StrFmt("%7.2f ms", time);
@@ -11483,7 +11552,7 @@ void MenuCommon::RenderShaderTimes(RenderMenuContext& ctx)
             ImGui::TextDisabled("Extra shaders:");
             ImGui::TableNextColumn();
             ImGui::TextDisabled("");
-            for (auto& [name, time, includedInUpscalerTime] : state.detailedGpuTimes)
+            for (auto& [name, time, includedInUpscalerTime, instance] : state.detailedGpuTimes)
             {
                 if (includedInUpscalerTime)
                     continue;
@@ -11536,7 +11605,7 @@ void MenuCommon::RenderMainMenuBottomBar(RenderMenuContext& ctx)
             CloseMenu(io);
 
         // Status bar, panes of the same width
-        const auto items = GetCompactStatus(ctx.state, config, ctx.currentFeature);
+        const auto items = GetCompactStatus(ctx.state, config, ctx.currentFeature, ctx.upscalers);
         const float gap = ModernTheme::Units(2.0f);
         const float count = (float) items.size();
         const float width = std::floor((ImGui::GetContentRegionAvail().x - gap * (count - 1.0f)) / count);
@@ -12025,7 +12094,9 @@ bool MenuCommon::RenderMenu()
 
     RenderMenuContext ctx { State::Instance(), Config::Instance(), ImGui::GetIO() };
     ctx.now = Util::MillisecondsNow();
-    ctx.currentFeature = ctx.state.currentFeature;
+    // Not State's currentFeature, with multiple upscalers it changes with every evaluate
+    ctx.currentFeature = UpscalerInstances::Primary();
+    ctx.upscalers = UpscalerInstances::Active();
 
     // Applied here, the feature isn't safe to read from the plugin's thread, kept until there is one
     if (ctx.currentFeature != nullptr && PluginApi::TakeReInitRequest())

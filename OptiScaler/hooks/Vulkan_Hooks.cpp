@@ -11,6 +11,7 @@
 #include <imgui/ImGuiNotify.hpp>
 #include <proxies/KernelBase_Proxy.h>
 #include <upscalers/IFeature_Vk.h>
+#include <upscalers/UpscalerInstances.h>
 #include <framegen/ffx/FSRFG_Vk.h>
 #include <framegen/dlssg/DLSSG_Vk.h>
 #include <framegen/reprojection/Reprojection_Vk.h>
@@ -1365,23 +1366,7 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     _recreateResult = VK_SUCCESS;
 
     // Upscaler GPU time computation
-    if (auto vkFeature = dynamic_cast<IFeature_Vk*>(State::Instance().currentFeature); vkFeature != nullptr)
-    {
-        if (auto upscalerTimeOpt = vkFeature->ReadUpscalerTime(nullptr); upscalerTimeOpt.has_value())
-        {
-            vkFeature->ReadDetailedGpuTimes(nullptr, State::Instance().detailedGpuTimes);
-
-            auto upscalerTime = upscalerTimeOpt.value();
-            // filter out possibly wrong measured high values
-            if (upscalerTime < 100.0)
-            {
-                State::Instance().frameTimeMutex.lock();
-                State::Instance().upscaleTimes.push_back(upscalerTime);
-                State::Instance().upscaleTimes.pop_front();
-                State::Instance().frameTimeMutex.unlock();
-            }
-        }
-    }
+    UpscalerInstances::ReadGpuTimesVk();
 
     // dxvk/vkd3d-proton presents are handled by the DXGI swapchain
     const bool dxgiBacked = IsDxgiBackedCaller(_ReturnAddress());
@@ -1390,14 +1375,9 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     {
         State::Instance().swapchainApi = Vulkan;
 
-        // Tick feature to let it know if it's frozen
-        if (auto currentFeature = State::Instance().currentFeature; currentFeature != nullptr)
-        {
-            if (auto currentFg = State::Instance().CurrentFG(); currentFg != nullptr)
-                currentFeature->TickFrozenCheck(currentFg->GetInterpolatedFrameCount());
-            else
-                currentFeature->TickFrozenCheck();
-        }
+        // Tick features to let them know if they're frozen
+        auto currentFg = State::Instance().CurrentFG();
+        UpscalerInstances::TickFrozenCheck(currentFg != nullptr ? currentFg->GetInterpolatedFrameCount() : 1);
     }
 
     // Ends the hudless search before the menu renders to the swapchain

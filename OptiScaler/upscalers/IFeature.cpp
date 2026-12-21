@@ -391,20 +391,16 @@ float IFeature::GetSharpness(const NVSDK_NGX_Parameter* InParameters)
 
 void IFeature::TickFrozenCheck(uint32_t presentPerEval)
 {
-    static uint32_t updatesWithoutFramecountChange = 0;
-
     if (_isInited)
     {
-        static auto lastFrameCount = _frameCount;
-
-        if (_frameCount == lastFrameCount)
-            updatesWithoutFramecountChange++;
+        if (_frameCount == _lastTickedFrameCount)
+            _ticksWithoutEval++;
         else
-            updatesWithoutFramecountChange = 0;
+            _ticksWithoutEval = 0;
 
-        lastFrameCount = _frameCount;
+        _lastTickedFrameCount = _frameCount;
 
-        _featureFrozen = updatesWithoutFramecountChange > (10 * presentPerEval);
+        _featureFrozen = _ticksWithoutEval > (10 * presentPerEval);
     }
 }
 

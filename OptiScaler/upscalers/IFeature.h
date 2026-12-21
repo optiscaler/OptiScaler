@@ -76,6 +76,7 @@ struct DetailedGpuTime
     std::string name;
     double time = 0.0;
     bool includedInUpscalerTime = false;
+    uint32_t instance = 0; // Number of the upscaler it belongs to, 0 when there is only one
 };
 
 class IFeature
@@ -146,6 +147,8 @@ class IFeature
     unsigned int _displayHeight = 0;
 
     long _frameCount = 0;
+    long _lastTickedFrameCount = 0;
+    uint32_t _ticksWithoutEval = 0;
     bool _featureFrozen = false;
     bool _moduleLoaded = false;
 
