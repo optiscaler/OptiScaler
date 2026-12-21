@@ -579,12 +579,12 @@ VkResult FlipMeterFG_Vk::QueuePresent(VkQueue queue, const VkPresentInfoKHR* pPr
 
     bool generated = false;
 
-    if (IsActive() && !IsPaused())
+    if (IsGenerating())
     {
         OwnedLockGuard lock(Mutex, 2);
 
         // Game stopped sending new frames, menus and such
-        if ((_fgFramePresentId - _lastFGFramePresentId) > 3 && !_waitingNewFrameData)
+        if ((_fgFramePresentId - _lastFGFramePresentId) > 3)
         {
             LOG_DEBUG("Pausing FG");
             Deactivate();
