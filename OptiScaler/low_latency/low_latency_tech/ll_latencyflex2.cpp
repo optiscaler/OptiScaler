@@ -108,6 +108,12 @@ void LatencyFlex2::set_sleep_mode(SleepMode* sleep_mode)
 
 void LatencyFlex2::sleep(std::optional<uint32_t> frame_id)
 {
+    last_sleep_framecount = simulation_framecount.load();
+    lfx2_sleep();
+}
+
+void LatencyFlex2::lfx2_sleep()
+{
     if (lfx2 == nullptr)
         return;
 
@@ -156,6 +162,13 @@ void LatencyFlex2::send_marker(uint64_t frame_id, MarkerType type)
 
 void LatencyFlex2::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
 {
+    // The sleep prepares the frame this simulation start begins
+    if (marker_params.marker_type == MarkerType::SIMULATION_START &&
+        last_sleep_framecount + call_spot_switch_threshold < ++simulation_framecount)
+    {
+        lfx2_sleep();
+    }
+
     send_marker(marker_params.frame_id, marker_params.marker_type);
 }
 
