@@ -98,6 +98,9 @@ bool FSR2FeatureVk212::InitFSR2(const NVSDK_NGX_Parameter* InParameters)
         if (DepthInverted())
             _contextDesc.flags |= Fsr212::FFX_FSR2_ENABLE_DEPTH_INVERTED;
 
+        if (DepthInfinite())
+            _contextDesc.flags |= Fsr212::FFX_FSR2_ENABLE_DEPTH_INFINITE;
+
         if (AutoExposure())
             _contextDesc.flags |= Fsr212::FFX_FSR2_ENABLE_AUTO_EXPOSURE;
 
@@ -366,32 +369,47 @@ bool FSR2FeatureVk212::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_P
     params.enableSharpening = _sharpness > 0.0f;
     params.sharpness = _sharpness;
 
-    if (DepthInverted())
+    const bool useFsrInputs = cfg.FsrUseFsrInputValues.value_or_default();
+
+    if (!useFsrInputs || InParameters->Get(OptiKeys::FSR_NearPlane, &params.cameraNear) != NVSDK_NGX_Result_Success)
     {
-        params.cameraFar = cfg.FsrCameraNear.value_or_default();
-        params.cameraNear = cfg.FsrCameraFar.value_or_default();
-    }
-    else
-    {
-        params.cameraFar = cfg.FsrCameraFar.value_or_default();
-        params.cameraNear = cfg.FsrCameraNear.value_or_default();
+        if (DepthInverted())
+            params.cameraFar = cfg.FsrCameraNear.value_or_default();
+        else
+            params.cameraNear = cfg.FsrCameraNear.value_or_default();
     }
 
-    if (cfg.FsrVerticalFov.has_value())
-        params.cameraFovAngleVertical = GetRadiansFromDeg(cfg.FsrVerticalFov.value());
-    else if (cfg.FsrHorizontalFov.value_or_default() > 0.0f)
+    if (!useFsrInputs || InParameters->Get(OptiKeys::FSR_FarPlane, &params.cameraFar) != NVSDK_NGX_Result_Success)
     {
-        const float hFovRad = GetRadiansFromDeg(cfg.FsrHorizontalFov.value());
-        params.cameraFovAngleVertical =
-            GetVerticalFovFromHorizontal(hFovRad, (float) TargetWidth(), (float) TargetHeight());
+        if (DepthInverted())
+            params.cameraNear = cfg.FsrCameraFar.value_or_default();
+        else
+            params.cameraFar = cfg.FsrCameraFar.value_or_default();
     }
-    else
-        params.cameraFovAngleVertical = GetRadiansFromDeg(60);
 
-    if (InParameters->Get(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, &params.frameTimeDelta) !=
-            NVSDK_NGX_Result_Success ||
-        params.frameTimeDelta < 1.0f)
-        params.frameTimeDelta = (float) GetDeltaTime();
+    if (!useFsrInputs ||
+        InParameters->Get(OptiKeys::FSR_CameraFovVertical, &params.cameraFovAngleVertical) != NVSDK_NGX_Result_Success)
+    {
+        if (cfg.FsrVerticalFov.has_value())
+            params.cameraFovAngleVertical = GetRadiansFromDeg(cfg.FsrVerticalFov.value());
+        else if (cfg.FsrHorizontalFov.value_or_default() > 0.0f)
+        {
+            const float hFovRad = GetRadiansFromDeg(cfg.FsrHorizontalFov.value());
+            params.cameraFovAngleVertical =
+                GetVerticalFovFromHorizontal(hFovRad, (float) TargetWidth(), (float) TargetHeight());
+        }
+        else
+            params.cameraFovAngleVertical = GetRadiansFromDeg(60);
+    }
+
+    if (!useFsrInputs ||
+        InParameters->Get(OptiKeys::FSR_FrameTimeDelta, &params.frameTimeDelta) != NVSDK_NGX_Result_Success)
+    {
+        if (InParameters->Get(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, &params.frameTimeDelta) !=
+                NVSDK_NGX_Result_Success ||
+            params.frameTimeDelta < 1.0f)
+            params.frameTimeDelta = (float) GetDeltaTime();
+    }
 
     if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Pre_Exposure, &params.preExposure) != NVSDK_NGX_Result_Success)
         params.preExposure = 1.0f;

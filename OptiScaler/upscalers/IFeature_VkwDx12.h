@@ -318,6 +318,10 @@ class IFeature_VkwDx12 : public virtual IFeature_Vk
     {
         return CallFeature([](auto f) { return f->DepthInverted(); }, bool {});
     }
+    bool DepthInfinite() override
+    {
+        return CallFeature([](auto f) { return f->DepthInfinite(); }, bool {});
+    }
     bool IsHdr() override
     {
         return CallFeature([](auto f) { return f->IsHdr(); }, bool {});

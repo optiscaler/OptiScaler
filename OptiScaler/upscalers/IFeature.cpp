@@ -51,6 +51,11 @@ bool IFeature::SetInitParameters(NVSDK_NGX_Parameter* InParameters)
             _initFlags.DepthInverted = _featureFlags & NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
         }
 
+        // Only set by the FSR inputs
+        int depthInfinite = 0;
+        InParameters->Get(OptiKeys::FSR_DepthInfinite, &depthInfinite);
+        _initFlags.DepthInfinite = depthInfinite != 0;
+
         if (std::optional<bool> jitterCancellation = Config::Instance()->JitterCancellation;
             jitterCancellation.has_value())
         {
@@ -102,6 +107,7 @@ bool IFeature::SetInitParameters(NVSDK_NGX_Parameter* InParameters)
 
         LOG_INFO("Init Flag AutoExposure: {}", _initFlags.AutoExposure);
         LOG_INFO("Init Flag DepthInverted: {}", _initFlags.DepthInverted);
+        LOG_INFO("Init Flag DepthInfinite: {}", _initFlags.DepthInfinite);
         LOG_INFO("Init Flag IsHdr: {}", _initFlags.IsHdr);
         LOG_INFO("Init Flag JitteredMV: {}", _initFlags.JitteredMV);
         LOG_INFO("Init Flag LowResMV: {}", _initFlags.LowResMV);

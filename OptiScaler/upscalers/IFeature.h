@@ -19,6 +19,7 @@ struct InitFlags
     bool LowResMV;
     bool AutoExposure;
     bool DepthInverted;
+    bool DepthInfinite;
     bool JitteredMV;
     bool DynamicResolution;
 };
@@ -226,6 +227,7 @@ class IFeature
 
     virtual bool AutoExposure() { return _initFlags.AutoExposure; }
     virtual bool DepthInverted() { return _initFlags.DepthInverted; }
+    virtual bool DepthInfinite() { return _initFlags.DepthInfinite; }
     virtual bool IsHdr() { return _initFlags.IsHdr; }
     virtual bool JitteredMV() { return _initFlags.JitteredMV; }
     virtual bool LowResMV() { return _initFlags.LowResMV; }

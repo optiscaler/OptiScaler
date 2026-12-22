@@ -26,6 +26,7 @@ inline constexpr CString FSR_FarPlane = "FSR.cameraFar";
 inline constexpr CString FSR_CameraFovVertical = "FSR.cameraFovAngleVertical";
 inline constexpr CString FSR_FrameTimeDelta = "FSR.frameTimeDelta";
 inline constexpr CString FSR_ViewSpaceToMetersFactor = "FSR.viewSpaceToMetersFactor";
+inline constexpr CString FSR_DepthInfinite = "FSR.depthInfinite";
 inline constexpr CString FSR_TransparencyAndComp = "FSR.transparencyAndComposition";
 inline constexpr CString FSR_Reactive = "FSR.reactive";
 

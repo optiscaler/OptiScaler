@@ -156,6 +156,7 @@ static bool CreateDLSSContext(Fsr212::FfxFsr2Context* handle, const Fsr212::FfxF
     State::Instance().dynamicResolution = (initParams->flags & Fsr212::FFX_FSR2_ENABLE_DYNAMIC_RESOLUTION) != 0;
 
     params->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, initFlags);
+    params->Set(OptiKeys::FSR_DepthInfinite, (initParams->flags & Fsr212::FFX_FSR2_ENABLE_DEPTH_INFINITE) != 0 ? 1 : 0);
 
     params->Set(NVSDK_NGX_Parameter_Width, pExecParams->renderSize.width);
     params->Set(NVSDK_NGX_Parameter_Height, pExecParams->renderSize.height);
@@ -218,6 +219,7 @@ static bool CreateDLSSContext20(Fsr212::FfxFsr2Context* handle, const FfxFsr20Di
     State::Instance().dynamicResolution = (initParams->flags & Fsr212::FFX_FSR2_ENABLE_DYNAMIC_RESOLUTION) != 0;
 
     params->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, initFlags);
+    params->Set(OptiKeys::FSR_DepthInfinite, (initParams->flags & Fsr212::FFX_FSR2_ENABLE_DEPTH_INFINITE) != 0 ? 1 : 0);
 
     params->Set(NVSDK_NGX_Parameter_Width, pExecParams->renderSize.width);
     params->Set(NVSDK_NGX_Parameter_Height, pExecParams->renderSize.height);
@@ -281,6 +283,7 @@ static bool CreateDLSSContextTiny(Fsr212::FfxFsr2Context* handle, const FfxFsr2T
     State::Instance().dynamicResolution = (initParams->flags & Fsr212::FFX_FSR2_ENABLE_DYNAMIC_RESOLUTION) != 0;
 
     params->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, initFlags);
+    params->Set(OptiKeys::FSR_DepthInfinite, (initParams->flags & Fsr212::FFX_FSR2_ENABLE_DEPTH_INFINITE) != 0 ? 1 : 0);
 
     params->Set(NVSDK_NGX_Parameter_Width, pExecParams->renderSize.width);
     params->Set(NVSDK_NGX_Parameter_Height, pExecParams->renderSize.height);

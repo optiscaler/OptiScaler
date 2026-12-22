@@ -231,6 +231,10 @@ class IFeature_Dx11wDx12 : public virtual IFeature_Dx11
     {
         return CallFeature([](auto f) { return f->DepthInverted(); }, bool {});
     }
+    bool DepthInfinite() override
+    {
+        return CallFeature([](auto f) { return f->DepthInfinite(); }, bool {});
+    }
     bool IsHdr() override
     {
         return CallFeature([](auto f) { return f->IsHdr(); }, bool {});

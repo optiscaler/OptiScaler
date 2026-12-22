@@ -205,6 +205,9 @@ void FFXFeature::InitFlags()
     if (DepthInverted())
         _contextDesc.flags |= FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
 
+    if (DepthInfinite())
+        _contextDesc.flags |= FFX_UPSCALE_ENABLE_DEPTH_INFINITE;
+
     if (AutoExposure())
         _contextDesc.flags |= FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
 
