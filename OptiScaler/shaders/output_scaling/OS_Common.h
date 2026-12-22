@@ -843,8 +843,8 @@ static void BicubicAxis(float t, out float w01, out float w23, out float o01, ou
 
     // Offsets relative to the “base” texel index (floor(pos) - 1)
     // These produce the correct mix of the two texels in each bilinear pair.
-    o01 = (-1.0f) + (w1 * invW01); // between base+0 and base+1
-    o23 = ( 1.0f) + (w3 * invW23); // between base+2 and base+3
+    o01 = w1 * invW01; // between base+0 and base+1
+    o23 = 2.0f + (w3 * invW23); // between base+2 and base+3
 }
 
 [numthreads(8, 8, 1)]
@@ -1246,11 +1246,11 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
 	// Number of samples needed from the source buffer to generate the output tile dimensions.
     const uint2 SampleSpace = ceil(float2(TILE_DIM_X, TILE_DIM_Y) * kRcpScale + 3.0);
 	
-	// Pre-Load source pixels
+	// Pre-Load source pixels, clamped as reads outside of the texture return 0 and darken the edges
     int2 UpperLeft = floor((Gid.xy * uint2(TILE_DIM_X, TILE_DIM_Y) + 0.5) * kRcpScale - 1.5);
 
     for (uint i = GI; i < TOTAL_SAMPLES; i += GROUP_COUNT)
-        StoreLDS(i, Source[UpperLeft + int2(i % SAMPLES_X, i / SAMPLES_Y)]);
+        StoreLDS(i, Source[clamp(UpperLeft + int2(i % SAMPLES_X, i / SAMPLES_Y), int2(0, 0), int2(_SrcWidth, _SrcHeight) - 1)]);
 
     GroupMemoryBarrierWithGroupSync();
 

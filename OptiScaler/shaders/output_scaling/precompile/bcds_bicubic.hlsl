@@ -68,8 +68,8 @@ static void BicubicAxis(float t, out float w01, out float w23, out float o01, ou
 
     // Offsets relative to the “base” texel index (floor(pos) - 1)
     // These produce the correct mix of the two texels in each bilinear pair.
-    o01 = (-1.0f) + (w1 * invW01); // between base+0 and base+1
-    o23 = (1.0f) + (w3 * invW23); // between base+2 and base+3
+    o01 = w1 * invW01; // between base+0 and base+1
+    o23 = 2.0f + (w3 * invW23); // between base+2 and base+3
 }
 
 [numthreads(8, 8, 1)]
