@@ -292,6 +292,41 @@ class State
                 module == optiSlReflex || module == optiSlPCL || module == optiSlLowLatencyVk || module == optiDLSSG);
     }
 
+    // Streamline modules loaded while OptiScaler's own Streamline was initializing, OTA plugins included.
+    // Recorded at load time, so they are known as OptiScaler's before BindActiveFeatures sets the handles above.
+    std::set<HMODULE> optiSlLoadedModules;
+    mutable std::mutex optiSlLoadedModulesMutex;
+
+    void TrackOptiSlModule(HMODULE module)
+    {
+        if (module == nullptr)
+            return;
+
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        optiSlLoadedModules.insert(module);
+    }
+
+    void ForgetOptiSlModule(HMODULE module)
+    {
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        optiSlLoadedModules.erase(module);
+    }
+
+    void ClearOptiSlModules()
+    {
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        optiSlLoadedModules.clear();
+    }
+
+    bool IsTrackedOptiSlModule(HMODULE module) const
+    {
+        if (module == nullptr)
+            return false;
+
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        return optiSlLoadedModules.contains(module);
+    }
+
     // NGX OTA
     std::string NGX_OTA_Dlss;
     std::string NGX_OTA_Dlssd;

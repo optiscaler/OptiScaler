@@ -20,6 +20,8 @@
 
 #include <wrl/client.h>
 
+#include <atomic>
+
 #pragma comment(lib, "Version.lib")
 
 class StreamlineProxy
@@ -336,12 +338,18 @@ class StreamlineProxy
             device = real;
         }
 
+        ScopedInitThread initScope;
         return bind ? SetD3DDeviceAndBind(device) : _slSetD3DDevice(device);
     }
 
     static sl::Result SetD3DDeviceAndBind(void* device)
     {
-        auto result = _slSetD3DDevice(device);
+        sl::Result result;
+        {
+            ScopedInitThread initScope;
+            result = _slSetD3DDevice(device);
+        }
+
         if (result != sl::Result::eOk || !_isD3D12Requested)
             return result;
 
@@ -352,6 +360,9 @@ class StreamlineProxy
     // actually initialized by this interposer, after the device has been set.
     static bool BindActiveFeatures()
     {
+        // Resolving the plugin functions is OptiScaler's own call, a shared OTA plugin must hand out the originals
+        ScopedInitThread initScope;
+
         bool ok = true;
         auto& state = State::Instance();
         ok &= ResolveActiveFeature(sl::kFeatureDLSS_G, "slDLSSGSetOptions", _slDLSSGSetOptions, state.optiSlDLSSG);
@@ -452,9 +463,13 @@ class StreamlineProxy
             State::DisableChecks(owner);
         }
 
-        _isInitializing = true;
-        auto initResult = StreamlineProxy::Init()(pref, sl::kSDKVersion);
-        _isInitializing = false;
+        sl::Result initResult;
+        {
+            ScopedInitThread initScope;
+            _isInitializing.store(true, std::memory_order_release);
+            initResult = StreamlineProxy::Init()(pref, sl::kSDKVersion);
+            _isInitializing.store(false, std::memory_order_release);
+        }
 
         sl::AdapterInfo adapterInfo {};
         if (StreamlineProxy::IsFeatureSupported()(sl::kFeatureDLSS_G, adapterInfo) != sl::Result::eOk)
@@ -502,6 +517,7 @@ class StreamlineProxy
         state.optiSlReflex = nullptr;
         state.optiSlPCL = nullptr;
         state.optiSlLowLatencyVk = nullptr;
+        state.ClearOptiSlModules();
 
         _slDLSSGSetOptions = nullptr;
         _slDLSSGGetState = nullptr;
@@ -593,7 +609,12 @@ class StreamlineProxy
         // sl.reflex sets its sleep mode in here already
         ScopedOptiScalerReflex optiScalerCall {};
 
-        auto result = _slSetVulkanInfo(info);
+        sl::Result result;
+        {
+            ScopedInitThread initScope;
+            result = _slSetVulkanInfo(info);
+        }
+
         LOG_INFO("slSetVulkanInfo result: {}", (int) result);
 
         // Loaded by it. The game's Streamline has its own.
@@ -632,7 +653,11 @@ class StreamlineProxy
         pref.flags |= sl::PreferenceFlags::eUseManualHooking;
         pref.flags |= sl::PreferenceFlags::eUseFrameBasedResourceTagging;
 
-        auto initResult = StreamlineProxy::Init()(pref, sl::kSDKVersion);
+        sl::Result initResult;
+        {
+            ScopedInitThread initScope;
+            initResult = StreamlineProxy::Init()(pref, sl::kSDKVersion);
+        }
 
         if (initResult == sl::Result::eOk)
         {
@@ -649,7 +674,10 @@ class StreamlineProxy
     static bool IsD3D12Inited() { return _isD3D12Inited; }
 
     // Its plugins create temporary Vulkan instances while loading
-    static bool IsInitializing() { return _isInitializing; }
+    static bool IsInitializing() { return _isInitializing.load(std::memory_order_acquire); }
+
+    // True only on the thread currently inside OptiScaler's own Streamline init/device setup
+    static bool IsInitializingOnCurrentThread() { return _initDepth > 0; }
 
     static PFN_slInit Init() { return _slInit; }
     static PFN_slShutdown Shutdown() { return _slShutdown; }
@@ -698,7 +726,21 @@ class StreamlineProxy
     inline static bool _isD3D12Prepared = false;
     inline static bool _isVulkanInited = false;
     inline static bool _isVulkanRequested = false;
-    inline static bool _isInitializing = false;
+    inline static std::atomic<bool> _isInitializing { false };
+
+    // Per thread nesting depth of OptiScaler's own Streamline init/device setup scopes.
+    // Each thread only touches its own counter, so overlapping scopes on other threads can't change it.
+    inline static thread_local uint32_t _initDepth = 0;
+
+    class ScopedInitThread
+    {
+      public:
+        ScopedInitThread() { ++_initDepth; }
+        ~ScopedInitThread() { --_initDepth; }
+
+        ScopedInitThread(const ScopedInitThread&) = delete;
+        ScopedInitThread& operator=(const ScopedInitThread&) = delete;
+    };
 
     // Interposer
     inline static PFN_slInit _slInit = nullptr;

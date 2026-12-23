@@ -14,6 +14,7 @@
 #include <upscalers/nvngx/Nvngx_RR.h>
 #include <framegen/xefg/XeFG_Dx12.h>
 #include <proxies/KernelBase_Proxy.h>
+#include <proxies/Streamline_Proxy.h>
 #include <imgui/ImGuiNotify.hpp>
 
 #include <json.hpp>
@@ -1272,6 +1273,14 @@ bool StreamlineHooks::hkdlssg_slOnPluginLoad(sl::param::IParameters* params, con
 {
     LOG_FUNC();
 
+    // OptiScaler's own Streamline is loading a plugin that is shared with the game (driver OTA override).
+    // It gets the plugin's own answer, without the game specific SystemCaps and JSON changes below.
+    if (StreamlineProxy::IsInitializingOnCurrentThread())
+    {
+        LOG_DEBUG("Called during OptiScaler's Streamline init, skipping the game specific changes");
+        return o_dlssg_slOnPluginLoad != nullptr && o_dlssg_slOnPluginLoad(params, loaderJSON, pluginJSON);
+    }
+
     // TODO: do it better than "static" and hoping for the best
     static std::string config;
 
@@ -1952,6 +1961,15 @@ void* StreamlineHooks::hkdlssg_slGetPluginFunction(PFN_slGetPluginFunction origi
     {
         o_dlssg_slOnPluginLoad = (PFN_slOnPluginLoad) original(functionName);
         return &hkdlssg_slOnPluginLoad;
+    }
+
+    // A plugin shared with the game (driver OTA override) is also OptiScaler's own Streamline's plugin.
+    // OptiScaler's calls get the originals, the game specific hooks and pointers below are only for the game's.
+    if (StreamlineProxy::IsInitializingOnCurrentThread() &&
+        (strcmp(functionName, "slDLSSGSetOptions") == 0 || strcmp(functionName, "slDLSSGGetState") == 0))
+    {
+        LOG_DEBUG("Returning the original {} to OptiScaler's own Streamline", functionName);
+        return original(functionName);
     }
 
     if (strcmp(functionName, "slDLSSGSetOptions") == 0)
