@@ -514,6 +514,7 @@ class StreamlineProxy
         state.optiSlReflex = nullptr;
         state.optiSlPCL = nullptr;
         state.optiSlLowLatencyVk = nullptr;
+        state.ClearOptiSlModules();
 
         _slDLSSGSetOptions = nullptr;
         _slDLSSGGetState = nullptr;

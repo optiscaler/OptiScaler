@@ -64,6 +64,20 @@ bool IsSystemModule(HMODULE module)
 
     return IsInSystemDirectory(modulePath);
 }
+
+// sl.*.dll, or an OTA Streamline plugin like ...\NGX\models\sl_dlss_g_0\versions\...\files\*.dll
+bool IsStreamlineModuleFile(HMODULE module)
+{
+    wchar_t modulePath[MAX_PATH] {};
+    if (module == nullptr || GetModuleFileNameW(module, modulePath, MAX_PATH) == 0)
+        return false;
+
+    std::wstring path(modulePath);
+    to_lower_in_place(path);
+
+    const auto fileName = std::filesystem::path(path).filename().wstring();
+    return fileName.starts_with(L"sl.") || (path.contains(L"\\versions\\") && path.contains(L"\\sl_"));
+}
 } // namespace
 
 HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibFullPath)
@@ -288,6 +302,10 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
 
         if (dlssgModule != nullptr)
         {
+            // This return skips AfterLoadLibrary on the kernel32 route, record it here
+            if (isOptiSlInit)
+                State::Instance().TrackOptiSlModule(dlssgModule);
+
             const bool localDlssg =
                 (pathInsideLocalSlPath || isOptiSlInit) && State::Instance().activeFgOutput == FGOutput::DLSSG;
 
@@ -906,12 +924,23 @@ void LibraryLoadHooks::AfterFreeLibrary(PVOID lpLibrary)
     // Streamline may unload a plugin copy it rejected (e.g. denylisted OTA plugin) while it keeps using
     // another copy of the same plugin. Hooks of copies that are really gone get dropped here.
     StreamlineHooks::onModuleFreed(lpLibrary);
+
+    // A tracked handle must not outlive its module, another dll can be mapped at the same address later
+    const auto module = (HMODULE) lpLibrary;
+    wchar_t modulePath[MAX_PATH] {};
+    if (State::Instance().IsTrackedOptiSlModule(module) && GetModuleFileNameW(module, modulePath, MAX_PATH) == 0)
+        State::Instance().ForgetOptiSlModule(module);
 }
 
 void LibraryLoadHooks::AfterLoadLibrary(HMODULE library)
 {
     if (library == nullptr || State::Instance().isShuttingDown)
         return;
+
+    // OptiScaler's own Streamline modules are recorded when they are loaded.
+    // CheckModulesInMemory can run before BindActiveFeatures knows them.
+    if (StreamlineProxy::IsInitializingOnCurrentThread() && IsStreamlineModuleFile(library))
+        State::Instance().TrackOptiSlModule(library);
 
     // libxell also comes in as another library's import, which isn't loaded through here
     if (auto libxell = KernelBaseProxy::GetModuleHandleW_()(L"libxell.dll"))
@@ -1021,6 +1050,10 @@ void LibraryLoadHooks::CheckModulesInMemory()
         return Util::IsSubpath(path, localSlPath.lexically_normal());
     };
 
+    // Loaded by OptiScaler's own Streamline init, possibly before BindActiveFeatures has set the opti handles
+    const auto isOptiOwnedModule = [](HMODULE module) -> bool
+    { return State::Instance().IsTrackedOptiSlModule(module); };
+
     if (!StreamlineHooks::isInterposerHooked())
     {
         // hook streamline right away if it's already loaded
@@ -1028,7 +1061,7 @@ void LibraryLoadHooks::CheckModulesInMemory()
         slModule = GetDllNameWModule(&slInterposerNamesW);
 
         const bool gameInterposer =
-            slModule != nullptr && slModule != State::Instance().optiSlInterposer &&
+            slModule != nullptr && slModule != State::Instance().optiSlInterposer && !isOptiOwnedModule(slModule) &&
             (!isLocalStreamlineModule(slModule) || State::Instance().activeFgInput == FGInput::NvngxFG);
 
         if (gameInterposer)
@@ -1045,7 +1078,7 @@ void LibraryLoadHooks::CheckModulesInMemory()
     // The unlocked is*Hooked checks only skip the lookups, they are checked again under the lock.
     if (!StreamlineHooks::isDlssHooked())
     {
-        if (HMODULE slDlss = GetDllNameWModule(&slDlssNamesW))
+        if (HMODULE slDlss = GetDllNameWModule(&slDlssNamesW); slDlss != nullptr && !isOptiOwnedModule(slDlss))
         {
             std::unique_lock lock(StreamlineHooks::mutexHookDlss, std::try_to_lock);
             if (lock.owns_lock() && !StreamlineHooks::isDlssHooked())
@@ -1058,7 +1091,7 @@ void LibraryLoadHooks::CheckModulesInMemory()
 
     if (!StreamlineHooks::isDlssdHooked())
     {
-        if (HMODULE slDlssd = GetDllNameWModule(&slDlssdNamesW))
+        if (HMODULE slDlssd = GetDllNameWModule(&slDlssdNamesW); slDlssd != nullptr && !isOptiOwnedModule(slDlssd))
         {
             std::unique_lock lock(StreamlineHooks::mutexHookDlssd, std::try_to_lock);
             if (lock.owns_lock() && !StreamlineHooks::isDlssdHooked())
@@ -1076,7 +1109,7 @@ void LibraryLoadHooks::CheckModulesInMemory()
 
         if (slDlssg != nullptr && slDlssg != State::Instance().optiSlDLSSG)
         {
-            const bool localDlssg = isLocalStreamlineModule(slDlssg);
+            const bool localDlssg = isLocalStreamlineModule(slDlssg) || isOptiOwnedModule(slDlssg);
 
             std::unique_lock lock1(StreamlineHooks::mutexHookDlssg, std::try_to_lock);
             std::unique_lock lock2(StreamlineHooks::mutexHookLocalDlssg, std::try_to_lock);
@@ -1104,7 +1137,7 @@ void LibraryLoadHooks::CheckModulesInMemory()
     {
         HMODULE slReflex = GetDllNameWModule(&slReflexNamesW);
 
-        if (slReflex != nullptr && slReflex != State::Instance().optiSlReflex)
+        if (slReflex != nullptr && slReflex != State::Instance().optiSlReflex && !isOptiOwnedModule(slReflex))
         {
             const bool localReflex = isLocalStreamlineModule(slReflex);
 
@@ -1129,7 +1162,7 @@ void LibraryLoadHooks::CheckModulesInMemory()
     {
         HMODULE slPcl = GetDllNameWModule(&slPclNamesW);
 
-        if (slPcl != nullptr && slPcl != State::Instance().optiSlPCL)
+        if (slPcl != nullptr && slPcl != State::Instance().optiSlPCL && !isOptiOwnedModule(slPcl))
         {
             const bool localPcl = isLocalStreamlineModule(slPcl);
 
@@ -1153,7 +1186,7 @@ void LibraryLoadHooks::CheckModulesInMemory()
     {
         HMODULE slCommon = GetDllNameWModule(&slCommonNamesW);
 
-        if (slCommon != nullptr && slCommon != State::Instance().optiSlCommon && !isLocalStreamlineModule(slCommon))
+        if (slCommon != nullptr && slCommon != State::Instance().optiSlCommon && !isOptiOwnedModule(slCommon))
         {
             std::unique_lock lock(StreamlineHooks::mutexHookCommon, std::try_to_lock);
             if (lock.owns_lock() && !StreamlineHooks::isCommonHooked())
