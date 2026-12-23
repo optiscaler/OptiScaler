@@ -673,10 +673,7 @@ class StreamlineProxy
     static bool IsInitializing() { return _isInitializing.load(std::memory_order_acquire); }
 
     // True only on the thread currently inside OptiScaler's own Streamline init/device setup
-    static bool IsInitializingOnCurrentThread()
-    {
-        return _initThreadId.load(std::memory_order_acquire) == GetCurrentThreadId();
-    }
+    static bool IsInitializingOnCurrentThread() { return _initDepth > 0; }
 
     static PFN_slInit Init() { return _slInit; }
     static PFN_slShutdown Shutdown() { return _slShutdown; }
@@ -726,19 +723,19 @@ class StreamlineProxy
     inline static bool _isVulkanInited = false;
     inline static bool _isVulkanRequested = false;
     inline static std::atomic<bool> _isInitializing { false };
-    inline static std::atomic<DWORD> _initThreadId { 0 };
+
+    // Per thread nesting depth of OptiScaler's own Streamline init/device setup scopes.
+    // Each thread only touches its own counter, so overlapping scopes on other threads can't change it.
+    inline static thread_local uint32_t _initDepth = 0;
 
     class ScopedInitThread
     {
       public:
-        ScopedInitThread() : _prev(_initThreadId.exchange(GetCurrentThreadId(), std::memory_order_acq_rel)) {}
-        ~ScopedInitThread() { _initThreadId.store(_prev, std::memory_order_release); }
+        ScopedInitThread() { ++_initDepth; }
+        ~ScopedInitThread() { --_initDepth; }
 
         ScopedInitThread(const ScopedInitThread&) = delete;
         ScopedInitThread& operator=(const ScopedInitThread&) = delete;
-
-      private:
-        DWORD _prev;
     };
 
     // Interposer
