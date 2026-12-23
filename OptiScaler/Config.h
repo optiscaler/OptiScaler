@@ -209,11 +209,9 @@ enum class Scaler : uint32_t
 {
     FSR1 = 0,
     Bicubic = 1,
-    CatmullRom = 2,
-    Lanczos2 = 3,
+    // Don't reuse 2, 3, 5 and 6. Older ini files have them for scalers that no longer exist, Config::Reload maps
+    // them to the remaining ones
     Lanczos3 = 4,
-    Kaiser2 = 5,
-    Kaiser3 = 6,
     Magic = 7,
     Count
 };

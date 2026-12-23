@@ -636,9 +636,26 @@ bool Config::Reload(std::filesystem::path iniPath)
             OutputScalingEnabled.set_from_config(readBool("OutputScaling", "Enabled"));
 
             if (auto v = readEnum<Scaler>("OutputScaling", "Downscaler"))
+            {
+                // Values from older ini files, these scalers no longer exist. Use the remaining one closest in look
+                switch (static_cast<uint32_t>(*v))
+                {
+                case 2: // Catmull-Rom
+                case 3: // Lanczos2
+                case 5: // Kaiser2
+                    v = Scaler::Bicubic;
+                    break;
+                case 6: // Kaiser3
+                    v = Scaler::Lanczos3;
+                    break;
+                }
+
                 OutputScalingDownscaler.set_from_config(*v);
+            }
             else
+            {
                 OutputScalingDownscaler.reset();
+            }
 
             if (auto setting = readFloat("OutputScaling", "Multiplier"); setting.has_value())
                 OutputScalingMultiplier.set_from_config(std::clamp(setting.value(), 0.5f, 3.0f));

@@ -7,12 +7,8 @@
 #define A_CPU
 // FSR compute shader is from : https://github.com/fholger/vrperfkit/
 
-#include "precompile/BCDS_bicubic_Shader_Dx11.h"
 #include "precompile/BCDS_catmull_Shader_Dx11.h"
-#include "precompile/BCDS_lanczos2_Shader_Dx11.h"
 #include "precompile/BCDS_lanczos3_Shader_Dx11.h"
-#include "precompile/BCDS_kaiser2_Shader_Dx11.h"
-#include "precompile/BCDS_kaiser3_Shader_Dx11.h"
 #include "precompile/BCDS_magc_Shader_Dx11.h"
 
 #include "precompile/BCUS_Shader_Dx11.h"
@@ -33,8 +29,10 @@ bool OS_Dx11::CreateBufferResource(ID3D11Device* InDevice, ID3D11Resource* InRes
     return CreateBufferResourceCommon(InDevice, InResource, _buffer,
                                       [InWidth, InHeight](D3D11_TEXTURE2D_DESC& desc)
                                       {
-                                          desc.Width = desc.Width > InWidth ? desc.Width : InWidth;
-                                          desc.Height = desc.Height > InHeight ? desc.Height : InHeight;
+                                          // Has to match the image exactly. The FSR1 shader stretches the whole
+                                          // texture over the output, including any unused area
+                                          desc.Width = InWidth;
+                                          desc.Height = InHeight;
                                           desc.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
                                       });
 }
@@ -78,7 +76,7 @@ bool OS_Dx11::Dispatch(ID3D11Device* InDevice, ID3D11DeviceContext* InContext, I
     constants.destHeight = State::Instance().currentFeature->DisplayHeight();
 
     // fsr upscaling
-    if (Config::Instance()->OutputScalingDownscaler.value_or_default() == Scaler::FSR1)
+    if (_useFsr1)
     {
         // Copy the updated constant buffer data to the constant buffer resource
         D3D11_MAPPED_SUBRESOURCE mappedResource;
@@ -135,8 +133,8 @@ bool OS_Dx11::Dispatch(ID3D11Device* InDevice, ID3D11DeviceContext* InContext, I
     return true;
 }
 
-OS_Dx11::OS_Dx11(std::string InName, ID3D11Device* InDevice, bool InUpsample)
-    : Shader_Dx11(InName, InDevice), _upsample(InUpsample)
+OS_Dx11::OS_Dx11(std::string InName, ID3D11Device* InDevice, float InRatio)
+    : Shader_Dx11(InName, InDevice), _upsample(InRatio < 1.0f)
 {
     if (InDevice == nullptr)
     {
@@ -150,11 +148,12 @@ OS_Dx11::OS_Dx11(std::string InName, ID3D11Device* InDevice, bool InUpsample)
     size_t csoSize = 0;
     const char* shaderCode = nullptr;
 
-    const auto downscaler = Config::Instance()->OutputScalingDownscaler.value_or_default();
+    const auto scaler = GetScalerForRatio(InRatio);
+    _useFsr1 = scaler == Scaler::FSR1;
 
     std::string name = "OS: ";
 
-    if (downscaler == Scaler::FSR1)
+    if (_useFsr1)
     {
         csoData = fsr_easu_cso;
         csoSize = sizeof(fsr_easu_cso);
@@ -173,55 +172,25 @@ OS_Dx11::OS_Dx11(std::string InName, ID3D11Device* InDevice, bool InUpsample)
         InNumThreadsY = 8;
         InNumThreadsX = 8;
 
-        switch (downscaler)
+        switch (scaler)
         {
-        case Scaler::CatmullRom:
-            csoData = bcds_catmull_cso;
-            csoSize = sizeof(bcds_catmull_cso);
-            shaderCode = downsampleCodeCatmull.c_str();
-            name += "CatmullRom";
-            break;
-
-        case Scaler::Lanczos2:
-            csoData = bcds_lanczos2_cso;
-            csoSize = sizeof(bcds_lanczos2_cso);
-            shaderCode = downsampleCodeLanczos2.c_str();
-            name += "Lanczos2";
-            break;
-
         case Scaler::Lanczos3:
             csoData = bcds_lanczos3_cso;
             csoSize = sizeof(bcds_lanczos3_cso);
             shaderCode = downsampleCodeLanczos3.c_str();
             name += "Lanczos3";
             break;
-
-        case Scaler::Kaiser2:
-            csoData = bcds_kaiser2_cso;
-            csoSize = sizeof(bcds_kaiser2_cso);
-            shaderCode = downsampleCodeKaiser2.c_str();
-            name += "Kaiser2";
-            break;
-
-        case Scaler::Kaiser3:
-            csoData = bcds_kaiser3_cso;
-            csoSize = sizeof(bcds_kaiser3_cso);
-            shaderCode = downsampleCodeKaiser3.c_str();
-            name += "Kaiser3";
-            break;
-
         case Scaler::Magic:
             csoData = bcds_magc_cso;
             csoSize = sizeof(bcds_magc_cso);
             shaderCode = downsampleCodeMAGIC.c_str();
             name += "Magic";
             break;
-
         case Scaler::Bicubic:
         default:
-            csoData = bcds_bicubic_cso;
-            csoSize = sizeof(bcds_bicubic_cso);
-            shaderCode = downsampleCodeBC.c_str();
+            csoData = bcds_catmull_cso;
+            csoSize = sizeof(bcds_catmull_cso);
+            shaderCode = downsampleCodeCatmull.c_str();
             name += "Bicubic";
             break;
         }
@@ -266,7 +235,7 @@ OS_Dx11::OS_Dx11(std::string InName, ID3D11Device* InDevice, bool InUpsample)
         return;
     }
 
-    if (downscaler == Scaler::FSR1)
+    if (_useFsr1)
     {
         InNumThreadsX = 16;
         InNumThreadsY = 16;

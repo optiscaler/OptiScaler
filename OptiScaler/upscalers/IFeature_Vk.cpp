@@ -80,7 +80,8 @@ bool IFeature_Vk::Init(VkInstance InInstance, VkPhysicalDevice InPD, VkDevice In
 
     if (result)
     {
-        OutputScaler = std::make_unique<OS_Vk>("Output Scaling", InDevice, InPD, (TargetWidth() < DisplayWidth()));
+        OutputScaler =
+            std::make_unique<OS_Vk>("Output Scaling", InDevice, InPD, (float) TargetWidth() / (float) DisplayWidth());
         RCAS = std::make_unique<RCAS_Vk>("RCAS", InDevice, InPD);
         Magnifier = std::make_unique<Magnifier_Vk>("Magnifier", InDevice, InPD);
         UpscalerTime = std::make_unique<GpuTime_Vk>(InDevice, InPD);

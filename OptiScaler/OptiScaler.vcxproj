@@ -393,17 +393,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="shaders\output_scaling\fsr1\ffx_fsr1.h" />
     <ClInclude Include="shaders\output_scaling\fsr1\FSR_EASU_Shader_Vk.h" />
     <ClInclude Include="shaders\output_scaling\OS_Vk.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_bicubic_Shader_Vk.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_catmull_Shader_Vk.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser2_Shader.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser2_Shader_Dx11.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser2_Shader_Vk.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser3_Shader.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser3_Shader_Dx11.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser3_Shader_Vk.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos2_Shader.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos2_Shader_Dx11.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos2_Shader_Vk.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos3_Shader.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos3_Shader_Dx11.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos3_Shader_Vk.h" />
@@ -615,8 +605,6 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="shaders\output_scaling\OS_Common.h" />
     <ClInclude Include="shaders\output_scaling\OS_Dx11.h" />
     <ClInclude Include="shaders\output_scaling\OS_Dx12.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_bicubic_Shader.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_bicubic_Shader_Dx11.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_catmull_Shader.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_catmull_Shader_Dx11.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_magc_Shader.h" />

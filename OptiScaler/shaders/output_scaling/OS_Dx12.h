@@ -11,6 +11,7 @@ class OS_Dx12 : public Shader_Dx12
 {
   private:
     bool _upsample = false;
+    bool _useFsr1 = false;
 
     FrameDescriptorHeap _frameHeaps[OS_NUM_OF_HEAPS];
 
@@ -30,7 +31,7 @@ class OS_Dx12 : public Shader_Dx12
     bool IsUpsampling() const { return _upsample; }
     bool CanRender() const { return _init && _buffer != nullptr; }
 
-    OS_Dx12(std::string InName, ID3D12Device* InDevice, bool InUpsample);
+    OS_Dx12(std::string InName, ID3D12Device* InDevice, float InRatio);
 
     ~OS_Dx12();
 };

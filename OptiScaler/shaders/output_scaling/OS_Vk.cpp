@@ -4,12 +4,8 @@
 #include <Config.h>
 
 #define A_CPU
-#include "precompile/BCDS_bicubic_Shader_Vk.h"
 #include "precompile/BCDS_catmull_Shader_Vk.h"
-#include "precompile/bcds_lanczos2_Shader_Vk.h"
 #include "precompile/bcds_lanczos3_Shader_Vk.h"
-#include "precompile/bcds_kaiser2_Shader_Vk.h"
-#include "precompile/bcds_kaiser3_Shader_Vk.h"
 #include "precompile/BCDS_magc_Shader_Vk.h"
 #include "precompile/BCUS_Shader_Vk.h"
 #include "fsr1/ffx_fsr1.h"
@@ -20,8 +16,8 @@ static UpscaleShaderConstants fsr1Constants {};
 
 #pragma warning(disable : 4244)
 
-OS_Vk::OS_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevice InPhysicalDevice, bool InUpsample)
-    : Shader_Vk(InName, InDevice, InPhysicalDevice), _upsample(InUpsample)
+OS_Vk::OS_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevice InPhysicalDevice, float InRatio)
+    : Shader_Vk(InName, InDevice, InPhysicalDevice), _upsample(InRatio < 1.0f)
 {
     if (InDevice == VK_NULL_HANDLE)
     {
@@ -34,9 +30,10 @@ OS_Vk::OS_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevice InPhysicalD
     // 1. Create Base Resources
     CreateSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
 
-    uint32_t constantSize = (Config::Instance()->OutputScalingDownscaler.value_or_default() == Scaler::FSR1)
-                                ? sizeof(UpscaleShaderConstants)
-                                : sizeof(Constants);
+    const auto scaler = GetScalerForRatio(InRatio);
+    _useFsr1 = scaler == Scaler::FSR1;
+
+    uint32_t constantSize = _useFsr1 ? sizeof(UpscaleShaderConstants) : sizeof(Constants);
     CreateConstantBuffer(constantSize);
 
     // 2. Setup Layouts & Pools
@@ -56,7 +53,7 @@ OS_Vk::OS_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevice InPhysicalD
 
     // 3. Load Pipeline
     std::vector<char> shaderCode;
-    if (Config::Instance()->OutputScalingDownscaler.value_or_default() == Scaler::FSR1)
+    if (_useFsr1)
     {
         shaderCode = std::vector<char>(FSR_EASU_spv, FSR_EASU_spv + sizeof(FSR_EASU_spv));
     }
@@ -68,31 +65,17 @@ OS_Vk::OS_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevice InPhysicalD
         }
         else
         {
-            switch (Config::Instance()->OutputScalingDownscaler.value_or_default())
+            switch (scaler)
             {
-            case Scaler::Bicubic:
-                shaderCode = std::vector<char>(bcds_bicubic_spv, bcds_bicubic_spv + sizeof(bcds_bicubic_spv));
-                break;
-            case Scaler::CatmullRom:
-                shaderCode = std::vector<char>(bcds_catmull_spv, bcds_catmull_spv + sizeof(bcds_catmull_spv));
-                break;
-            case Scaler::Lanczos2:
-                shaderCode = std::vector<char>(bcds_lanczos2_spv, bcds_lanczos2_spv + sizeof(bcds_lanczos2_spv));
-                break;
             case Scaler::Lanczos3:
                 shaderCode = std::vector<char>(bcds_lanczos3_spv, bcds_lanczos3_spv + sizeof(bcds_lanczos3_spv));
-                break;
-            case Scaler::Kaiser2:
-                shaderCode = std::vector<char>(bcds_kaiser2_spv, bcds_kaiser2_spv + sizeof(bcds_kaiser2_spv));
-                break;
-            case Scaler::Kaiser3:
-                shaderCode = std::vector<char>(bcds_kaiser3_spv, bcds_kaiser3_spv + sizeof(bcds_kaiser3_spv));
                 break;
             case Scaler::Magic:
                 shaderCode = std::vector<char>(bcds_magc_spv, bcds_magc_spv + sizeof(bcds_magc_spv));
                 break;
+            case Scaler::Bicubic:
             default:
-                shaderCode = std::vector<char>(bcds_bicubic_spv, bcds_bicubic_spv + sizeof(bcds_bicubic_spv));
+                shaderCode = std::vector<char>(bcds_catmull_spv, bcds_catmull_spv + sizeof(bcds_catmull_spv));
                 break;
             }
         }
@@ -135,9 +118,8 @@ bool OS_Vk::Dispatch(VkCommandBuffer InCmdList, const VkImageInfo& InResourceVie
     _currentSetIndex = (_currentSetIndex + 1) % _maxFramesInFlight;
     VkDescriptorSet currentSet = _descriptorSets[_currentSetIndex];
 
-    const auto bufferInfo = Config::Instance()->OutputScalingDownscaler.value_or_default() == Scaler::FSR1
-                                ? WriteConstants(&fsr1Constants, sizeof(UpscaleShaderConstants))
-                                : WriteConstants(&constants, sizeof(Constants));
+    const auto bufferInfo = _useFsr1 ? WriteConstants(&fsr1Constants, sizeof(UpscaleShaderConstants))
+                                     : WriteConstants(&constants, sizeof(Constants));
 
     // Build Descriptor Writes
     VkDescriptorImageInfo sourceInfo { VK_NULL_HANDLE, InResourceView.ImageView,
@@ -160,7 +142,7 @@ bool OS_Vk::Dispatch(VkCommandBuffer InCmdList, const VkImageInfo& InResourceVie
     vkCmdBindDescriptorSets(InCmdList, VK_PIPELINE_BIND_POINT_COMPUTE, _pipelineLayout, 0, 1, &currentSet, 0, nullptr);
 
     // Dispatch
-    if (Config::Instance()->OutputScalingDownscaler.value_or_default() == Scaler::FSR1 || _upsample)
+    if (_useFsr1 || _upsample)
     {
         uint32_t groupX = (OutResourceView.Width + 15) / 16;
         uint32_t groupY = (OutResourceView.Height + 15) / 16;
