@@ -2,6 +2,9 @@
 #include "SysUtils.h"
 
 #include <filesystem>
+#include <optional>
+#include <type_traits>
+#include <utility>
 
 #include <dxgi1_6.h>
 #include <d3d11.h>
@@ -84,6 +87,32 @@ std::map<Luid, std::filesystem::path> GetDriverStore();
 uint64_t GetTimestamp();
 
 void SetFlagEnvVar(const wchar_t* name, bool enabled);
+
+// Calls fn on a stack that has at least 512 KB left. Some games make their render calls on threads with ~180 KB of
+// stack (e.g. Naughty Dog's job threads) and NGX/upscalers with everything hooked into them can need more than that.
+// A short stack gets swapped for a temporary fiber on the same thread, so thread_local/TLS, owned mutexes and the
+// thread id stay intact. Fiber-local storage (e.g. CRT errno / FlsAlloc slots) starts empty on the temporary fiber
+// and is freed by DeleteFiber, and SEH handlers / stack traces on the original stack do not cross the fiber boundary.
+void RunWithStackHeadroom(void (*fn)(void*), void* context);
+
+template <typename F> std::invoke_result_t<F&> RunWithStackHeadroom(F&& fn)
+{
+    using R = std::invoke_result_t<F&>;
+    static_assert(!std::is_reference_v<R>, "RunWithStackHeadroom does not support reference return types");
+
+    if constexpr (std::is_void_v<R>)
+    {
+        auto wrapper = [&] { fn(); };
+        RunWithStackHeadroom([](void* context) { (*static_cast<decltype(wrapper)*>(context))(); }, &wrapper);
+    }
+    else
+    {
+        std::optional<R> result;
+        auto wrapper = [&] { result.emplace(fn()); };
+        RunWithStackHeadroom([](void* context) { (*static_cast<decltype(wrapper)*>(context))(); }, &wrapper);
+        return std::move(*result);
+    }
+}
 
 template <typename T> void DelayedDestroy(std::unique_ptr<T> ptr)
 {

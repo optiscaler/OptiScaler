@@ -5,6 +5,7 @@
 
 #include "IFeature_Dx12.h"
 #include "State.h"
+#include <Util.h>
 #include <misc/DeferredRelease.h>
 #include <shaders/resource_copy/RC_Common.h>
 
@@ -324,7 +325,7 @@ bool IFeature_Dx12::Init(ID3D12Device* InDevice, ID3D12GraphicsCommandList* InCo
 {
     Device = InDevice;
 
-    auto result = InitInternal(InCommandList, InParameters);
+    auto result = Util::RunWithStackHeadroom([&] { return InitInternal(InCommandList, InParameters); });
 
     if (result)
     {

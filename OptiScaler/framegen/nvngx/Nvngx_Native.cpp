@@ -127,7 +127,8 @@ NVSDK_NGX_Result Nvngx_Native::D3D12_CreateFeature(ID3D12GraphicsCommandList* In
         NVNGXProxy::InitDx12(device) && NVNGXProxy::D3D12_CreateFeature() != nullptr)
     {
         LOG_INFO("Native NGX CreateFeature for feature {}", (int) InFeatureID);
-        return NVNGXProxy::D3D12_CreateFeature()(InCmdList, InFeatureID, InParameters, OutHandle);
+        return Util::RunWithStackHeadroom(
+            [&] { return NVNGXProxy::D3D12_CreateFeature()(InCmdList, InFeatureID, InParameters, OutHandle); });
     }
 
     LOG_WARN("Native NGX CreateFeature not available for feature {}", (int) InFeatureID);
@@ -214,7 +215,8 @@ NVSDK_NGX_Result Nvngx_Native::VULKAN_CreateFeature(VkCommandBuffer InCmdBuffer,
         NVNGXProxy::InitVulkan(vkInstance, vkPD, vkDevice, vkGIPA, vkGDPA) &&
         NVNGXProxy::VULKAN_CreateFeature() != nullptr)
     {
-        auto result = NVNGXProxy::VULKAN_CreateFeature()(InCmdBuffer, InFeatureID, InParameters, OutHandle);
+        auto result = Util::RunWithStackHeadroom(
+            [&] { return NVNGXProxy::VULKAN_CreateFeature()(InCmdBuffer, InFeatureID, InParameters, OutHandle); });
         LOG_INFO("Native VULKAN_CreateFeature result for ({0}): {1:X}", (int) InFeatureID, (UINT) result);
         return result;
     }
@@ -231,7 +233,9 @@ NVSDK_NGX_Result Nvngx_Native::VULKAN_CreateFeature1(VkDevice InDevice, VkComman
         NVNGXProxy::InitVulkan(vkInstance, vkPD, vkDevice, vkGIPA, vkGDPA) &&
         NVNGXProxy::VULKAN_CreateFeature1() != nullptr)
     {
-        auto result = NVNGXProxy::VULKAN_CreateFeature1()(InDevice, InCmdList, InFeatureID, InParameters, OutHandle);
+        auto result = Util::RunWithStackHeadroom(
+            [&]
+            { return NVNGXProxy::VULKAN_CreateFeature1()(InDevice, InCmdList, InFeatureID, InParameters, OutHandle); });
         LOG_INFO("Native VULKAN_CreateFeature1 result for ({0}): {1:X}", (int) InFeatureID, (UINT) result);
         return result;
     }

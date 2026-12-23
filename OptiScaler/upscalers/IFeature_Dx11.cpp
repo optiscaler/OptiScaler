@@ -1,6 +1,7 @@
 #include <pch.h>
 #include "IFeature_Dx11.h"
 #include <State.h>
+#include <Util.h>
 #include <misc/DeferredRelease.h>
 #include <shaders/resource_copy/RC_Common.h>
 
@@ -74,7 +75,7 @@ bool IFeature_Dx11::Init(ID3D11Device* InDevice, ID3D11DeviceContext* InContext,
     Device = InDevice;
     DeviceContext = InContext;
 
-    auto result = InitInternal(InContext, InParameters);
+    auto result = Util::RunWithStackHeadroom([&] { return InitInternal(InContext, InParameters); });
 
     if (result)
     {

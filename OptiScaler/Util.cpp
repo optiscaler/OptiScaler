@@ -1291,6 +1291,103 @@ uint64_t Util::GetTimestamp()
     return time * 100;
 }
 
+namespace
+{
+struct StackSwitch
+{
+    void (*fn)(void*);
+    void* context;
+    void* returnFiber;
+    size_t remainingKB;
+    std::exception_ptr exception;
+};
+
+void WINAPI StackSwitchProc(void* param)
+{
+    auto* call = static_cast<StackSwitch*>(param);
+
+    try
+    {
+        spdlog::info("Util::RunWithStackHeadroom Only {} KB of stack left, continuing on a bigger one",
+                     call->remainingKB);
+        call->fn(call->context);
+    }
+    catch (...)
+    {
+        call->exception = std::current_exception();
+    }
+
+    // A fiber must not return, that would end the thread
+    SwitchToFiber(call->returnFiber);
+}
+} // namespace
+
+void Util::RunWithStackHeadroom(void (*fn)(void*), void* context)
+{
+    constexpr size_t headroom = 512 * 1024;
+    constexpr size_t fiberCommit = 64 * 1024;
+    constexpr size_t fiberStack = 2 * 1024 * 1024;
+
+    ULONG_PTR low = 0;
+    ULONG_PTR high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+
+    const auto sp = reinterpret_cast<ULONG_PTR>(&low);
+
+    // Outside of the registered stack something else is switching stacks, nothing to measure then
+    if (sp < low || sp >= high)
+    {
+        fn(context);
+        return;
+    }
+
+    ULONG guarantee = 0;
+    if (!SetThreadStackGuarantee(&guarantee))
+        guarantee = 0;
+
+    // Account for bottom guard/unusable pages and any thread stack guarantee
+    const size_t reservedBottom = std::max<size_t>(guarantee, 8 * 1024);
+    const size_t remaining = (sp - low > reservedBottom) ? (sp - low - reservedBottom) : 0;
+
+    if (remaining >= headroom)
+    {
+        fn(context);
+        return;
+    }
+
+    const bool wasFiber = IsThreadAFiber() != FALSE;
+    void* returnFiber = wasFiber ? GetCurrentFiber() : ConvertThreadToFiberEx(nullptr, FIBER_FLAG_FLOAT_SWITCH);
+    DWORD error = returnFiber == nullptr ? GetLastError() : ERROR_SUCCESS;
+
+    StackSwitch call { fn, context, returnFiber, remaining / 1024, nullptr };
+    void* fiber = returnFiber != nullptr
+                      ? CreateFiberEx(fiberCommit, fiberStack, FIBER_FLAG_FLOAT_SWITCH, StackSwitchProc, &call)
+                      : nullptr;
+
+    if (fiber == nullptr)
+    {
+        if (returnFiber != nullptr)
+        {
+            error = GetLastError();
+            if (!wasFiber)
+                ConvertFiberToThread();
+        }
+
+        LOG_ERROR("Only {} KB of stack left and couldn't switch to a bigger one: {:X}", remaining / 1024, error);
+        fn(context);
+        return;
+    }
+
+    SwitchToFiber(fiber);
+    DeleteFiber(fiber);
+
+    if (!wasFiber)
+        ConvertFiberToThread();
+
+    if (call.exception)
+        std::rethrow_exception(call.exception);
+}
+
 void Util::SetFlagEnvVar(const wchar_t* name, bool enabled)
 {
     const wchar_t* crtValue = enabled ? L"1" : L"";
