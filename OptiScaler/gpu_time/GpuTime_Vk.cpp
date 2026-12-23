@@ -50,54 +50,92 @@ GpuTime_Vk::~GpuTime_Vk()
 
 void GpuTime_Vk::Start(VkCommandBuffer cmdBuffer)
 {
-    if (_init && _queryPool != VK_NULL_HANDLE)
-    {
-        _currentFrameIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
+    if (!_init || _queryPool == VK_NULL_HANDLE)
+        return;
 
-        vkCmdResetQueryPool(cmdBuffer, _queryPool, _currentFrameIndex * 2, 2);
-        vkCmdWriteTimestamp(cmdBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, _queryPool, _currentFrameIndex * 2);
+    std::lock_guard lock(_mutex);
+
+    _currentFrameIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
+    _idleReads = 0;
+
+    auto& slot = _slots[_currentFrameIndex];
+    slot.pending = false;
+
+    // Unused queries can't be read
+    if (slot.used)
+    {
+        uint64_t timestamps[2] {};
+
+        if (vkGetQueryPoolResults(_device, _queryPool, _currentFrameIndex * 2, 2, sizeof(timestamps), timestamps,
+                                  sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+        {
+            slot.oldStart = timestamps[0];
+        }
     }
+
+    vkCmdResetQueryPool(cmdBuffer, _queryPool, _currentFrameIndex * 2, 2);
+    vkCmdWriteTimestamp(cmdBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, _queryPool, _currentFrameIndex * 2);
 }
 
 void GpuTime_Vk::End(VkCommandBuffer cmdBuffer)
 {
-    if (_init && _queryPool != VK_NULL_HANDLE)
-    {
-        vkCmdWriteTimestamp(cmdBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _queryPool, _currentFrameIndex * 2 + 1);
+    if (!_init || _queryPool == VK_NULL_HANDLE)
+        return;
 
-        _trigger[_currentFrameIndex] = true;
-    }
+    std::lock_guard lock(_mutex);
+
+    vkCmdWriteTimestamp(cmdBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _queryPool, _currentFrameIndex * 2 + 1);
+
+    auto& slot = _slots[_currentFrameIndex];
+    slot.used = true;
+    slot.pending = true;
 }
 
 std::optional<double> GpuTime_Vk::ReadGpuTime()
 {
-    std::optional<double> elapsedTimeMs = std::nullopt;
-
     if (!_init || _queryPool == VK_NULL_HANDLE)
-        return elapsedTimeMs;
+        return std::nullopt;
 
-    // Try to read the oldest frame's timestamps
-    uint32_t previousFrameIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
+    std::lock_guard lock(_mutex);
 
-    if (!_trigger[previousFrameIndex])
-        return elapsedTimeMs;
+    if (_idleReads >= MAX_IDLE_READS)
+        _lastTime.reset();
+    else
+        _idleReads++;
 
-    uint64_t timestamps[2] {};
-    auto result = vkGetQueryPoolResults(_device, _queryPool, previousFrameIndex * 2, 2, sizeof(timestamps), timestamps,
-                                        sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+    // Newest first, the ones older than a finished one aren't needed anymore.
+    // The last two could be not submitted yet, their queries can't be read before the first reset.
+    bool found = false;
 
-    // Results not available yet, the slot will get overwritten by the next Start anyway
-    if (result != VK_SUCCESS)
-        return elapsedTimeMs;
+    for (int age = 2; age < QUERY_BUFFER_COUNT; age++)
+    {
+        const int index = (_currentFrameIndex + QUERY_BUFFER_COUNT - age) % QUERY_BUFFER_COUNT;
+        auto& slot = _slots[index];
 
-    _trigger[previousFrameIndex] = false;
+        if (!slot.pending)
+            continue;
 
-    if (timestamps[1] < timestamps[0])
-        return elapsedTimeMs;
+        if (found)
+        {
+            slot.pending = false;
+            continue;
+        }
 
-    elapsedTimeMs = (timestamps[1] - timestamps[0]) * _timestampPeriod / 1e6;
+        uint64_t timestamps[2] {};
+        auto result = vkGetQueryPoolResults(_device, _queryPool, index * 2, 2, sizeof(timestamps), timestamps,
+                                            sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
 
-    return elapsedTimeMs;
+        if (result != VK_SUCCESS || timestamps[0] == slot.oldStart)
+            continue;
+
+        slot.pending = false;
+        found = true;
+
+        if (timestamps[1] >= timestamps[0])
+            _lastTime = (timestamps[1] - timestamps[0]) * _timestampPeriod / 1e6;
+    }
+
+    return _lastTime;
 }
 
 // Interop timestamps are issued on two Vulkan command buffers, separated by D3D12 work.
@@ -274,13 +312,12 @@ void GpuTime_Vk::AbortInterop()
     // Quarantine instead of risking an in-flight vkCmdResetQueryPool on the same query slot.
     _interopSlots[_recordingInteropSlot].state = InteropSlotState::Quarantined;
     _recordingInteropSlot = -1;
+    _readyInteropTime.reset();
 }
 
 std::optional<double> GpuTime_Vk::ReadInteropGpuTime()
 {
     std::lock_guard lock(_interopMutex);
     PollInteropLocked();
-    auto result = _readyInteropTime;
-    _readyInteropTime.reset();
-    return result;
+    return _readyInteropTime;
 }

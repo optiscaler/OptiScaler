@@ -9,12 +9,28 @@
 
 class GpuTime_Vk
 {
-    static constexpr int QUERY_BUFFER_COUNT = 3;
+    // More than the frames that can be in flight, a slot has to be done on the GPU before its reuse
+    static constexpr int QUERY_BUFFER_COUNT = 8;
+    // The pass doesn't run anymore after this many reads without a Start, generated frames read too
+    static constexpr int MAX_IDLE_READS = 30;
+
+    struct Slot
+    {
+        bool used = false;
+        bool pending = false;
+        // Result of the previous use, it's still returned until the GPU gets to the reset
+        uint64_t oldStart = 0;
+    };
 
     VkDevice _device = VK_NULL_HANDLE;
     VkQueryPool _queryPool = VK_NULL_HANDLE;
     double _timestampPeriod = 1.0;
-    std::array<bool, QUERY_BUFFER_COUNT> _trigger {};
+    std::array<Slot, QUERY_BUFFER_COUNT> _slots {};
+
+    // Presents can come from another thread while the pass is being recorded
+    std::mutex _mutex;
+    std::optional<double> _lastTime;
+    int _idleReads = 0;
 
     int _currentFrameIndex = 0;
     bool _init = false;
@@ -58,6 +74,7 @@ class GpuTime_Vk
     void Start(VkCommandBuffer cmdBuffer);
     void End(VkCommandBuffer cmdBuffer);
 
+    // Time of the newest finished run, the same one until the next finishes. Empty when the pass doesn't run.
     std::optional<double> ReadGpuTime();
 
     // Vulkan w/Dx12-only timing API. The ordinary Start/End/ReadGpuTime path is unchanged.

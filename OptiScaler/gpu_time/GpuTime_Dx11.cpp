@@ -44,7 +44,10 @@ void GpuTime_Dx11::Start(ID3D11DeviceContext* context)
 {
     if (_init && context)
     {
-        // Record the queries in the current frame
+        _currentFrameIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
+        _trigger[_currentFrameIndex] = false;
+        _idleReads = 0;
+
         context->Begin(_disjointQueries[_currentFrameIndex]);
         context->End(_startQueries[_currentFrameIndex]);
     }
@@ -63,40 +66,48 @@ void GpuTime_Dx11::End(ID3D11DeviceContext* context)
 
 std::optional<double> GpuTime_Dx11::ReadGpuTime(ID3D11DeviceContext* context)
 {
-    std::optional<double> elapsedTimeMs = std::nullopt;
-
     if (!_init || !context)
-        return elapsedTimeMs;
+        return std::nullopt;
 
-    // Read the oldest query in the ring buffer to ensure the GPU is finished with it
-    int readIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
+    if (_idleReads >= MAX_IDLE_READS)
+        _lastTime.reset();
+    else
+        _idleReads++;
 
-    if (_trigger[readIndex])
+    // Newest first, the ones older than a finished one aren't needed anymore
+    bool found = false;
+
+    for (int age = 0; age < QUERY_BUFFER_COUNT; age++)
     {
-        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjointData;
+        const int index = (_currentFrameIndex + QUERY_BUFFER_COUNT - age) % QUERY_BUFFER_COUNT;
 
-        if (context->GetData(_disjointQueries[readIndex], &disjointData, sizeof(disjointData), 0) == S_OK)
+        if (!_trigger[index])
+            continue;
+
+        if (found)
         {
-            if (!disjointData.Disjoint && disjointData.Frequency > 0)
-            {
-                UINT64 startTime = 0;
-                UINT64 endTime = 0;
-
-                if (context->GetData(_startQueries[readIndex], &startTime, sizeof(UINT64), 0) == S_OK &&
-                    context->GetData(_endQueries[readIndex], &endTime, sizeof(UINT64), 0) == S_OK)
-                {
-                    if (endTime >= startTime)
-                    {
-                        elapsedTimeMs = (endTime - startTime) / static_cast<double>(disjointData.Frequency) * 1000.0;
-                    }
-                }
-            }
+            _trigger[index] = false;
+            continue;
         }
 
-        _trigger[readIndex] = false;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjointData {};
+        UINT64 startTime = 0;
+        UINT64 endTime = 0;
+        constexpr UINT flags = D3D11_ASYNC_GETDATA_DONOTFLUSH;
+
+        if (context->GetData(_disjointQueries[index], &disjointData, sizeof(disjointData), flags) != S_OK ||
+            context->GetData(_startQueries[index], &startTime, sizeof(startTime), flags) != S_OK ||
+            context->GetData(_endQueries[index], &endTime, sizeof(endTime), flags) != S_OK)
+        {
+            continue;
+        }
+
+        _trigger[index] = false;
+        found = true;
+
+        if (!disjointData.Disjoint && disjointData.Frequency > 0 && endTime >= startTime)
+            _lastTime = (endTime - startTime) / static_cast<double>(disjointData.Frequency) * 1000.0;
     }
 
-    _currentFrameIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
-
-    return elapsedTimeMs;
+    return _lastTime;
 }

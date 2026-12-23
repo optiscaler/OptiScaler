@@ -83,14 +83,15 @@ void Clear()
     _instances.clear();
 }
 
-static void ReadGpuTimesInternal(ID3D12CommandQueue* queue, ID3D11DeviceContext* context, bool vulkan)
+static void ReadGpuTimesInternal(ID3D12CommandQueue* queue, ID3D11DeviceContext* context, bool vulkan,
+                                 std::optional<DetailedGpuTime> frameGenTime = std::nullopt)
 {
     auto& state = State::Instance();
     std::lock_guard lock(_mutex);
 
     const auto active = ActiveLocked();
     bool canRead = false;
-    bool anyNew = false;
+    bool anyTime = false;
 
     for (auto instance : active)
     {
@@ -115,24 +116,21 @@ static void ReadGpuTimesInternal(ID3D12CommandQueue* queue, ID3D11DeviceContext*
         canRead = true;
 
         const auto time = feature->ReadUpscalerTime(source);
-        if (!time.has_value())
+
+        // filter out possibly wrong measured high values
+        if (!time.has_value() || time.value() >= 100.0)
             continue;
 
         feature->ReadDetailedGpuTimes(source, instance->detailedTimes);
-
-        // filter out possibly wrong measured high values
-        if (time.value() < 100.0)
-        {
-            instance->gpuTime = time;
-            anyNew = true;
-        }
+        instance->gpuTime = time;
+        anyTime = true;
     }
 
     if (!canRead)
         return;
 
     double combined = 0.0;
-    state.detailedGpuTimes.clear();
+    std::vector<DetailedGpuTime> detailedTimes;
 
     for (size_t i = 0; i < active.size(); i++)
     {
@@ -143,21 +141,27 @@ static void ReadGpuTimesInternal(ID3D12CommandQueue* queue, ID3D11DeviceContext*
             if (active.size() > 1)
                 time.instance = (uint32_t) i + 1;
 
-            state.detailedGpuTimes.push_back(std::move(time));
+            detailedTimes.push_back(std::move(time));
         }
     }
 
-    if (anyNew)
+    if (frameGenTime.has_value())
+        detailedTimes.push_back(std::move(frameGenTime.value()));
+
+    // The menu can be rendering on another thread
+    std::lock_guard timesLock(state.frameTimeMutex);
+    state.detailedGpuTimes = std::move(detailedTimes);
+
+    if (anyTime)
     {
-        std::lock_guard timesLock(state.frameTimeMutex);
         state.upscaleTimes.push_back(combined);
         state.upscaleTimes.pop_front();
     }
 }
 
-void ReadGpuTimes(ID3D12CommandQueue* queue, ID3D11DeviceContext* context)
+void ReadGpuTimes(ID3D12CommandQueue* queue, ID3D11DeviceContext* context, std::optional<DetailedGpuTime> frameGenTime)
 {
-    ReadGpuTimesInternal(queue, context, false);
+    ReadGpuTimesInternal(queue, context, false, std::move(frameGenTime));
 }
 
 void ReadGpuTimesVk() { ReadGpuTimesInternal(nullptr, nullptr, true); }

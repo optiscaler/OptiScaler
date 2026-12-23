@@ -32,7 +32,9 @@ void Clear();
 
 // Once per present. Reads the features the given object fits, the queue is for native D3D12 ones and the context for
 // D3D11 ones (w/Dx12 included). Combined time of the active ones goes to State's upscaleTimes.
-void ReadGpuTimes(ID3D12CommandQueue* queue, ID3D11DeviceContext* context);
+// frameGenTime is listed after the upscalers.
+void ReadGpuTimes(ID3D12CommandQueue* queue, ID3D11DeviceContext* context,
+                  std::optional<DetailedGpuTime> frameGenTime = std::nullopt);
 void ReadGpuTimesVk();
 
 // Once per present, also ticks currentFeature when it wasn't evaluated yet

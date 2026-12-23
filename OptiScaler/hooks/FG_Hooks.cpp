@@ -1662,10 +1662,12 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
         else if (state.swapchainInteropApi == SwapchainInteropApi::None && currentCommandQueue != nullptr &&
                  state.currentFeature != nullptr)
         {
-            UpscalerInstances::ReadGpuTimes(currentCommandQueue, nullptr);
+            std::optional<DetailedGpuTime> fgTime;
 
             if (auto fgGpuTime = fg->ReadGpuTime(currentCommandQueue))
-                state.detailedGpuTimes.emplace_back(DetailedGpuTime { fg->Name(), fgGpuTime.value(), false });
+                fgTime = DetailedGpuTime { fg->Name(), fgGpuTime.value(), false };
+
+            UpscalerInstances::ReadGpuTimes(currentCommandQueue, nullptr, std::move(fgTime));
         }
     }
 

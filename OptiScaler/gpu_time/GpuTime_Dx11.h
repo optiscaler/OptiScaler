@@ -7,12 +7,17 @@
 
 class GpuTime_Dx11
 {
-    static constexpr int QUERY_BUFFER_COUNT = 3;
+    static constexpr int QUERY_BUFFER_COUNT = 8;
+    // The pass doesn't run anymore after this many reads without a Start, generated frames read too
+    static constexpr int MAX_IDLE_READS = 30;
 
     std::array<ID3D11Query*, QUERY_BUFFER_COUNT> _disjointQueries {};
     std::array<ID3D11Query*, QUERY_BUFFER_COUNT> _startQueries {};
     std::array<ID3D11Query*, QUERY_BUFFER_COUNT> _endQueries {};
     std::array<bool, QUERY_BUFFER_COUNT> _trigger {};
+
+    std::optional<double> _lastTime;
+    int _idleReads = 0;
 
     int _currentFrameIndex = 0;
     bool _init = false;
@@ -24,7 +29,7 @@ class GpuTime_Dx11
     void Start(ID3D11DeviceContext* context);
     void End(ID3D11DeviceContext* context);
 
-    // Call this once per frame. It will return the elapsed time from (QUERY_BUFFER_COUNT - 1) frames ago.
+    // Time of the newest finished run, the same one until the next finishes. Empty when the pass doesn't run.
     std::optional<double> ReadGpuTime(ID3D11DeviceContext* context);
 };
 

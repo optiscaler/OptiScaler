@@ -3018,7 +3018,7 @@ void MenuCommon::UpdateFrameTimeAverages(RenderMenuContext& ctx)
         }
 
         float lastFT = static_cast<float>(state.frameTimes.empty() ? 0.0f : state.frameTimes.back());
-        float lastUT = static_cast<float>(state.upscaleTimes.empty() ? 0.0f : state.upscaleTimes.back());
+        float lastUT = static_cast<float>(state.LastUpscalerTime());
 
         if (!fgOutputPresentRate.TakeIntervals([](double ms) { gFrameTimes.Push(static_cast<float>(ms)); }))
             gFrameTimes.Push(lastFT);
@@ -3331,7 +3331,7 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             summed.frameTime += frameTime;
             summed.averageFrameTime += averageFrameTime;
             summed.lastFrameTime += state.frameTimes.empty() ? 0.0 : state.frameTimes.back();
-            summed.lastUpscalerTime += state.upscaleTimes.empty() ? 0.0 : state.upscaleTimes.back();
+            summed.lastUpscalerTime += state.LastUpscalerTime();
             summed.averageUpscalerTime += averageUpscalerFT;
             summedFrames++;
 
@@ -11437,13 +11437,13 @@ void MenuCommon::RenderUpscalerTimeGraph(RenderMenuContext& ctx)
     // Combined time of all the active upscalers
     if (ctx.upscalers.size() > 1)
     {
-        ImGui::Text("Upscalers (%zu): %.2fms (avg: %.2fms)", ctx.upscalers.size(), state.upscaleTimes.back(),
+        ImGui::Text("Upscalers (%zu): %.2fms (avg: %.2fms)", ctx.upscalers.size(), state.LastUpscalerTime(),
                     averageUpscalerFT);
         ShowTooltip(UpscalerListTooltip(ctx.upscalers).c_str());
     }
     else
     {
-        ImGui::Text("Upscaler GPU time: %.2fms (avg: %.2fms)", state.upscaleTimes.back(), averageUpscalerFT);
+        ImGui::Text("Upscaler GPU time: %.2fms (avg: %.2fms)", state.LastUpscalerTime(), averageUpscalerFT);
     }
 
     PlotLinesWithRange(
@@ -11489,7 +11489,13 @@ void MenuCommon::RenderShaderTimes(RenderMenuContext& ctx)
     auto& state = ctx.state;
     auto& currentFeature = ctx.currentFeature;
 
-    if (!IsUpscalerActive(currentFeature) || state.detailedGpuTimes.empty())
+    std::vector<DetailedGpuTime> detailedTimes;
+    {
+        std::lock_guard lock(state.frameTimeMutex);
+        detailedTimes = state.detailedGpuTimes;
+    }
+
+    if (!IsUpscalerActive(currentFeature) || detailedTimes.empty())
         return;
 
     SectionTitle("Per shader GPU times");
@@ -11499,7 +11505,7 @@ void MenuCommon::RenderShaderTimes(RenderMenuContext& ctx)
         bool hasExtra = false;
         uint32_t lastInstance = 0;
 
-        for (auto& [name, time, includedInUpscalerTime, instance] : state.detailedGpuTimes)
+        for (auto& [name, time, includedInUpscalerTime, instance] : detailedTimes)
         {
             if (!includedInUpscalerTime)
             {
@@ -11544,7 +11550,7 @@ void MenuCommon::RenderShaderTimes(RenderMenuContext& ctx)
             ImGui::TextDisabled("Extra shaders:");
             ImGui::TableNextColumn();
             ImGui::TextDisabled("");
-            for (auto& [name, time, includedInUpscalerTime, instance] : state.detailedGpuTimes)
+            for (auto& [name, time, includedInUpscalerTime, instance] : detailedTimes)
             {
                 if (includedInUpscalerTime)
                     continue;

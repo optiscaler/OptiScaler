@@ -457,7 +457,14 @@ class State
     double presentFrameTime = 0.0;
     // Time the game's last present to the FG swapchain took, with the FPS limiter's sleep (V-Sync, a full queue)
     double lastFGPresentMs = 0.0;
+    // For upscaleTimes and detailedGpuTimes, with FG they are updated on a different thread than the menu's
     std::mutex frameTimeMutex;
+
+    double LastUpscalerTime()
+    {
+        std::lock_guard lock(frameTimeMutex);
+        return upscaleTimes.empty() ? 0.0 : upscaleTimes.back();
+    }
 
     // Opti checking if everything is setup correctly on game launch
     // Takes effect up to the first time Opti can show anything on the screen

@@ -42,6 +42,17 @@ GpuTime_Dx12::GpuTime_Dx12(ID3D12Device* device)
         return;
     }
 
+    void* mapped = nullptr;
+    result = _readbackBuffer->Map(0, nullptr, &mapped);
+
+    if (result != S_OK || mapped == nullptr)
+    {
+        LOG_ERROR("Map error: {:X}", (UINT) result);
+        return;
+    }
+
+    _timestamps = static_cast<const volatile UINT64*>(mapped);
+
     _init = true;
 }
 
@@ -53,74 +64,81 @@ GpuTime_Dx12::~GpuTime_Dx12()
 
 void GpuTime_Dx12::Start(ID3D12GraphicsCommandList* cmdList)
 {
-    if (_init && _queryHeap != nullptr)
-    {
-        _currentFrameIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
+    if (!_init)
+        return;
 
-        cmdList->EndQuery(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, _currentFrameIndex * 2);
-    }
+    std::lock_guard lock(_mutex);
+
+    _currentFrameIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
+    _idleReads = 0;
+
+    auto& slot = _slots[_currentFrameIndex];
+    slot.pending = false;
+    slot.oldStart = _timestamps[_currentFrameIndex * 2];
+    slot.oldEnd = _timestamps[_currentFrameIndex * 2 + 1];
+
+    cmdList->EndQuery(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, _currentFrameIndex * 2);
 }
 
 void GpuTime_Dx12::End(ID3D12GraphicsCommandList* cmdList)
 {
-    if (_init && _queryHeap != nullptr)
-    {
-        cmdList->EndQuery(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, _currentFrameIndex * 2 + 1);
+    if (!_init)
+        return;
 
-        cmdList->ResolveQueryData(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, _currentFrameIndex * 2, 2, _readbackBuffer,
-                                  _currentFrameIndex * 2 * sizeof(UINT64));
+    std::lock_guard lock(_mutex);
 
-        _trigger[_currentFrameIndex] = true;
-    }
+    cmdList->EndQuery(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, _currentFrameIndex * 2 + 1);
+
+    cmdList->ResolveQueryData(_queryHeap, D3D12_QUERY_TYPE_TIMESTAMP, _currentFrameIndex * 2, 2, _readbackBuffer,
+                              _currentFrameIndex * 2 * sizeof(UINT64));
+
+    _slots[_currentFrameIndex].pending = true;
 }
 
 std::optional<double> GpuTime_Dx12::ReadGpuTime(ID3D12CommandQueue* commandQueue)
 {
-    std::optional<double> elapsedTimeMs = std::nullopt;
+    if (!_init || commandQueue == nullptr)
+        return std::nullopt;
 
-    if (!_init || _queryHeap == nullptr || _readbackBuffer == nullptr)
-        return elapsedTimeMs;
+    std::lock_guard lock(_mutex);
 
-    // Try to read the previous frame's timestamps
-    uint32_t previousFrameIndex = (_currentFrameIndex + 1) % QUERY_BUFFER_COUNT;
+    if (_idleReads >= MAX_IDLE_READS)
+        _lastTime.reset();
+    else
+        _idleReads++;
 
-    if (!_trigger[previousFrameIndex])
-        return elapsedTimeMs;
+    // Newest first, the ones older than a finished one aren't needed anymore
+    bool found = false;
 
-    UINT64* timestampData {};
-
-    // Tell it which timestamps we will be reading
-    D3D12_RANGE readRange = { previousFrameIndex * 2 * sizeof(UINT64), (previousFrameIndex * 2 + 2) * sizeof(UINT64) };
-    _readbackBuffer->Map(0, &readRange, reinterpret_cast<void**>(&timestampData));
-
-    // CPU doesn't write anything
-    D3D12_RANGE writeRange = { 0, 0 };
-
-    if (timestampData != nullptr)
+    for (int age = 0; age < QUERY_BUFFER_COUNT; age++)
     {
-        // Get the GPU timestamp frequency (ticks per second)
-        UINT64 gpuFrequency;
-        commandQueue->GetTimestampFrequency(&gpuFrequency);
+        const int index = (_currentFrameIndex + QUERY_BUFFER_COUNT - age) % QUERY_BUFFER_COUNT;
+        auto& slot = _slots[index];
 
-        // Calculate elapsed time in milliseconds
-        UINT64 startTime = timestampData[previousFrameIndex * 2];
-        UINT64 endTime = timestampData[previousFrameIndex * 2 + 1];
+        if (!slot.pending)
+            continue;
 
-        if (endTime < startTime)
+        if (found)
         {
-            _readbackBuffer->Unmap(0, &writeRange);
-            return elapsedTimeMs;
+            slot.pending = false;
+            continue;
         }
 
-        elapsedTimeMs = (endTime - startTime) / static_cast<double>(gpuFrequency) * 1000.0;
-    }
-    else
-    {
-        LOG_WARN("timestampData is null!");
+        const UINT64 startTime = _timestamps[index * 2];
+        const UINT64 endTime = _timestamps[index * 2 + 1];
+
+        if (startTime == slot.oldStart || endTime == slot.oldEnd)
+            continue;
+
+        slot.pending = false;
+        found = true;
+
+        // Ticks per second
+        UINT64 gpuFrequency = 0;
+
+        if (endTime >= startTime && commandQueue->GetTimestampFrequency(&gpuFrequency) == S_OK && gpuFrequency > 0)
+            _lastTime = (endTime - startTime) / static_cast<double>(gpuFrequency) * 1000.0;
     }
 
-    _readbackBuffer->Unmap(0, &writeRange);
-    _trigger[previousFrameIndex] = false;
-
-    return elapsedTimeMs;
+    return _lastTime;
 }
