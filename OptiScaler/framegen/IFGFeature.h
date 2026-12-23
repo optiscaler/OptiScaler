@@ -58,11 +58,12 @@ class IFGFeature
     float _cameraFar[BUFFER_COUNT] = {};
     float _cameraVFov[BUFFER_COUNT] = {};
     float _cameraAspectRatio[BUFFER_COUNT] = {};
-    float _cameraPosition[BUFFER_COUNT][3] {}; ///< The camera position in world space
-    float _cameraUp[BUFFER_COUNT][3] {};       ///< The camera up normalized vector in world space.
-    float _cameraRight[BUFFER_COUNT][3] {};    ///< The camera right normalized vector in world space.
-    float _cameraForward[BUFFER_COUNT][3] {};  ///< The camera forward normalized vector in world space.
-    uint32_t _cameraSeq[BUFFER_COUNT] = {};    ///< CameraLatch sequence number of the camera, 0 = none
+    float _cameraPosition[BUFFER_COUNT][3] {};     ///< The camera position in world space
+    float _cameraUp[BUFFER_COUNT][3] {};           ///< The camera up normalized vector in world space.
+    float _cameraRight[BUFFER_COUNT][3] {};        ///< The camera right normalized vector in world space.
+    float _cameraForward[BUFFER_COUNT][3] {};      ///< The camera forward normalized vector in world space.
+    float _cameraWarpPosition[BUFFER_COUNT][3] {}; ///< For the reprojection, see PublishRenderedCamera
+    uint32_t _cameraSeq[BUFFER_COUNT] = {};        ///< CameraLatch sequence number of the camera, 0 = none
     float _meterFactor[BUFFER_COUNT] = {};
     double _ftDelta[BUFFER_COUNT] = {};
     UINT64 _interpolationWidth[BUFFER_COUNT] = {};
@@ -181,8 +182,11 @@ class IFGFeature
 
     // A rendered frame's camera for the reprojection: the sequence number of the matching game thread camera (UeCamera,
     // CameraScan) or of the camera published to CameraLatch. CameraLatch::renderedSeq finds it again by the camera
+    // warpPosition: gets the position to compare with the published cameras, cameraPosition unless the game's
+    // positions don't follow the camera
     static uint32_t PublishRenderedCamera(const float cameraPosition[3], const float cameraUp[3],
-                                          const float cameraRight[3], const float cameraForward[3], bool live = false);
+                                          const float cameraRight[3], const float cameraForward[3], bool live = false,
+                                          float* warpPosition = nullptr);
 
     void SetFrameTimeDelta(double delta, int index = -1);
     void SetReset(UINT reset, int index = -1);

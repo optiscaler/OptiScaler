@@ -229,38 +229,47 @@ CameraLatch::WaitStats CameraLatch::waitStats()
     return stats;
 }
 
-void CameraLatch::rememberRendered(const float position[3], const float forward[3], uint32_t seq)
+void CameraLatch::rememberRendered(const float position[3], const float forward[3], const float warpPosition[3],
+                                   uint32_t seq)
 {
-    if (seq == 0)
-        return;
-
     std::lock_guard<std::mutex> lock(renderedMutex);
 
     auto& entry = rendered[renderedNext];
     std::memcpy(entry.position, position, sizeof(entry.position));
     std::memcpy(entry.forward, forward, sizeof(entry.forward));
+    std::memcpy(entry.warpPosition, warpPosition, sizeof(entry.warpPosition));
     entry.seq = seq;
 
     renderedNext = (renderedNext + 1) % RenderedCount;
 }
 
-uint32_t CameraLatch::renderedSeq(const float position[3], const float forward[3])
+uint32_t CameraLatch::renderedSeq(const float position[3], const float forward[3], float warpPosition[3])
 {
     std::lock_guard<std::mutex> lock(renderedMutex);
 
-    // Newest first, a camera that stood still has the same values in several frames
+    const RenderedCamera* found = nullptr;
+
+    // Newest first, a camera that stood still has the same values in several frames. One with a number is preferred
     for (uint32_t i = 1; i <= RenderedCount; i++)
     {
         const auto& entry = rendered[(renderedNext + RenderedCount - i) % RenderedCount];
 
-        if (entry.seq != 0 && std::memcmp(entry.position, position, sizeof(entry.position)) == 0 &&
-            std::memcmp(entry.forward, forward, sizeof(entry.forward)) == 0)
-        {
-            return entry.seq;
-        }
+        if (std::memcmp(entry.position, position, sizeof(entry.position)) != 0 ||
+            std::memcmp(entry.forward, forward, sizeof(entry.forward)) != 0)
+            continue;
+
+        if (found == nullptr || entry.seq != 0)
+            found = &entry;
+
+        if (entry.seq != 0)
+            break;
     }
 
-    return 0;
+    if (found == nullptr)
+        return 0;
+
+    std::memcpy(warpPosition, found->warpPosition, sizeof(found->warpPosition));
+    return found->seq;
 }
 
 uint32_t CameraLatch::publish(const float position[3], const float right[3], const float up[3], const float forward[3],

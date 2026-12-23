@@ -239,26 +239,41 @@ void IFGFeature::SetCameraData(float cameraPosition[3], float cameraUp[3], float
     std::memcpy(_cameraRight[index], cameraRight, 3 * sizeof(float));
     std::memcpy(_cameraForward[index], cameraForward, 3 * sizeof(float));
 
-    _cameraSeq[index] = PublishRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, live);
+    _cameraSeq[index] =
+        PublishRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, live, _cameraWarpPosition[index]);
 }
 
 uint32_t IFGFeature::PublishRenderedCamera(const float cameraPosition[3], const float cameraUp[3],
-                                           const float cameraRight[3], const float cameraForward[3], bool live)
+                                           const float cameraRight[3], const float cameraForward[3], bool live,
+                                           float* warpPosition)
 {
     auto& latch = CameraLatch::getInstance();
 
     // While Unreal's game thread camera is the publisher, the frame only gets the number of its matched sample
     uint32_t seq = 0;
+    float position[3];
+    std::memcpy(position, cameraPosition, sizeof(position));
 
-    // The same while a camera found in the game's memory is the publisher; it also learns from every rendered camera
-    if (!UeCamera::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq) &&
-        !CameraScan::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq))
+    if (!UeCamera::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq, position))
     {
-        // Reaches the GPU right away, a frame that is presented later can be warped to it
-        seq = latch.publish(cameraPosition, cameraRight, cameraUp, cameraForward, live);
+        // The same while a camera found in the game's memory is the publisher; it also learns from every rendered
+        // camera. It publishes in the space of the render-time positions
+        if (CameraScan::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq))
+        {
+            std::memcpy(position, cameraPosition, sizeof(position));
+        }
+        else
+        {
+            // Reaches the GPU right away, a frame that is presented later can be warped to it
+            seq = latch.publish(position, cameraRight, cameraUp, cameraForward, live);
+        }
     }
 
-    latch.rememberRendered(cameraPosition, cameraForward, seq);
+    latch.rememberRendered(cameraPosition, cameraForward, position, seq);
+
+    if (warpPosition != nullptr)
+        std::memcpy(warpPosition, position, sizeof(position));
+
     return seq;
 }
 
@@ -380,14 +395,14 @@ void IFGFeature::FilloutReprojectionData(FilloutData& data, int fIndex)
     std::memcpy(data.cameraRight, _cameraRight[fIndex], 3 * sizeof(float));
     std::memcpy(data.cameraForward, _cameraForward[fIndex], 3 * sizeof(float));
     std::memcpy(data.cameraPrevForward, _cameraForward[previousIndex], 3 * sizeof(float));
-    std::memcpy(data.cameraPosition, _cameraPosition[fIndex], 3 * sizeof(float));
+    std::memcpy(data.cameraPosition, _cameraWarpPosition[fIndex], 3 * sizeof(float));
     data.cameraNear = _cameraNear[fIndex];
     data.cameraFar = _cameraFar[fIndex];
 
     data.hasPrevCamera = _frameCount > 1;
     std::memcpy(data.cameraPrevUp, _cameraUp[previousIndex], 3 * sizeof(float));
     std::memcpy(data.cameraPrevRight, _cameraRight[previousIndex], 3 * sizeof(float));
-    std::memcpy(data.cameraPrevPosition, _cameraPosition[previousIndex], 3 * sizeof(float));
+    std::memcpy(data.cameraPrevPosition, _cameraWarpPosition[previousIndex], 3 * sizeof(float));
 
     data.frameId = _frameCount;
     data.reset = _reset[fIndex] != 0;

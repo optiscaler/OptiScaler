@@ -138,7 +138,8 @@ struct ObjectArrayLayout
     uint32_t numChunksOffset = 0x1C;
     uint32_t perChunk = 65536;
     uint32_t itemSize = 0x18;
-    uint32_t indexOffset = 0x0C; // UObjectBase::InternalIndex, found together with the array
+    uint32_t objectOffset = 0x00; // FUObjectItem::Object
+    uint32_t indexOffset = 0x0C;  // UObjectBase::InternalIndex, found together with the array
 };
 
 class Objects

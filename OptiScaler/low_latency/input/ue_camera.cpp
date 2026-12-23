@@ -146,6 +146,8 @@ const char* PositionsName(uecam::CameraMatcher::Positions positions)
         return "verified";
     case uecam::CameraMatcher::Positions::Contradicted:
         return "contradicted";
+    case uecam::CameraMatcher::Positions::GameThread:
+        return "from the game thread, the rendered ones don't follow the camera";
     default:
         return "unknown";
     }
@@ -177,7 +179,7 @@ class Reader
 
     // Matching and publishing: render thread, sampler, and the resolver when the camera manager changes
     std::mutex matchMutex;
-    uecam::CameraSource source { &PublishToLatch, nullptr };
+    uecam::CameraSource source { &PublishToLatch, nullptr, true };
 
     // Written by the resolver before cameraManager is set and not changed after, read by the sampler
     uecam::ObjectArrayLayout objectLayout;
@@ -853,7 +855,7 @@ void UeCamera::OnReprojectionFrame()
 }
 
 bool UeCamera::OnRenderedCamera(const float position[3], const float up[3], const float right[3],
-                                const float forward[3], uint32_t& seq)
+                                const float forward[3], uint32_t& seq, float warpPosition[3])
 {
     Reader* reader = g_reader.load(std::memory_order_acquire);
 
@@ -873,8 +875,15 @@ bool UeCamera::OnRenderedCamera(const float position[3], const float up[3], cons
                          reader->cameraManager.load(std::memory_order_relaxed) != 0 &&
                          reader->Wanted(GetTickCount64()) && !g_externalCamera.load();
 
-    const auto result = reader->source.OnRendered(position, up, right, forward, allowed);
     const auto& matcher = reader->source.Matcher();
+    const auto previousPositions = matcher.PositionState();
+    const auto result = reader->source.OnRendered(position, up, right, forward, allowed);
+
+    if (matcher.PositionState() != previousPositions)
+        LOG_INFO("UE game thread camera: positions {}", PositionsName(matcher.PositionState()));
+
+    if (allowed && result.match.hasPosition)
+        std::memcpy(warpPosition, result.match.position, sizeof(result.match.position));
 
     // Stopped publishing: a present waiting for the next game thread camera stops waiting
     if (result.transition < 0)

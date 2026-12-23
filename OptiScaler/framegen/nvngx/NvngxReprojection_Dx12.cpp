@@ -590,7 +590,12 @@ void StartSet(Host& host, ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Paramete
 
     // Whoever gave the camera published it already (IFGFeature::PublishRenderedCamera), the evaluate only has its
     // values. Not found: no game camera for this frame, the mouse still works
-    data.renderedCameraSeq = CameraLatch::getInstance().renderedSeq(data.cameraPosition, data.cameraForward);
+    // The position to compare with the published cameras comes with it, the game's own may not follow the camera
+    data.renderedCameraSeq =
+        CameraLatch::getInstance().renderedSeq(data.cameraPosition, data.cameraForward, data.cameraPosition);
+
+    if (!host.hasPrevious)
+        std::memcpy(data.cameraPrevPosition, data.cameraPosition, sizeof(data.cameraPrevPosition));
 
     // A newer camera can still come. The latch reads it when the GPU runs it, so the queue that presents waits for it
     // where there is one on this device, the evaluate itself otherwise
