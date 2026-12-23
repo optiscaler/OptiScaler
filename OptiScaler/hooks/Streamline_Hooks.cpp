@@ -1899,6 +1899,15 @@ void* StreamlineHooks::hkdlssg_slGetPluginFunction(PFN_slGetPluginFunction origi
         return &hkdlssg_slOnPluginLoad;
     }
 
+    // A plugin shared with the game (driver OTA override) is also OptiScaler's own Streamline's plugin.
+    // OptiScaler's calls get the originals, the game specific hooks and pointers below are only for the game's.
+    if (StreamlineProxy::IsInitializingOnCurrentThread() &&
+        (strcmp(functionName, "slDLSSGSetOptions") == 0 || strcmp(functionName, "slDLSSGGetState") == 0))
+    {
+        LOG_DEBUG("Returning the original {} to OptiScaler's own Streamline", functionName);
+        return original(functionName);
+    }
+
     if (strcmp(functionName, "slDLSSGSetOptions") == 0)
     {
         o_slDLSSGSetOptions = (decltype(&slDLSSGSetOptions)) original(functionName);

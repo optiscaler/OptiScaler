@@ -360,6 +360,9 @@ class StreamlineProxy
     // actually initialized by this interposer, after the device has been set.
     static bool BindActiveFeatures()
     {
+        // Resolving the plugin functions is OptiScaler's own call, a shared OTA plugin must hand out the originals
+        ScopedInitThread initScope;
+
         bool ok = true;
         auto& state = State::Instance();
         ok &= ResolveActiveFeature(sl::kFeatureDLSS_G, "slDLSSGSetOptions", _slDLSSGSetOptions, state.optiSlDLSSG);
