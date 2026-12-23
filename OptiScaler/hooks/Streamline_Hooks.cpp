@@ -1216,6 +1216,14 @@ bool StreamlineHooks::hkdlssg_slOnPluginLoad(sl::param::IParameters* params, con
 {
     LOG_FUNC();
 
+    // OptiScaler's own Streamline is loading a plugin that is shared with the game (driver OTA override).
+    // It gets the plugin's own answer, without the game specific SystemCaps and JSON changes below.
+    if (StreamlineProxy::IsInitializingOnCurrentThread())
+    {
+        LOG_DEBUG("Called during OptiScaler's Streamline init, skipping the game specific changes");
+        return o_dlssg_slOnPluginLoad != nullptr && o_dlssg_slOnPluginLoad(params, loaderJSON, pluginJSON);
+    }
+
     // TODO: do it better than "static" and hoping for the best
     static std::string config;
 
@@ -1246,12 +1254,8 @@ bool StreamlineHooks::hkdlssg_slOnPluginLoad(sl::param::IParameters* params, con
         return result;
     }
 
-    // Kill the DLSSG streamline swapchain hooks (never during OptiScaler's own Streamline init)
-    if (StreamlineProxy::IsInitializingOnCurrentThread())
-    {
-        LOG_WARN("hkdlssg_slOnPluginLoad called during OptiScaler's Streamline init; keeping DLSS-G hooks intact");
-    }
-    else if (State::Instance().activeFgInput == FGInput::DLSSG || State::Instance().activeFgOutput == FGOutput::DLSSG)
+    // Kill the DLSSG streamline swapchain hooks
+    if (State::Instance().activeFgInput == FGInput::DLSSG || State::Instance().activeFgOutput == FGOutput::DLSSG)
     {
         if (configJson.contains("/hooks"_json_pointer))
             configJson["hooks"].clear();
