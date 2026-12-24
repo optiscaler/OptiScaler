@@ -100,6 +100,11 @@ void LatencyFlex2::set_sleep_mode(SleepMode* sleep_mode)
     if (sleep_mode_known && is_enabled() == applied_enabled && *sleep_mode == this->sleep_mode)
         return;
 
+    // Force State keeps it on when the input turns it off, a frame the input left without its last markers would hold
+    // up the later ones. Off and on again starts without it.
+    if (lfx2 != nullptr && applied_enabled && low_latency_enabled && !sleep_mode->low_latency_enabled)
+        lfx2->set_sleep_mode(false, 0);
+
     low_latency_enabled = sleep_mode->low_latency_enabled;
     this->sleep_mode = *sleep_mode;
     sleep_mode_known = true;
