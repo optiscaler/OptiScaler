@@ -482,8 +482,18 @@ bool InputCommon::update_low_latency_tech(IUnknown* pDevice, API api, std::optio
         for (auto& id : last_marker_frame_ids)
             id = 0;
 
-        if (auto current_tech = currently_active_tech.load())
+        // LatencyFleX 2 restarts: it would stay on explicit pacing for an input without all the markers, and wait for
+        // the rest of the previous input's last frame
+        if (activeOutput == LowLatencyMode::LatencyFlex2)
+        {
+            std::scoped_lock lock(create_tech_mutex);
+            deinit_current_tech();
+            activeOutput = LowLatencyMode::None;
+        }
+        else if (auto current_tech = currently_active_tech.load())
+        {
             apply_sleep_mode(current_tech.get()); // Restore any potential sleep mode
+        }
     }
 
     // The output runs on the active input's device, another API's device can't start it. OptiScaler's frame
