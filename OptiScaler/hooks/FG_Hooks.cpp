@@ -52,8 +52,7 @@ static HANDLE presentFenceEvent = nullptr;
 static bool IsOwnDLSSGSwapchain(IUnknown* swapchain)
 {
     const auto& state = State::Instance();
-    return swapchain != nullptr && state.activeFgOutput == FGOutput::DLSSG &&
-           swapchain == state.currentFGSwapchain;
+    return swapchain != nullptr && state.activeFgOutput == FGOutput::DLSSG && swapchain == state.currentFGSwapchain;
 }
 
 static bool _forcedHdrForXeFG = false;

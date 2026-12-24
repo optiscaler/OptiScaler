@@ -832,9 +832,8 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
                 return false;
             }
 
-            auto result =
-                StreamlineProxy::Call(StreamlineProxy::SetTagForFrame(), *_frameToken, _viewport, &resourceTag, 1,
-                                      fResource->cmdList);
+            auto result = StreamlineProxy::Call(StreamlineProxy::SetTagForFrame(), *_frameToken, _viewport,
+                                                &resourceTag, 1, fResource->cmdList);
             LOG_DEBUG("SetTagForFrame, frameId: {}, type: {} result: {} ({})", frameId, magic_enum::enum_name(type),
                       magic_enum::enum_name(result), (int32_t) result);
 

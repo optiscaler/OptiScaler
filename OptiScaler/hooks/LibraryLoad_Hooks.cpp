@@ -1123,9 +1123,7 @@ void LibraryLoadHooks::CheckModulesInMemory()
     // Check after each loader lookup, and again after any path lookup or hook mutex acquisition.
     // If a scope completed in the meantime, its tracked modules are visible before the count reaches zero.
     const auto canHookGameModule = [](HMODULE module) -> bool
-    {
-        return module != nullptr && !DeferStreamlineScan() && !State::Instance().IsTrackedOptiSlModule(module);
-    };
+    { return module != nullptr && !DeferStreamlineScan() && !State::Instance().IsTrackedOptiSlModule(module); };
 
     if (!StreamlineHooks::isInterposerHooked())
     {
