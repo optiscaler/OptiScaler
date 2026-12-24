@@ -451,6 +451,9 @@ void Lfx2Device::swapchain_present()
     if (self->api == Api::D3D12)
     {
         self->dx12_end_implicit_frame();
+
+        std::scoped_lock guard(self->lock);
+        self->log_stats();
     }
     else if (State::Instance().swapchainInteropApi == SwapchainInteropApi::Dx11wDx12 && self->uses_implicit_frames())
     {

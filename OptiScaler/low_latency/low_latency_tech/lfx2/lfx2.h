@@ -57,7 +57,7 @@ struct Stats
     std::atomic_uint32_t frames_started = 0; // SIMULATION_START markers
     std::atomic_uint32_t frames_timed = 0;   // Frames the GPU timing ended with submissions
     std::atomic_uint32_t frames_untimed = 0; // Ended without any, or without their begin
-    std::atomic_uint32_t submissions = 0;    // Timed submissions, of a frame or not
+    std::atomic_uint32_t submissions = 0;    // Timed submissions, of a frame or not. All of them on D3D12
     std::atomic_uint32_t frame_submissions = 0;
     std::atomic_uint64_t gpu_ns = 0; // The timed frames' GPU duration, GPU active time and queueing delay
     std::atomic_uint64_t gpu_active_ns = 0;

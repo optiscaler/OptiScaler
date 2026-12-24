@@ -174,9 +174,12 @@ bool Dx12Context::build_timestamp_list(const Queue& queue, uint32_t index, ID3D1
 Dx12SubmitAux Dx12Context::before_submit(ID3D12CommandQueue* queue)
 {
     std::scoped_lock lock(mutex);
+    stats.submissions++;
 
     if (!has_current_frame)
         return {};
+
+    stats.frame_submissions++;
 
     auto timing = get_queue(queue);
 
@@ -369,6 +372,7 @@ void Dx12Context::process_end_frame(const FramePtr& frame)
     if (!tracker || !same_frame(tracker->frame, frame))
     {
         tracker.reset();
+        stats.frames_untimed++;
         LOG_DEBUG("LFX2: Frame ended without a matching begin");
         return;
     }
@@ -377,6 +381,14 @@ void Dx12Context::process_end_frame(const FramePtr& frame)
     {
         frame->mark(SECTION_GPU, MarkType::End, *tracker->end_ts);
         frame->set_inv_throughput(SECTION_GPU, tracker->duration);
+
+        stats.frames_timed++;
+        stats.gpu_ns += tracker->duration;
+        stats.queue_delay_ns += tracker->queuing_delay.value_or(0);
+    }
+    else
+    {
+        stats.frames_untimed++;
     }
 
     if (tracker->queuing_delay)
