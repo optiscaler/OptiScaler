@@ -182,7 +182,7 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
         _sharpness = RCAS_Common::LimiterSharpness(_sharpness);
 #endif
 
-    if (_sharpness == 0.0f)
+    if (_sharpness == 0.0f && !RCAS_Common::TextureBoostActive())
         useRcas = false;
 
     // Need RCAS for MAS

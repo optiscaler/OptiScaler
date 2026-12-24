@@ -46,6 +46,9 @@ class RCAS_Common
     // The OptiSharpenModel setting, 0 - 3
     static int OptiModelSetting();
 
+    // OptiSharpen B50-E1's texture boost is on, it works without sharpness too
+    static bool TextureBoostActive();
+
     static const char* OptiVariantName(OptiVariant InVariant);
     // The preset of the variant's shader (OPTI_MODEL): Crisp (D10 export) and B50-E1 (nv4p2_e1 export) are Model 1
     static constexpr int OptiModel(OptiVariant InVariant)
@@ -149,6 +152,8 @@ class RCAS_Common
         int MotionWidth;
         int MotionHeight;
         int IsHdr;
+
+        float TextureStrength; // Only the OptiSharpen B50-E1 shaders have it
     };
 
     // Dx11 and Vulkan reuse the constant buffers of the other shaders

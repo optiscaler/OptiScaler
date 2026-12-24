@@ -604,6 +604,9 @@ bool Config::Reload(std::filesystem::path iniPath)
             if (auto setting = readInt("CAS", "OptiSharpenDebugView"); setting.has_value())
                 OptiSharpenDebugView.set_from_config(std::clamp(setting.value(), 0, 2));
 
+            if (auto setting = readFloat("CAS", "OptiSharpenTexture"); setting.has_value())
+                OptiSharpenTexture.set_from_config(std::clamp(setting.value(), 0.0f, 3.0f));
+
 #ifdef OPTI_LIMITER_TEST
             if (auto setting = readInt("CAS", "LimiterPreset"); setting.has_value())
                 LimiterPreset.set_from_config(std::clamp(setting.value(), 0, 2));
@@ -1850,6 +1853,8 @@ bool Config::SaveIni()
         ini.SetValue("CAS", "OptiSharpenModel", GetIntValue(Instance()->OptiSharpenModel.value_for_config()).c_str());
         ini.SetValue("CAS", "OptiSharpenDebugView",
                      GetIntValue(Instance()->OptiSharpenDebugView.value_for_config()).c_str());
+        ini.SetValue("CAS", "OptiSharpenTexture",
+                     GetFloatValue(Instance()->OptiSharpenTexture.value_for_config()).c_str());
 
 #ifdef OPTI_LIMITER_TEST
         ini.SetValue("CAS", "LimiterPreset", GetIntValue(Instance()->LimiterPreset.value_for_config()).c_str());

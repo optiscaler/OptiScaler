@@ -123,7 +123,7 @@ bool IFeature_Vk::Evaluate(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Parameter* InP
         _sharpness = RCAS_Common::LimiterSharpness(_sharpness);
 #endif
 
-    if (_sharpness == 0.0f)
+    if (_sharpness == 0.0f && !RCAS_Common::TextureBoostActive())
         useRcas = false;
 
     if (!useRcas && (Config::Instance()->MotionSharpnessEnabled.value_or_default() &&

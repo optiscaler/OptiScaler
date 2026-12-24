@@ -27,9 +27,7 @@
 #include <low_latency/input/camera_scan.h>
 #include <low_latency/input/ue_camera.h>
 #include <shaders/reproject/CameraLatch.h>
-#ifdef OPTI_LIMITER_TEST
 #include <shaders/rcas/RCAS_Common.h>
-#endif
 #include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 #include <framegen/flipmeter/FlipMeterFG_Vk.h>
 #include <framegen/flipmeter/FlipMeterSwapChain.h>
@@ -8289,6 +8287,20 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                                 "Trained on rendered scenes including Sponza and Bistro,\n"
                                 "using supersampled reference images.");
 
+#ifndef OPTI_LIMITER_TEST // The limiter test shaders have no texture boost
+                    if (optiModel == (int) OptiVariant::B50)
+                    {
+                        float texture = config->OptiSharpenTexture.value_or_default();
+                        if (ImGui::SliderFloat("Texture Strength", &texture, 0.0f, 3.0f, "%.2f",
+                                               ImGuiSliderFlags_AlwaysClamp))
+                            config->OptiSharpenTexture = texture;
+
+                        ShowTooltip("Brings out fine texture on top of the sharpening.\n"
+                                    "Doesn't depend on Strength, it also works when that's 0.\n\n"
+                                    "0 is off, 1.5 is light, 2.9 is strong.");
+                    }
+#endif
+
 #ifdef OPTI_LIMITER_TEST
                     if (RCAS_Common::LimiterTestActive())
                     {
@@ -8334,6 +8346,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                     {
                         config->OptiSharpenModel.reset();
                         config->OptiSharpenDebugView.reset();
+                        config->OptiSharpenTexture.reset();
                     }
                 }
             }

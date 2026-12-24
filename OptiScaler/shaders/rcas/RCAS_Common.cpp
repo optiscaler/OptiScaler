@@ -30,6 +30,16 @@ int RCAS_Common::OptiModelSetting()
     return std::clamp(Config::Instance()->OptiSharpenModel.value_or_default(), 0, (int) OptiVariant::Count - 1);
 }
 
+bool RCAS_Common::TextureBoostActive()
+{
+    auto config = Config::Instance();
+
+    // RcasEnabled false is "Upscaler's default", unset is the shader for XeSS and DLSS
+    return config->RcasEnabled.value_or(true) &&
+           config->SharpnessShader.value_or_default() == SharpenShader::OptiSharpen &&
+           OptiModelSetting() == (int) OptiVariant::B50 && config->OptiSharpenTexture.value_or_default() > 0.0f;
+}
+
 #ifdef OPTI_LIMITER_TEST
 bool RCAS_Common::LimiterTestActive()
 {
@@ -132,6 +142,7 @@ void RCAS_Common::FillMotionConstants(InternalConstantsBaba& OutConstants, const
         static_assert(OptiModel(OptiVariant::Rich) == 0);
         OutConstants.Model = OptiModel((OptiVariant) _optiModel);
         OutConstants.ViewMode = Config::Instance()->OptiSharpenDebugView.value_or_default();
+        OutConstants.TextureStrength = Config::Instance()->OptiSharpenTexture.value_or_default();
 #ifdef OPTI_LIMITER_TEST
         // LimiterPreset of the opti_sharpen_*_b50_limiters.hlsl shaders, the other models ignore it
         OutConstants.EdgeResponse = (float) Config::Instance()->LimiterPreset.value_or_default();
