@@ -53,6 +53,15 @@ class RCAS_Common
         return InVariant == OptiVariant::B50 || InVariant == OptiVariant::Crisp ? 1 : 0;
     }
 
+#ifdef OPTI_LIMITER_TEST
+    static constexpr const char* LimiterPresetNames[3] = { "PRODUCTION", "LOW-P OFF", "ALL OFF" };
+
+    // OptiSharpen B50-E1 is selected, the only model with limiter presets
+    static bool LimiterTestActive();
+    // The active preset's own sharpness, or InSharpness when B50-E1 isn't selected
+    static float LimiterSharpness(float InSharpness);
+#endif
+
   protected:
     // Called by Dispatch with the shader it runs, after the fallbacks
     void SetTimedShader(SharpenShader InShader, OptiVariant InVariant = OptiVariant::Natural);

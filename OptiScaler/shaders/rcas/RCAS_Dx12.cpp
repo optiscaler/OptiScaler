@@ -11,6 +11,9 @@
 #include "precompile/opti_sharpen_fp16p_natural_Shader.h"
 #include "precompile/opti_sharpen_fp16p_b50_Shader.h"
 #include "precompile/opti_sharpen_fp16p_rich_Shader.h"
+#ifdef OPTI_LIMITER_TEST
+#include "precompile/opti_sharpen_fp16p_b50_limiters_Shader.h"
+#endif
 
 #include "shaders/OPTI_SHARPEN_FP16P_Shader.h"
 #include "shaders/OPTI_SHARPEN_NV4P2_B50_FP16P_Shader.h"
@@ -128,6 +131,17 @@ bool RCAS_Dx12::EnsureNeuralPipeline(SharpenShader InShader, OptiVariant InVaria
     // Don't try to compile it again every frame
     if (failed || _device == nullptr)
         return false;
+
+#ifdef OPTI_LIMITER_TEST
+    // Always the precompiled one, the embedded source has no presets
+    if (isOpti && InVariant == OptiVariant::B50)
+    {
+        LOG_INFO("[{0}] Creating OptiSharpen (B50-E1) limiter test shader", _name);
+        failed = !CreateComputePipeline(_device, &pipelineState, opti_sharpen_fp16p_b50_limiters_cso,
+                                        sizeof(opti_sharpen_fp16p_b50_limiters_cso), nullptr);
+        return !failed;
+    }
+#endif
 
     const void* bytecode = baba_neural_sharpen_cso;
     size_t bytecodeSize = sizeof(baba_neural_sharpen_cso);

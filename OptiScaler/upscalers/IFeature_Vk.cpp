@@ -118,6 +118,11 @@ bool IFeature_Vk::Evaluate(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Parameter* InP
     if (!useRcas)
         useRcas = Config::Instance()->RcasEnabled.value_or_default();
 
+#ifdef OPTI_LIMITER_TEST
+    if (useRcas)
+        _sharpness = RCAS_Common::LimiterSharpness(_sharpness);
+#endif
+
     if (_sharpness == 0.0f)
         useRcas = false;
 

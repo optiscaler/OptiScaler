@@ -30,6 +30,24 @@ int RCAS_Common::OptiModelSetting()
     return std::clamp(Config::Instance()->OptiSharpenModel.value_or_default(), 0, (int) OptiVariant::Count - 1);
 }
 
+#ifdef OPTI_LIMITER_TEST
+bool RCAS_Common::LimiterTestActive()
+{
+    return Config::Instance()->SharpnessShader.value_or_default() == SharpenShader::OptiSharpen &&
+           OptiModelSetting() == (int) OptiVariant::B50;
+}
+
+float RCAS_Common::LimiterSharpness(float InSharpness)
+{
+    if (!LimiterTestActive())
+        return InSharpness;
+
+    auto config = Config::Instance();
+    return config->LimiterSharpness[config->LimiterPreset.value_or_default()].value_or(
+        config->Sharpness.value_or_default());
+}
+#endif
+
 const char* RCAS_Common::OptiVariantName(OptiVariant InVariant)
 {
     static const char* names[] = { "Natural", "B50-E1", "Crisp", "GT-16-Rich" };
@@ -114,6 +132,10 @@ void RCAS_Common::FillMotionConstants(InternalConstantsBaba& OutConstants, const
         static_assert(OptiModel(OptiVariant::Rich) == 0);
         OutConstants.Model = OptiModel((OptiVariant) _optiModel);
         OutConstants.ViewMode = Config::Instance()->OptiSharpenDebugView.value_or_default();
+#ifdef OPTI_LIMITER_TEST
+        // LimiterPreset of the opti_sharpen_*_b50_limiters.hlsl shaders, the other models ignore it
+        OutConstants.EdgeResponse = (float) Config::Instance()->LimiterPreset.value_or_default();
+#endif
     }
     else
     {

@@ -177,6 +177,11 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
     if (!useRcas)
         useRcas = Config::Instance()->RcasEnabled.value_or_default();
 
+#ifdef OPTI_LIMITER_TEST
+    if (useRcas)
+        _sharpness = RCAS_Common::LimiterSharpness(_sharpness);
+#endif
+
     if (_sharpness == 0.0f)
         useRcas = false;
 
