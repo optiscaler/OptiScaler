@@ -38,6 +38,9 @@ class FGHooks
     // their Vulkan swapchain's present mode
     static void ApplyForcedVsync(IDXGISwapChain* pSwapChain, UINT& SyncInterval, UINT& Flags);
 
+    // Streamline's own DLSS-G present queue, when it differs from the game's
+    static bool IsDedicatedDLSSGPresentQueue(ID3D12CommandQueue* queue);
+
   private:
     using PFN_Present = rewrite_signature<decltype(&IDXGISwapChain::Present)>::type;
     using PFN_Present1 = rewrite_signature<decltype(&IDXGISwapChain1::Present1)>::type;
@@ -109,7 +112,6 @@ class FGHooks
 
     // Kept, released and old swapchains with the queues, to find who still owns the window
     static void LogFGSwapchainState(const char* stage, ID3D12CommandQueue* cq);
-    static bool IsDedicatedDLSSGPresentQueue(ID3D12CommandQueue* queue);
 
     static HRESULT hkSetFullscreenState(IDXGISwapChain* This, BOOL Fullscreen, IDXGIOutput* pTarget);
     static HRESULT hkGetFullscreenDesc(IDXGISwapChain1* This, DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pDesc);
