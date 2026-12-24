@@ -1246,7 +1246,10 @@ static void CheckWorkingMode()
     {
         State::Instance().postCodes |= PostCode::SlPluginsAlreadyInMemory;
         LOG_WARN("sl.dlss_g.dll already in memory");
-        StreamlineHooks::hookDlssg(slDlssg);
+        std::unique_lock lockDlssg(StreamlineHooks::mutexHookDlssg, std::try_to_lock);
+        std::unique_lock lockLocalDlssg(StreamlineHooks::mutexHookLocalDlssg, std::try_to_lock);
+        if (lockDlssg.owns_lock() && lockLocalDlssg.owns_lock())
+            StreamlineHooks::hookDlssg(slDlssg);
     }
 
     HMODULE slReflex = nullptr;

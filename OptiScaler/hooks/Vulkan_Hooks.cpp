@@ -299,19 +299,21 @@ static thread_local bool _inFGCall = false;
 
 struct ScopedFGCall
 {
-    ScopedFGCall() { _inFGCall = true; }
-    ~ScopedFGCall() { _inFGCall = false; }
+    ScopedFGCall() : previous(_inFGCall) { _inFGCall = true; }
+    ~ScopedFGCall() { _inFGCall = previous; }
+
+  private:
+    bool previous;
 };
 
 // FFX's and Streamline's swapchains call the driver through these hooks, those go straight to it.
 // Streamline's DLSSG also presents the generated frames from its own thread.
 static bool FromFGOutput(void* returnAddress)
 {
-    if (_inFGCall)
+    if (_inFGCall || StreamlineProxy::IsOwnCallOnCurrentThread())
         return true;
 
-    auto& state = State::Instance();
-    return state.optiSlInterposer != nullptr && state.IsOptiStreamlineModule(Util::GetCallerModule(returnAddress));
+    return State::Instance().IsExclusiveOptiStreamlineModule(Util::GetCallerModule(returnAddress));
 }
 
 // FG outputs present the real and the generated frames through this
@@ -401,18 +403,6 @@ static bool ForgetPassThroughSwapchain(VkDevice device, VkSwapchainKHR swapchain
 {
     std::scoped_lock lock(_passThroughSwapchainsMutex);
     return std::erase(_passThroughSwapchains, std::pair(device, swapchain)) > 0;
-}
-
-// OptiScaler's Streamline calls the driver's swapchain functions directly. Overlays like RTSS hook the same ones on top
-// of OptiScaler, through them its calls, also those from its own present thread, would look like the game's.
-static PFN_vkVoidFunction StreamlineSwapchainFunction(const char* pName, void* returnAddress)
-{
-    auto func = VulkanHooks::OriginalSwapchainFunction(pName);
-
-    if (func == nullptr || !State::Instance().IsOptiStreamlineModule(Util::GetCallerModule(returnAddress)))
-        return nullptr;
-
-    return func;
 }
 
 // VK_NV_low_latency2's sleep signals a timeline semaphore
@@ -571,6 +561,38 @@ static void hkvkSetHdrMetadataEXT(VkDevice device, uint32_t swapchainCount, cons
 static VkResult hkvkWaitForPresentKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t presentId, uint64_t timeout);
 static VkResult hkvkWaitForPresent2KHR(VkDevice device, VkSwapchainKHR swapchain,
                                        const VkPresentWait2InfoKHR* pPresentWait2Info);
+
+// Streamline may cache these pointers before its plugin becomes shared with the game.
+// Bypass overlay detours but decide ownership at invocation, not at proc-address lookup.
+static PFN_vkVoidFunction StreamlineSwapchainFunction(const char* pName, void* returnAddress)
+{
+    if (VulkanHooks::OriginalSwapchainFunction(pName) == nullptr ||
+        (!StreamlineProxy::IsOwnCallOnCurrentThread() &&
+         !State::Instance().IsOptiStreamlineModule(Util::GetCallerModule(returnAddress))))
+    {
+        return nullptr;
+    }
+
+    if (std::strcmp(pName, "vkCreateSwapchainKHR") == 0)
+        return (PFN_vkVoidFunction) hkvkCreateSwapchainKHR;
+
+    if (std::strcmp(pName, "vkDestroySwapchainKHR") == 0)
+        return (PFN_vkVoidFunction) hkvkDestroySwapchainKHR;
+
+    if (std::strcmp(pName, "vkGetSwapchainImagesKHR") == 0)
+        return (PFN_vkVoidFunction) hkvkGetSwapchainImagesKHR;
+
+    if (std::strcmp(pName, "vkAcquireNextImageKHR") == 0)
+        return (PFN_vkVoidFunction) hkvkAcquireNextImageKHR;
+
+    if (std::strcmp(pName, "vkQueuePresentKHR") == 0)
+        return (PFN_vkVoidFunction) hkvkQueuePresentKHR;
+
+    if (std::strcmp(pName, "vkSetHdrMetadataEXT") == 0)
+        return (PFN_vkVoidFunction) hkvkSetHdrMetadataEXT;
+
+    return nullptr;
+}
 
 // Swapchain calls coming from dxvk/vkd3d-proton's DXGI based modules
 // For those the menu is drawn on the DXGI swapchain instead
@@ -1969,11 +1991,17 @@ VALIDATE_HOOK(hkvkSetHdrMetadataEXT, PFN_vkSetHdrMetadataEXT)
 static void hkvkSetHdrMetadataEXT(VkDevice device, uint32_t swapchainCount, const VkSwapchainKHR* pSwapchains,
                                   const VkHdrMetadataEXT* pMetadata)
 {
+    if (FromFGOutput(_ReturnAddress()))
+    {
+        o_SetHdrMetadataEXT(device, swapchainCount, pSwapchains, pMetadata);
+        return;
+    }
+
     auto fg = State::Instance().currentVkFG;
 
     for (uint32_t i = 0; i < swapchainCount; i++)
     {
-        if (fg != nullptr && fg->OwnsSwapchain(pSwapchains[i]) && !FromFGOutput(_ReturnAddress()))
+        if (fg != nullptr && fg->OwnsSwapchain(pSwapchains[i]))
         {
             ScopedFGCall fgCall {};
             fg->SetHdrMetadata(device, pSwapchains[i], &pMetadata[i]);

@@ -31,7 +31,7 @@ void DLSSG_Common::Activate()
         ScopedOptiScalerReflex optiScalerCall {};
 
         if (StreamlineProxy::ReflexSetOptions() != nullptr)
-            StreamlineProxy::ReflexSetOptions()(reflexConst);
+            StreamlineProxy::Call(StreamlineProxy::ReflexSetOptions(), reflexConst);
 
         UpdateTarget();
         _isActive = true;
@@ -49,7 +49,8 @@ void DLSSG_Common::Deactivate()
         options.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
 
         if (StreamlineProxy::DLSSGSetOptions() != nullptr)
-            StreamlineProxy::DLSSGSetOptions()(_viewport, options); // Potential crash point on exit
+            // Potential crash point on exit
+            StreamlineProxy::Call(StreamlineProxy::DLSSGSetOptions(), _viewport, options);
 
         sl::ReflexOptions reflexConst = {};
         reflexConst.mode = sl::ReflexMode::eOff;
@@ -57,7 +58,7 @@ void DLSSG_Common::Deactivate()
         ScopedOptiScalerReflex optiScalerCall {};
 
         if (StreamlineProxy::ReflexSetOptions() != nullptr)
-            StreamlineProxy::ReflexSetOptions()(reflexConst);
+            StreamlineProxy::Call(StreamlineProxy::ReflexSetOptions(), reflexConst);
 
         _isActive = false;
     }
@@ -74,7 +75,8 @@ void DLSSG_Common::QueryState()
 {
     sl::DLSSGState dlssgState {};
     sl::DLSSGOptions dlssgOptions {};
-    if (StreamlineProxy::DLSSGGetState()(_viewport, dlssgState, &dlssgOptions) == sl::Result::eOk)
+    if (StreamlineProxy::Call(StreamlineProxy::DLSSGGetState(), _viewport, dlssgState, &dlssgOptions) ==
+        sl::Result::eOk)
     {
         _streamlineMaxInterpolationCount = dlssgState.numFramesToGenerateMax;
 
@@ -150,7 +152,7 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
         options.dynamicTargetFrameRate = config->FGDLSSGFramerateTargetDMFG.value_or_default();
     }
 
-    auto dlssgSetOptionsResult = StreamlineProxy::DLSSGSetOptions()(_viewport, options);
+    auto dlssgSetOptionsResult = StreamlineProxy::Call(StreamlineProxy::DLSSGSetOptions(), _viewport, options);
 
     if (dlssgSetOptionsResult != sl::Result::eOk)
     {
@@ -167,7 +169,7 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
     reflexConst.useMarkersToOptimize = gameMarkersReachStreamline && ReflexHooks::gameIsSendingMarkers();
 
     ScopedOptiScalerReflex optiScalerCall {};
-    auto reflexSetOptionsResult = StreamlineProxy::ReflexSetOptions()(reflexConst);
+    auto reflexSetOptionsResult = StreamlineProxy::Call(StreamlineProxy::ReflexSetOptions(), reflexConst);
 
     if (reflexSetOptionsResult != sl::Result::eOk)
         LOG_ERROR("Couldn't set Reflex options, error: {}", magic_enum::enum_name(reflexSetOptionsResult));
@@ -279,7 +281,7 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
     constData.motionVectorsDilated = IsLowResMV() ? sl::Boolean::eFalse : sl::Boolean::eTrue;
     constData.motionVectorsJittered = IsJitteredMVs() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 
-    auto tokenResult = StreamlineProxy::GetNewFrameToken()(_frameToken, &frameId);
+    auto tokenResult = StreamlineProxy::Call(StreamlineProxy::GetNewFrameToken(), _frameToken, &frameId);
     if (tokenResult != sl::Result::eOk)
     {
         LOG_ERROR("GetNewFrameToken error: {} ({})", magic_enum::enum_name(tokenResult), (UINT) tokenResult);
@@ -287,7 +289,7 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
         return false;
     }
 
-    auto result = StreamlineProxy::SetConstants()(constData, *_frameToken, _viewport);
+    auto result = StreamlineProxy::Call(StreamlineProxy::SetConstants(), constData, *_frameToken, _viewport);
     if (result != sl::Result::eOk)
     {
         LOG_ERROR("SetConstants error: {} ({})", magic_enum::enum_name(result), (UINT) result);

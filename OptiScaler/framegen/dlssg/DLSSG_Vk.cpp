@@ -18,7 +18,7 @@ DLSSG_Vk::DLSSG_Vk() : IFGFeature_Vk(), DLSSG_Common(), IFGFeature()
     for (auto feature : { sl::kFeatureDLSS_G, sl::kFeatureReflex, sl::kFeaturePCL })
     {
         sl::FeatureRequirements requirements {};
-        if (StreamlineProxy::GetFeatureRequirements()(feature, requirements) != sl::Result::eOk)
+        if (StreamlineProxy::Call(StreamlineProxy::GetFeatureRequirements(), feature, requirements) != sl::Result::eOk)
             continue;
 
         _graphicsQueueCount += requirements.vkNumGraphicsQueuesRequired;
@@ -280,12 +280,13 @@ bool DLSSG_Vk::SetupStreamline(VkDevice device)
     if (!StreamlineProxy::SetVulkanInfo(info))
         return false;
 
-    _sl.createSwapchain = (PFN_vkCreateSwapchainKHR) getProc(_device, "vkCreateSwapchainKHR");
-    _sl.destroySwapchain = (PFN_vkDestroySwapchainKHR) getProc(_device, "vkDestroySwapchainKHR");
-    _sl.getSwapchainImages = (PFN_vkGetSwapchainImagesKHR) getProc(_device, "vkGetSwapchainImagesKHR");
-    _sl.acquireNextImage = (PFN_vkAcquireNextImageKHR) getProc(_device, "vkAcquireNextImageKHR");
-    _sl.queuePresent = (PFN_vkQueuePresentKHR) getProc(_device, "vkQueuePresentKHR");
-    _sl.setHdrMetadata = (PFN_vkSetHdrMetadataEXT) getProc(_device, "vkSetHdrMetadataEXT");
+    _sl.createSwapchain = (PFN_vkCreateSwapchainKHR) StreamlineProxy::Call(getProc, _device, "vkCreateSwapchainKHR");
+    _sl.destroySwapchain = (PFN_vkDestroySwapchainKHR) StreamlineProxy::Call(getProc, _device, "vkDestroySwapchainKHR");
+    _sl.getSwapchainImages =
+        (PFN_vkGetSwapchainImagesKHR) StreamlineProxy::Call(getProc, _device, "vkGetSwapchainImagesKHR");
+    _sl.acquireNextImage = (PFN_vkAcquireNextImageKHR) StreamlineProxy::Call(getProc, _device, "vkAcquireNextImageKHR");
+    _sl.queuePresent = (PFN_vkQueuePresentKHR) StreamlineProxy::Call(getProc, _device, "vkQueuePresentKHR");
+    _sl.setHdrMetadata = (PFN_vkSetHdrMetadataEXT) StreamlineProxy::Call(getProc, _device, "vkSetHdrMetadataEXT");
 
     _slDevice = _device;
     return true;
@@ -312,7 +313,7 @@ void DLSSG_Vk::ShowSurface(VkSurfaceKHR surface)
     VkSurfaceKHR shown = VK_NULL_HANDLE;
 
     VulkanHooks::existingSurface = surface;
-    createSurface(instance, &info, nullptr, &shown);
+    StreamlineProxy::Call(createSurface, instance, &info, nullptr, &shown);
     VulkanHooks::existingSurface = VK_NULL_HANDLE;
 
     // The driver made a new one, Streamline didn't go through the hooks
@@ -332,11 +333,12 @@ bool DLSSG_Vk::CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* 
         return false;
     }
 
-    StreamlineProxy::SetFeatureLoaded()(sl::kFeatureDLSS_G, true);
+    if (!StreamlineProxy::SetOwnFeatureLoaded(sl::kFeatureDLSS_G, true))
+        return false;
 
     ShowSurface(pCreateInfo->surface);
 
-    auto result = _sl.createSwapchain(device, pCreateInfo, pAllocator, pSwapchain);
+    auto result = StreamlineProxy::Call(_sl.createSwapchain, device, pCreateInfo, pAllocator, pSwapchain);
 
     if (result != VK_SUCCESS)
     {
@@ -380,20 +382,20 @@ bool DLSSG_Vk::DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain, const
         _swapchain = VK_NULL_HANDLE;
     }
 
-    _sl.destroySwapchain(device, swapchain, pAllocator);
+    StreamlineProxy::Call(_sl.destroySwapchain, device, swapchain, pAllocator);
     return true;
 }
 
 VkResult DLSSG_Vk::GetSwapchainImages(VkDevice device, VkSwapchainKHR swapchain, uint32_t* pSwapchainImageCount,
                                       VkImage* pSwapchainImages)
 {
-    return _sl.getSwapchainImages(device, swapchain, pSwapchainImageCount, pSwapchainImages);
+    return StreamlineProxy::Call(_sl.getSwapchainImages, device, swapchain, pSwapchainImageCount, pSwapchainImages);
 }
 
 VkResult DLSSG_Vk::AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, VkSemaphore semaphore,
                                     VkFence fence, uint32_t* pImageIndex)
 {
-    return _sl.acquireNextImage(device, swapchain, timeout, semaphore, fence, pImageIndex);
+    return StreamlineProxy::Call(_sl.acquireNextImage, device, swapchain, timeout, semaphore, fence, pImageIndex);
 }
 
 VkResult DLSSG_Vk::QueuePresent(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
@@ -406,19 +408,20 @@ VkResult DLSSG_Vk::QueuePresent(VkQueue queue, const VkPresentInfoKHR* pPresentI
     // The game's Vulkan Reflex markers don't reach this Streamline, DLSSG paces the generated frames with these
     sl::FrameToken* token = nullptr;
     auto frameId = (uint32_t) FrameCount();
-    const bool marked = active && StreamlineProxy::GetNewFrameToken()(token, &frameId) == sl::Result::eOk;
+    const bool marked =
+        active && StreamlineProxy::Call(StreamlineProxy::GetNewFrameToken(), token, &frameId) == sl::Result::eOk;
 
     ScopedOptiScalerReflex optiScalerCall {};
 
     if (marked)
-        StreamlineProxy::PCLSetMarker()(sl::PCLMarker::ePresentStart, *token);
+        StreamlineProxy::Call(StreamlineProxy::PCLSetMarker(), sl::PCLMarker::ePresentStart, *token);
 
-    auto result = _sl.queuePresent(queue, pPresentInfo);
+    auto result = StreamlineProxy::Call(_sl.queuePresent, queue, pPresentInfo);
 
     if (marked)
     {
-        StreamlineProxy::PCLSetMarker()(sl::PCLMarker::ePresentEnd, *token);
-        StreamlineProxy::ReflexSleep()(*token);
+        StreamlineProxy::Call(StreamlineProxy::PCLSetMarker(), sl::PCLMarker::ePresentEnd, *token);
+        StreamlineProxy::Call(StreamlineProxy::ReflexSleep(), *token);
     }
 
     return result;
@@ -427,7 +430,7 @@ VkResult DLSSG_Vk::QueuePresent(VkQueue queue, const VkPresentInfoKHR* pPresentI
 void DLSSG_Vk::SetHdrMetadata(VkDevice device, VkSwapchainKHR swapchain, const VkHdrMetadataEXT* pMetadata)
 {
     if (_sl.setHdrMetadata != nullptr)
-        _sl.setHdrMetadata(device, 1, &swapchain, pMetadata);
+        StreamlineProxy::Call(_sl.setHdrMetadata, device, 1, &swapchain, pMetadata);
 }
 
 void DLSSG_Vk::EvaluateState(FG_Constants& fgConstants)
@@ -568,7 +571,8 @@ bool DLSSG_Vk::TagResources(int fIndex)
 
         sl::ResourceTag tag { &slResource, bufferType, sl::ResourceLifecycle::eValidUntilPresent, &extent };
 
-        auto result = StreamlineProxy::SetTagForFrame()(*_frameToken, _viewport, &tag, 1, nullptr);
+        auto result =
+            StreamlineProxy::Call(StreamlineProxy::SetTagForFrame(), *_frameToken, _viewport, &tag, 1, nullptr);
 
         if (result != sl::Result::eOk)
         {
@@ -602,7 +606,7 @@ bool DLSSG_Vk::Shutdown()
     Disable();
 
     if (State::Instance().isShuttingDown && StreamlineProxy::Shutdown() != nullptr)
-        StreamlineProxy::Shutdown()();
+        StreamlineProxy::Call(StreamlineProxy::Shutdown());
 
     return true;
 }

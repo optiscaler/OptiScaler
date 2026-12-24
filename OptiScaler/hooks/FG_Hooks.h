@@ -109,6 +109,7 @@ class FGHooks
 
     // Kept, released and old swapchains with the queues, to find who still owns the window
     static void LogFGSwapchainState(const char* stage, ID3D12CommandQueue* cq);
+    static bool IsDedicatedDLSSGPresentQueue(ID3D12CommandQueue* queue);
 
     static HRESULT hkSetFullscreenState(IDXGISwapChain* This, BOOL Fullscreen, IDXGIOutput* pTarget);
     static HRESULT hkGetFullscreenDesc(IDXGISwapChain1* This, DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pDesc);

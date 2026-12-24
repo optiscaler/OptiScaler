@@ -276,25 +276,33 @@ class State
     std::optional<std::wstring> NVNGX_DLSSG_Path;
 
     // optis dlls
-    HMODULE optiSlInterposer = nullptr;
-    HMODULE optiSlCommon = nullptr;
-    HMODULE optiSlDLSSG = nullptr;
-    HMODULE optiSlReflex = nullptr;
-    HMODULE optiSlPCL = nullptr;
-    HMODULE optiSlLowLatencyVk = nullptr; // NvLowLatencyVk.dll, its Reflex calls on Vulkan go through it
-    HMODULE optiDLSSG = nullptr;
+    std::atomic<HMODULE> optiSlInterposer { nullptr };
+    std::atomic<HMODULE> optiSlCommon { nullptr };
+    std::atomic<HMODULE> optiSlDLSSG { nullptr };
+    std::atomic<HMODULE> optiSlReflex { nullptr };
+    std::atomic<HMODULE> optiSlPCL { nullptr };
+    std::atomic<HMODULE> optiSlLowLatencyVk { nullptr }; // NvLowLatencyVk.dll, its Reflex calls on Vulkan go through it
+    std::atomic<HMODULE> optiDLSSG { nullptr };
 
-    // One of the modules of OptiScaler's own Streamline (DLSSG output)
+    // Membership, not caller ownership: an image can be used by both Streamline instances.
     bool IsOptiStreamlineModule(HMODULE module) const
     {
-        return module != nullptr && optiSlInterposer != nullptr &&
-               (module == optiSlInterposer || module == optiSlCommon || module == optiSlDLSSG ||
-                module == optiSlReflex || module == optiSlPCL || module == optiSlLowLatencyVk || module == optiDLSSG);
+        if (module == nullptr || optiSlInterposer == nullptr)
+            return false;
+
+        if (module == optiSlInterposer || module == optiSlCommon || module == optiSlDLSSG || module == optiSlReflex ||
+            module == optiSlPCL || module == optiSlLowLatencyVk || module == optiDLSSG)
+        {
+            return true;
+        }
+
+        return IsTrackedOptiSlModule(module);
     }
 
     // Streamline modules loaded while OptiScaler's own Streamline was initializing, OTA plugins included.
     // Recorded at load time, so they are known as OptiScaler's before BindActiveFeatures sets the handles above.
     std::set<HMODULE> optiSlLoadedModules;
+    std::set<HMODULE> gameSlLoadedModules;
     mutable std::mutex optiSlLoadedModulesMutex;
 
     void TrackOptiSlModule(HMODULE module)
@@ -306,10 +314,44 @@ class State
         optiSlLoadedModules.insert(module);
     }
 
-    void ForgetOptiSlModule(HMODULE module)
+    // A game role is independent of whether the detour was successfully installed.
+    void TrackGameSlModule(HMODULE module)
+    {
+        if (module == nullptr)
+            return;
+
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        gameSlLoadedModules.insert(module);
+    }
+
+    bool IsTrackedGameSlModule(HMODULE module) const
+    {
+        if (module == nullptr)
+            return false;
+
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        return gameSlLoadedModules.contains(module);
+    }
+
+    bool IsExclusiveOptiStreamlineModule(HMODULE module) const
+    {
+        if (module == nullptr || optiSlInterposer == nullptr)
+            return false;
+
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        if (gameSlLoadedModules.contains(module))
+            return false;
+
+        return module == optiSlInterposer || module == optiSlCommon || module == optiSlDLSSG ||
+               module == optiSlReflex || module == optiSlPCL || module == optiSlLowLatencyVk || module == optiDLSSG ||
+               optiSlLoadedModules.contains(module);
+    }
+
+    void ForgetSlModule(HMODULE module)
     {
         std::scoped_lock lock(optiSlLoadedModulesMutex);
         optiSlLoadedModules.erase(module);
+        gameSlLoadedModules.erase(module);
     }
 
     void ClearOptiSlModules()

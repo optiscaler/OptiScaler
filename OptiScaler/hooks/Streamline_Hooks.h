@@ -153,7 +153,7 @@ class StreamlineHooks
     // Streamline can load a newer copy, reject it (e.g. OTA denylist) and keep using the older one,
     // so hooking a new copy must never remove the hook from a copy that is still loaded.
     // A slot is released only after the loader really unmapped its module (see onModuleFreed).
-    // Callers of hook* must hold the matching mutexHook* (same as before).
+    // Callers of hook* must hold the matching mutexHook* (both mutexHookDlssg and mutexHookLocalDlssg for DLSS-G).
     // A thread holding the loader lock can wait for a mutexHook*, so never take the loader lock while holding one:
     // no GetModuleHandle/GetModuleFileName/GetProcAddress/LoadLibrary, look those up before locking.
 
@@ -223,10 +223,11 @@ class StreamlineHooks
     {
         PFN_slGetPluginFunction original; // Detours trampoline after attach
         void* target;                     // slGetPluginFunction inside the plugin
-        HMODULE module;
+        std::atomic<HMODULE> module;      // Published for unlocked discovery/unload pre-checks
         size_t imageSize;
         std::wstring path;               // NT path of the mapped file (GetMappedFileNameW)
         uint8_t patchBytes[kPatchBytes]; // bytes at target right after attaching, to detect a fresh image
+        std::atomic<bool> shared;        // Dlssg/LocalDlssg module shared between game and OptiScaler
     };
 
     inline static PluginHookSlot pluginSlots[(size_t) SlPlugin::Count][kMaxPluginInstances];
@@ -235,6 +236,15 @@ class StreamlineHooks
     inline static void* hookedInterposerInit = nullptr;
     inline static std::wstring hookedInterposerPath;
     inline static uint8_t hookedInterposerPatch[kPatchBytes] {};
+
+    static constexpr SlPlugin dlssgPeer(SlPlugin plugin)
+    {
+        if (plugin == SlPlugin::Dlssg)
+            return SlPlugin::LocalDlssg;
+        if (plugin == SlPlugin::LocalDlssg)
+            return SlPlugin::Dlssg;
+        return SlPlugin::Count;
+    }
 
     static const char* pluginName(SlPlugin plugin);
     static std::mutex& pluginMutex(SlPlugin plugin);
@@ -250,7 +260,7 @@ class StreamlineHooks
     // One detour per slot, so each one knows which trampoline to call
     template <SlPlugin P, size_t I> static void* slotGetPluginFunction(const char* functionName);
     static void* dispatchGetPluginFunction(SlPlugin plugin, PFN_slGetPluginFunction original, const char* functionName,
-                                           void* caller);
+                                           void* caller, bool shared);
     static PFN_slGetPluginFunction slotDetour(SlPlugin plugin, size_t index);
 
     inline static sl::RenderAPI renderApi = sl::RenderAPI::eCount;
