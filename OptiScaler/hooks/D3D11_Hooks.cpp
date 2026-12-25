@@ -7,6 +7,7 @@
 #include <proxies/KernelBase_Proxy.h>
 
 #include <wrapped/wrapped_swapchain.h>
+#include <with_dx12/dx11_with_dx12_sc.h>
 
 #include <resource_tracking/ResTrack_dx11.h>
 
@@ -330,6 +331,27 @@ static HRESULT hkD3D11CreateDevice(IDXGIAdapter* pAdapter, D3D_DRIVER_TYPE Drive
     return result;
 }
 
+// The usual wrapper or the DX11 to DX12 interop one, which answers only for itself. Another wrapper around the interop
+// one would become the current swapchain: hudfix would miss the game's hudless, the menu would draw on both of them
+static bool IsWrappedByFactoryHooks(IDXGISwapChain* swapchain)
+{
+    WrappedIDXGISwapChain4* wrapped = nullptr;
+    if (swapchain->QueryInterface(IID_PPV_ARGS(&wrapped)) == S_OK)
+    {
+        wrapped->Release();
+        return true;
+    }
+
+    Dx11wDx12SC* interop = nullptr;
+    if (swapchain->QueryInterface(IID_PPV_ARGS(&interop)) == S_OK)
+    {
+        interop->Release();
+        return true;
+    }
+
+    return false;
+}
+
 VALIDATE_HOOK(hkD3D11CreateDeviceAndSwapChain, PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)
 static HRESULT hkD3D11CreateDeviceAndSwapChain(IDXGIAdapter* pAdapter, D3D_DRIVER_TYPE DriverType, HMODULE Software,
                                                UINT Flags, const D3D_FEATURE_LEVEL* pFeatureLevels, UINT FeatureLevels,
@@ -478,12 +500,9 @@ static HRESULT hkD3D11CreateDeviceAndSwapChain(IDXGIAdapter* pAdapter, D3D_DRIVE
     }
 
     // Factory hooks wrap it already, they don't make other windows' swapchains current
-    WrappedIDXGISwapChain4* wrapped = nullptr;
-    if (SUCCEEDED(result) && ppSwapChain != nullptr && *ppSwapChain != nullptr &&
-        (*ppSwapChain)->QueryInterface(IID_PPV_ARGS(&wrapped)) == S_OK)
+    if (SUCCEEDED(result) && ppSwapChain != nullptr && *ppSwapChain != nullptr && IsWrappedByFactoryHooks(*ppSwapChain))
     {
         LOG_DEBUG("Swapchain is wrapped by the factory hooks");
-        wrapped->Release();
     }
     else if (SUCCEEDED(result) && pSwapChainDesc != nullptr && ppSwapChain != nullptr && *ppSwapChain != nullptr &&
              ppDevice != nullptr && *ppDevice != nullptr)

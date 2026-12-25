@@ -287,6 +287,34 @@ static void CleanupRenderTargetDx11(bool shutDown)
     _isInited = false;
 }
 
+// A window can have a DX11 and a DX12 swapchain, but the menu has one renderer. The DX11 one draws with the game's
+// immediate context, which FG's present thread can't use, so the menu stays with the API that has it and moves to the
+// other one only when those presents stop
+static bool TakeMenu(bool dx11, HWND hWnd)
+{
+    // Another window's menu is released with its window, below in Present
+    if (!(dx11 ? _dx12Device : _dx11Device) || MenuOverlayBase::Handle() != hWnd)
+        return true;
+
+    if (_isInited && std::chrono::steady_clock::now() - _lastMenuPresent < std::chrono::seconds(1))
+        return false;
+
+    LOG_INFO("Menu moves to the {} swapchain of window {:X}", dx11 ? "DX11" : "DX12", (size_t) hWnd);
+
+    if (dx11)
+    {
+        CleanupRenderTargetDx12(true);
+        _dx12Device = false;
+    }
+    else
+    {
+        CleanupRenderTargetDx11(false);
+        _dx11Device = false;
+    }
+
+    return true;
+}
+
 static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
 {
     bool drawMenu = false;
@@ -786,8 +814,6 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
         return;
     }
 
-    _lastMenuPresent = std::chrono::steady_clock::now();
-
     ID3D12CommandQueue* cq = nullptr;
     ID3D11Device* device = nullptr;
     ID3D12Device* device12 = nullptr;
@@ -795,6 +821,13 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     // try to obtain directx objects and find the path
     if (pDevice->QueryInterface(IID_PPV_ARGS(&device)) == S_OK)
     {
+        if (!TakeMenu(true, hWnd))
+        {
+            LOG_TRACE("Menu is on the DX12 swapchain of window {:X}, skipping DX11 one", (size_t) hWnd);
+            device->Release();
+            return;
+        }
+
         if (!_dx11Device)
             LOG_DEBUG("D3D11Device captured");
 
@@ -802,6 +835,13 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     }
     else if (pDevice->QueryInterface(IID_PPV_ARGS(&cq)) == S_OK)
     {
+        if (!TakeMenu(false, hWnd))
+        {
+            LOG_TRACE("Menu is on the DX11 swapchain of window {:X}, skipping DX12 one", (size_t) hWnd);
+            cq->Release();
+            return;
+        }
+
         if (!_dx12Device)
             LOG_DEBUG("D3D12CommandQueue captured");
 
@@ -817,6 +857,8 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
             _dx12Device = true;
         }
     }
+
+    _lastMenuPresent = std::chrono::steady_clock::now();
 
     // Process window handle changed, update base
     if (MenuOverlayBase::Handle() != hWnd)
@@ -869,6 +911,10 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
             }
 
             CleanupRenderTargetDx12(true);
+
+            // DX11's cleanup keeps its renderer for the next DX11 swapchain
+            if (IsRendererBackend("imgui_impl_dx11"))
+                ImGui_ImplDX11_Shutdown(false);
 
             g_pd3dCommandQueue = cq;
             g_pd3dDeviceParam = device12;
