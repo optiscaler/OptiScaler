@@ -8,6 +8,7 @@
 #include <menu/menu_overlay_dx.h>
 #include <resource_tracking/ResTrack_dx12.h>
 
+#include <framegen/overlap/FGOverlapStreamlineHost_Dx12.h>
 #include <hooks/DxgiFactory_Hooks.h>
 
 #include <misc/DeferredRelease.h>
@@ -812,6 +813,8 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
                 LOG_ERROR("GetNewFrameToken error: {} ({})", magic_enum::enum_name(tokenResult), (UINT) tokenResult);
                 return false;
             }
+
+            FGOverlapStreamlineHost_Dx12::ReportTag(resourceTag);
 
             auto result =
                 StreamlineProxy::SetTagForFrame()(*_frameToken, _viewport, &resourceTag, 1, fResource->cmdList);

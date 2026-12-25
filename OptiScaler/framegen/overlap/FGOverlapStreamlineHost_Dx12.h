@@ -2,6 +2,8 @@
 
 #include "FGOverlap.h"
 
+#include <sl.h>
+
 // The host of the evaluates that come from a sl.dlss_g: the game's Streamline (FG Input DLSSG via Nvngx) and
 // OptiScaler's own (FG Output DLSSG). It's FGOverlap::CurrentHost() unless the flip meter made itself current.
 //
@@ -37,6 +39,18 @@ class FGOverlapStreamlineHost_Dx12 : public IFGOverlapHost
     void SetPlanned(const FGOverlapPlan& plan) override;
     void Evaluated(const FGOverlapEvaluate& evaluate) override;
     const char* WhyNoRelease(const FGOverlapPlan& plan) const override;
+
+    // Streamline hands images over in one of two ways (seen with 2.7.32, 2.14.1 and 2.14.16):
+    // - tagged eValidUntilPresent: the tagged image itself, still in the state of the tag (ReportTag)
+    // - any other lifecycle: a clone it made when the image was tagged, in COPY_DEST. The first set can still get the
+    //   tagged image, so it's told by the image and not by the lifecycle
+    // DLSSG.Backbuffer is its own copy, in COMMON until evaluate 1's list transitions it, after the capture list ran.
+    D3D12_RESOURCE_STATES SourceState(std::string_view parameter, ID3D12Resource* resource,
+                                      D3D12_COMMAND_LIST_TYPE listType, bool onCaptureList) const override;
+
+    // An image tagged for D3D12, by the game (FG Input DLSSG via Nvngx) or by OptiScaler (FG Output DLSSG). Any thread,
+    // also while FGOverlap is Off: a tag can stay in use for as long as the game doesn't replace it.
+    static void ReportTag(const sl::ResourceTag& tag);
 
     // DLSSGState::inputsProcessingCompletionFence as slDLSSGGetState gave it, any thread, right after the call. Only
     // compared with the fence B the hooks learned and logged, for the user: nothing depends on it. Unwrapped at once,

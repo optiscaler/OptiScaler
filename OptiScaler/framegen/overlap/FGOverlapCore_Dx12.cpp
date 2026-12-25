@@ -15,15 +15,15 @@
 
 namespace
 {
-// Images an evaluate reads, the generic capture copies these: the ones whose state the hosts vouch for
-// (IFGOverlapHost::InputState). The outputs (DLSSG.OutputInterpolated, OutputReal, OutputDisableInterpolation) are
-// written, they stay the caller's
-constexpr const char* GenericInputs[] = { "DLSSG.Backbuffer", "DLSSG.Depth", "DLSSG.MVecs", "DLSSG.HUDLess" };
+// Images an evaluate reads, the generic capture copies these: every one sl.dlss_g gives (2.7.32 to 2.14.16). The
+// outputs (DLSSG.OutputInterpolated, OutputReal, OutputDisableInterpolation) are written, they stay the caller's
+constexpr const char* GenericInputs[] = {
+    "DLSSG.Backbuffer", "DLSSG.Depth",   "DLSSG.MVecs",  "DLSSG.HUDLess",
+    "DLSSG.UI",         "DLSSG.UIAlpha", "DLSSG.NoWarp", "DLSSG.BidirectionalDistortionField",
+};
 
-// Images an evaluate may read too, in states nothing tells: a set that has one gets no generic capture, a copy taken in
-// a guessed state would be wrong and the provider would read the caller's image beside the game's next frame
-constexpr const char* UnknownStateInputs[] = { "DLSSG.UI", "DLSSG.UIAlpha", "DLSSG.NoWarp",
-                                               "DLSSG.BidirectionalDistortionField" };
+// The inputs from here on are only copied for providers that read them (IFGNvngx::readsExtraInputs)
+constexpr size_t FirstExtraInput = 4;
 
 constexpr size_t InputCount = std::size(GenericInputs);
 constexpr uint32_t Slots = FGOverlapCore_Dx12::GenericSlots;
@@ -234,9 +234,10 @@ bool EnsureCopy(ID3D12Device* device, ID3D12Resource* source, D3D12_RESOURCE_STA
     return true;
 }
 
-// The generic capture of the set into list: every input of the parameters into the next slot's copies
-bool Snapshot(FeatureState& state, ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* parameters,
-              const IFGOverlapHost* host, std::string& error)
+// The generic capture of the set into list, the host's capture list or evaluate 1's own: every input of the parameters
+// into the next slot's copies
+bool Snapshot(FeatureState& state, ID3D12GraphicsCommandList* list, bool onCaptureList, bool extraInputs,
+              NVSDK_NGX_Parameter* parameters, const IFGOverlapHost* host, std::string& error)
 {
     Microsoft::WRL::ComPtr<ID3D12Device> device;
 
@@ -252,52 +253,44 @@ bool Snapshot(FeatureState& state, ID3D12GraphicsCommandList* list, NVSDK_NGX_Pa
         state.device = device.Get();
     }
 
-    // DropDisabledInputs ran already, what's left is read
-    for (const auto name : UnknownStateInputs)
+    struct Copied
     {
-        ID3D12Resource* resource = nullptr;
-
-        if (parameters->Get(name, &resource) == NVSDK_NGX_Result_Success && resource != nullptr)
-        {
-            error = std::format("{} is given, its state isn't known", name);
-            return false;
-        }
-    }
+        ID3D12Resource* copy = nullptr;
+        ID3D12Resource* source = nullptr;
+        D3D12_RESOURCE_STATES copyState {};
+    };
 
     state.slot = (state.slot + 1) % Slots;
 
     std::vector<D3D12_RESOURCE_BARRIER> before;
     std::vector<D3D12_RESOURCE_BARRIER> after;
-    std::vector<std::pair<ID3D12Resource*, ID3D12Resource*>> pairs;
+    std::vector<Copied> copied;
     ID3D12Resource* substitutes[InputCount] {};
 
-    for (size_t i = 0; i < InputCount; i++)
+    // DropDisabledInputs ran already, what's left is read
+    for (size_t i = 0; i < (extraInputs ? InputCount : FirstExtraInput); i++)
     {
         ID3D12Resource* source = nullptr;
 
         if (parameters->Get(GenericInputs[i], &source) != NVSDK_NGX_Result_Success || source == nullptr)
             continue;
 
-        const auto inputState = host->InputState(GenericInputs[i]);
+        // The provider gets the copy in the state it expects the input in, whatever state the caller's image is in
+        const auto copyState = host->InputState(GenericInputs[i]);
 
-        // Two names for one image (HUDLess given as the backbuffer): one copy, one transition each way in the batches
-        if (auto same = std::ranges::find(pairs, source, &std::pair<ID3D12Resource*, ID3D12Resource*>::second);
-            same != pairs.end())
+        // Two names for one image (HUDLess given as the backbuffer): one copy per state it's expected in, and one
+        // transition of the image each way in the batches
+        const bool sourceSeen = std::ranges::contains(copied, source, &Copied::source);
+
+        if (auto same = std::ranges::find_if(copied, [&](const Copied& other)
+                                             { return other.source == source && other.copyState == copyState; });
+            same != copied.end())
         {
-            const auto first = std::ranges::find(substitutes, same->first) - std::begin(substitutes);
-
-            if (host->InputState(GenericInputs[first]) != inputState)
-            {
-                error = std::format("{} and {} are one image the host hands over in two states", GenericInputs[first],
-                                    GenericInputs[i]);
-                return false;
-            }
-
-            substitutes[i] = same->first;
+            substitutes[i] = same->copy;
             continue;
         }
 
-        // The DLSSG inputs are textures, a buffer's state can't be told from the host's
+        // The DLSSG inputs are textures
         if (source->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
         {
             error = std::format("{} is a buffer", GenericInputs[i]);
@@ -306,30 +299,33 @@ bool Snapshot(FeatureState& state, ID3D12GraphicsCommandList* list, NVSDK_NGX_Pa
 
         auto& copy = state.copies[i][state.slot];
 
-        if (!EnsureCopy(state.device, source, inputState, copy))
+        if (!EnsureCopy(state.device, source, copyState, copy))
         {
             error = std::format("no copy of {} could be made", GenericInputs[i]);
             return false;
         }
 
-        if (inputState != D3D12_RESOURCE_STATE_COPY_SOURCE)
+        const auto sourceState = host->SourceState(GenericInputs[i], source, list->GetType(), onCaptureList);
+
+        if (!sourceSeen && (sourceState & D3D12_RESOURCE_STATE_COPY_SOURCE) == 0)
         {
             before.push_back(
-                CD3DX12_RESOURCE_BARRIER::Transition(source, inputState, D3D12_RESOURCE_STATE_COPY_SOURCE));
-            after.push_back(CD3DX12_RESOURCE_BARRIER::Transition(source, D3D12_RESOURCE_STATE_COPY_SOURCE, inputState));
+                CD3DX12_RESOURCE_BARRIER::Transition(source, sourceState, D3D12_RESOURCE_STATE_COPY_SOURCE));
+            after.push_back(
+                CD3DX12_RESOURCE_BARRIER::Transition(source, D3D12_RESOURCE_STATE_COPY_SOURCE, sourceState));
         }
 
-        if (inputState != D3D12_RESOURCE_STATE_COPY_DEST)
+        if (copyState != D3D12_RESOURCE_STATE_COPY_DEST)
         {
-            before.push_back(CD3DX12_RESOURCE_BARRIER::Transition(copy, inputState, D3D12_RESOURCE_STATE_COPY_DEST));
-            after.push_back(CD3DX12_RESOURCE_BARRIER::Transition(copy, D3D12_RESOURCE_STATE_COPY_DEST, inputState));
+            before.push_back(CD3DX12_RESOURCE_BARRIER::Transition(copy, copyState, D3D12_RESOURCE_STATE_COPY_DEST));
+            after.push_back(CD3DX12_RESOURCE_BARRIER::Transition(copy, D3D12_RESOURCE_STATE_COPY_DEST, copyState));
         }
 
-        pairs.emplace_back(copy, source);
+        copied.push_back({ .copy = copy, .source = source, .copyState = copyState });
         substitutes[i] = copy;
     }
 
-    if (pairs.empty())
+    if (copied.empty())
     {
         error = "the evaluate has no input images";
         return false;
@@ -338,8 +334,8 @@ bool Snapshot(FeatureState& state, ID3D12GraphicsCommandList* list, NVSDK_NGX_Pa
     if (!before.empty())
         list->ResourceBarrier((UINT) before.size(), before.data());
 
-    for (const auto& [copy, source] : pairs)
-        list->CopyResource(copy, source);
+    for (const auto& entry : copied)
+        list->CopyResource(entry.copy, entry.source);
 
     if (!after.empty())
         list->ResourceBarrier((UINT) after.size(), after.data());
@@ -404,6 +400,7 @@ struct FGOverlapCore_Dx12::Evaluate::Impl
     std::string providerName;
 
     ID3D12GraphicsCommandList* captureList = nullptr;
+    bool extraInputs = true;
     bool wantsReset = false;
 
     // The caller's parameters while the provider has the copies
@@ -474,6 +471,7 @@ FGOverlapCore_Dx12::Evaluate::Evaluate(ID3D12GraphicsCommandList* cmdList, const
         impl->host = FGOverlap::CurrentHost();
         impl->tier = PickTier(conditions, impl->reason);
         impl->providerName = conditions.providerName;
+        impl->extraInputs = conditions.readsExtraInputs;
 
         state->setId = ++lastSetId;
         state->count = impl->count;
@@ -542,7 +540,8 @@ void FGOverlapCore_Dx12::Evaluate::BeforeProvider()
     {
         std::string error;
 
-        if (!Snapshot(state, InputsList(), impl.parameters, impl.host, error))
+        if (!Snapshot(state, InputsList(), impl.captureList != nullptr, impl.extraInputs, impl.parameters, impl.host,
+                      error))
         {
             impl.tier = FGOverlapTier::None;
             impl.reason = std::format("the generic capture failed: {}", error);

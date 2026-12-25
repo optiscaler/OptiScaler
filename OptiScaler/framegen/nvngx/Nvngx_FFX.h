@@ -163,5 +163,6 @@ class Nvngx_FFX : public IFGNvngx
     NVSDK_NGX_Result VULKAN_PopulateParameters_Impl(NVSDK_NGX_Parameter* InParameters) override;
 
     int getMaxFakeFramesCount() override { return 1; }
+    bool readsExtraInputs() override { return false; }
     FGNvngxReplacement getType() override { return FGNvngxReplacement::FFX; }
 };

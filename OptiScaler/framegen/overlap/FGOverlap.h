@@ -123,19 +123,18 @@ class IFGOverlapHost
 
     // Index 1, before the core records anything of the set. An open command list of the type and device of
     // set.evaluateList, which the host guarantees to execute right before the list of evaluate 1 (on the same queue or
-    // on a queue ordered before it), with the caller inputs in the states they have for the evaluate
-    // (InputState). The core and the provider record into it, then the core closes it and hands it back in
-    // SetPlanned. The host owns it, it stays valid until the GPU executed it.
-    // Required of every host: the capture of set N + 1 may run on the GPU beside the evaluates of set N, but the
-    // capture of set N + 2 must not run before the evaluates of set N are done. The generic capture's copies are a ring
-    // of FGOverlapCore_Dx12::GenericSlots sets and a provider may still read the previous set's ones for its history;
-    // dlssg-to-xefg keeps three frame slots the same way. The Streamline hosts get it from running the capture list on
-    // sl's queue right before evaluate 1; the flip meter runs it on its own compute FG queue right before evaluate 1,
-    // with the game's queue waiting for that queue, and a set it runs on the game's queue (no capture list) waits for
-    // the FG queue first. After the provider's evaluate the list's pipeline state,
-    // root signature and descriptor heaps are the provider's (it may run a compute pass on it): the host records
-    // nothing into it, and the core closes it. nullptr: no capture list for this set. The capture then goes into the
-    // list of evaluate 1, and the release can't come before it ends.
+    // on a queue ordered before it), with the caller inputs in the states SourceState tells. The core and the provider
+    // record into it, then the core closes it and hands it back in SetPlanned. The host owns it, it stays valid until
+    // the GPU executed it. Required of every host: the capture of set N + 1 may run on the GPU beside the evaluates of
+    // set N, but the capture of set N + 2 must not run before the evaluates of set N are done. The generic capture's
+    // copies are a ring of FGOverlapCore_Dx12::GenericSlots sets and a provider may still read the previous set's ones
+    // for its history; dlssg-to-xefg keeps three frame slots the same way. The Streamline hosts get it from running the
+    // capture list on sl's queue right before evaluate 1; the flip meter runs it on its own compute FG queue right
+    // before evaluate 1, with the game's queue waiting for that queue, and a set it runs on the game's queue (no
+    // capture list) waits for the FG queue first. After the provider's evaluate the list's pipeline state, root
+    // signature and descriptor heaps are the provider's (it may run a compute pass on it): the host records nothing
+    // into it, and the core closes it. nullptr: no capture list for this set. The capture then goes into the list of
+    // evaluate 1, and the release can't come before it ends.
     virtual ID3D12GraphicsCommandList* BeginCapture(const FGOverlapSet& set) = 0;
 
     // Index 1, after the provider's evaluate 1 returned (or was skipped, or failed: inputsCaptured is false then),
@@ -149,13 +148,21 @@ class IFGOverlapHost
     // plan says, nullptr when it may release it where plan.releaseAfter says. For the status and its log.
     virtual const char* WhyNoRelease(const FGOverlapPlan& /* plan */) const { return nullptr; }
 
-    // State the host hands the caller input in for the evaluate, parameter is its name ("DLSSG.Depth"). The generic
-    // capture copies from it in this state and keeps its copies in it. Streamline's and the flip meter's: the
-    // backbuffer in NON_PIXEL_SHADER_RESOURCE, the others in COPY_DEST.
+    // State providers expect the caller input in for the evaluate, parameter is its name ("DLSSG.Depth"). The generic
+    // capture keeps its copies in it. The backbuffer in NON_PIXEL_SHADER_RESOURCE, the others in COPY_DEST.
     virtual D3D12_RESOURCE_STATES InputState(std::string_view parameter) const
     {
         return parameter == "DLSSG.Backbuffer" ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
                                                : D3D12_RESOURCE_STATE_COPY_DEST;
+    }
+
+    // State resource, the caller input of that name, is really in where the generic capture copies it: on the capture
+    // list, or on evaluate 1's list right before the provider's evaluate. Only states a list of listType can name. The
+    // flip meter transitions everything to InputState itself, before either list.
+    virtual D3D12_RESOURCE_STATES SourceState(std::string_view parameter, ID3D12Resource* /* resource */,
+                                              D3D12_COMMAND_LIST_TYPE /* listType */, bool /* onCaptureList */) const
+    {
+        return InputState(parameter);
     }
 };
 

@@ -27,8 +27,10 @@
 // - Generic (every other provider it can be used with): the caller inputs are copied into textures of OptiScaler's, on
 // the capture list
 //   or at the start of evaluate 1's list, and every evaluate of the set gets the copies in their parameters, the
-//   caller's are put back after each call. Only DLSSG.Backbuffer, Depth, MVecs and HUDLess, the inputs whose states
-//   the host vouches for (IFGOverlapHost::InputState); one image under two of them is copied once.
+//   caller's are put back after each call. The copies are in the state providers expect the input in
+//   (IFGOverlapHost::InputState), the caller's image is copied from the state it's really in (SourceState). DLSSG.UI,
+//   UIAlpha, NoWarp and BidirectionalDistortionField only for providers that read them
+//   (IFGNvngx::readsExtraInputs); one image under two names is copied once.
 // Then the host learns the plan (IFGOverlapHost::SetPlanned) and, for every evaluate, which list holds it.
 //
 // A set gets no capture, logged once per change of the reason, when:
@@ -43,7 +45,6 @@
 // - the provider isn't cooperative and the generic capture is off
 // - cooperative, but Fix broken visuals (NvngxFG MakeDepthCopy) is on: Nvngx_DllProxy copies DLSSG.Depth on every
 //   evaluate's own list. The generic capture still works with it (the copy reads the generic copy).
-// - generic, but the set has DLSSG.UI, UIAlpha, NoWarp or BidirectionalDistortionField: nothing tells their states
 // - generic, but the provider writes its outputs after the evaluate's list (IFGNvngx::dx12OutputsWrittenLater): it
 //   reads its inputs on a device or list of its own at a time nothing here knows, so the copies could be reused under
 //   it. A cooperative provider of that kind captures under its own responsibility and is supported.
@@ -65,6 +66,7 @@ class FGOverlapCore_Dx12
         bool native = false;
         bool supportsCaptureList = false;
         bool outputsWrittenLater = false;
+        bool readsExtraInputs = true;
         bool handleMoved = false;  // BeginEvaluate moved the handle to another provider in this evaluate
         bool countLimited = false; // LimitFrameCount gives the provider fewer frames than the caller asks for
         bool reprojection = false; // NvngxReprojection_Dx12::Enabled()

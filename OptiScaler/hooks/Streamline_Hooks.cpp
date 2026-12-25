@@ -558,6 +558,17 @@ static const sl::ResourceTag* WithoutBackbufferTag(const sl::ResourceTag* tags, 
     return kept.data();
 }
 
+// The FG overlap copies the game's images for the evaluates of the game's own Streamline and has to know their states.
+// OptiScaler's Streamline gets its tags from DLSSG_Dx12, which reports them itself
+static void ReportTags(const sl::ResourceTag* tags, uint32_t numTags)
+{
+    if (State::Instance().activeFgInput != FGInput::NvngxFG)
+        return;
+
+    for (uint32_t i = 0; i < numTags; i++)
+        FGOverlapStreamlineHost_Dx12::ReportTag(tags[i]);
+}
+
 sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const sl::ResourceTag* tags,
                                        uint32_t numTags, sl::CommandBuffer* cmdBuffer)
 {
@@ -649,6 +660,8 @@ sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const
     if (numTags == 0)
         return sl::Result::eOk;
 
+    ReportTags(tags, numTags);
+
     auto result = o_slSetTag(viewport, tags, numTags, cmdBuffer);
     return result;
 }
@@ -736,6 +749,8 @@ sl::Result StreamlineHooks::hkslSetTagForFrame(const sl::FrameToken& frame, cons
 
     if (numResources == 0)
         return sl::Result::eOk;
+
+    ReportTags(resources, numResources);
 
     auto result = o_slSetTagForFrame(frame, viewport, resources, numResources, cmdBuffer);
     return result;

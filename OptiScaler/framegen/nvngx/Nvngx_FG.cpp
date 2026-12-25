@@ -2215,6 +2215,7 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
           .native = entry->IsNative(),
           .supportsCaptureList = entry->provider->supportsCaptureList(),
           .outputsWrittenLater = entry->provider->dx12OutputsWrittenLater(),
+          .readsExtraInputs = entry->provider->readsExtraInputs(),
           .handleMoved = moved,
           .countLimited = !entry->IsNative() && maxFrames > 0 && (int64_t) frameCount > (int64_t) maxFrames,
           .reprojection = NvngxReprojection_Dx12::Enabled(),

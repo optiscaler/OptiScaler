@@ -298,6 +298,54 @@ std::atomic<ID3D12Fence*> fenceAFast = nullptr;
 std::atomic<ID3D12Fence*> fenceBFast = nullptr;
 std::atomic<void*> reportedFenceFast = nullptr; // compared only
 
+// Tagged images, see SourceState. The evaluates come some frames after the tags, on another thread: the last few per
+// input are kept
+struct TaggedImage
+{
+    const void* image = nullptr; // compared only, it may be gone
+    uint32_t state = 0;
+};
+
+struct TaggedInput
+{
+    std::string_view parameter;
+    sl::BufferType type;
+    std::array<TaggedImage, 8> images {};
+    size_t next = 0;
+};
+
+std::mutex taggedMutex;
+TaggedInput taggedInputs[] = {
+    { "DLSSG.Depth", sl::kBufferTypeDepth },
+    { "DLSSG.MVecs", sl::kBufferTypeMotionVectors },
+    { "DLSSG.HUDLess", sl::kBufferTypeHUDLessColor },
+    { "DLSSG.UI", sl::kBufferTypeUIColorAndAlpha },
+    { "DLSSG.UIAlpha", sl::kBufferTypeUIAlpha },
+    { "DLSSG.NoWarp", sl::kBufferTypeNoWarpMask },
+    { "DLSSG.BidirectionalDistortionField", sl::kBufferTypeBidirectionalDistortionField },
+};
+
+// State of the newest tag of the image as that input, nullopt when it isn't a tagged one: it's a clone of Streamline's
+std::optional<D3D12_RESOURCE_STATES> TaggedState(std::string_view parameter, const void* image)
+{
+    std::scoped_lock lock(taggedMutex);
+
+    const auto input = std::ranges::find(taggedInputs, parameter, &TaggedInput::parameter);
+
+    if (input == std::end(taggedInputs))
+        return std::nullopt;
+
+    for (size_t i = 1; i <= input->images.size(); i++)
+    {
+        const auto& entry = input->images[(input->next + input->images.size() - i) % input->images.size()];
+
+        if (entry.image == image)
+            return (D3D12_RESOURCE_STATES) entry.state;
+    }
+
+    return std::nullopt;
+}
+
 // HostState() was called once: Forget has something to do
 std::atomic_bool hostMade = false;
 
@@ -1671,6 +1719,59 @@ ID3D12GraphicsCommandList* FGOverlapStreamlineHost_Dx12::BeginCapture(const FGOv
 void FGOverlapStreamlineHost_Dx12::SetPlanned(const FGOverlapPlan& plan) { HostState().SetPlanned(plan); }
 
 void FGOverlapStreamlineHost_Dx12::Evaluated(const FGOverlapEvaluate& evaluate) { HostState().Evaluated(evaluate); }
+
+D3D12_RESOURCE_STATES FGOverlapStreamlineHost_Dx12::SourceState(std::string_view parameter, ID3D12Resource* resource,
+                                                                D3D12_COMMAND_LIST_TYPE listType,
+                                                                bool onCaptureList) const
+{
+    if (parameter == "DLSSG.Backbuffer")
+        return onCaptureList ? D3D12_RESOURCE_STATE_COMMON : InputState(parameter);
+
+    const auto tagged = TaggedState(parameter, resource);
+
+    if (!tagged.has_value())
+        return InputState(parameter);
+
+    const auto state = tagged.value();
+
+    if (listType == D3D12_COMMAND_LIST_TYPE_DIRECT)
+        return state;
+
+    // Streamline's lists are compute ones, their barriers can't name the graphics states
+    constexpr auto computeStates =
+        D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_UNORDERED_ACCESS |
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT |
+        D3D12_RESOURCE_STATE_COPY_DEST | D3D12_RESOURCE_STATE_COPY_SOURCE;
+
+    if ((state & ~computeStates) == 0)
+        return state;
+
+    // Read by pixel shaders: the same to the GPU as read by others
+    if ((state & D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE) != 0)
+        return D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+    // A render or depth target: nothing right can be named, the state the providers themselves take it to be in
+    return InputState(parameter);
+}
+
+void FGOverlapStreamlineHost_Dx12::ReportTag(const sl::ResourceTag& tag)
+{
+    std::scoped_lock lock(taggedMutex);
+
+    const auto input = std::ranges::find(taggedInputs, tag.type, &TaggedInput::type);
+
+    if (input == std::end(taggedInputs))
+        return;
+
+    TaggedImage entry {};
+
+    // The state is UINT_MAX when the game didn't set it
+    if (tag.resource != nullptr && tag.resource->state != UINT_MAX)
+        entry = { tag.resource->native, tag.resource->state };
+
+    input->images[input->next] = entry;
+    input->next = (input->next + 1) % input->images.size();
+}
 
 void FGOverlapStreamlineHost_Dx12::ReportInputsFence(void* fence)
 {

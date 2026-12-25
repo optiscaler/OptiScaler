@@ -49,6 +49,10 @@ class IFGNvngx
     // overlap itself (FGOverlapCore_Dx12's cooperative tier)
     virtual bool supportsCaptureList() { return false; }
 
+    // Whether the provider reads DLSSG.UI, UIAlpha, NoWarp or BidirectionalDistortionField. The FG overlap doesn't have
+    // to copy them for one that doesn't
+    virtual bool readsExtraInputs() { return true; }
+
     // Whether the provider fills the DLSSG outputs on D3D12 with a command list of its own, which runs after the one
     // the evaluate got. What is recorded into that one after the evaluate can't read or change the outputs then
     virtual bool dx12OutputsWrittenLater() { return false; }
