@@ -100,6 +100,10 @@ class InputCommon
 
     static bool xefg_paced();
 
+    // XeLL output with DLSSG, OptiScaler's output or the game's own through an Nvngx provider: XeLL is told about the
+    // frame generation (dlssg_game_present)
+    static bool xell_follows_dlssg();
+
     inline static flag_set<LowLatencyInput> avaliableInputs {};
     inline static LowLatencyInput activeInput = LowLatencyInput::None;
     inline static LowLatencyMode activeOutput = LowLatencyMode::None;
@@ -186,6 +190,11 @@ class InputCommon
     // queue with the FG overlap): left out of LatencyFleX 2's timing and marked out of band for the driver's Reflex,
     // as DLSSG does with its queue. Any thread, once per queue.
     static void fg_queue_created(ID3D12CommandQueue* queue);
+
+    // DLSSG has no XeFG to feed the XeLL output, around the game's present this does the same. From FGPresent for
+    // OptiScaler's DLSSG, from the async present markers on the game's queue for the game's own.
+    static void dlssg_game_present(ID3D12CommandQueue* gameQueue, bool fgActive, uint32_t generatedFrames,
+                                   bool presented);
 
     // The Reflex output reports that frame multiplier to the driver (Reflex Sync), which then applies the FPS limit
     // to the output frames itself
