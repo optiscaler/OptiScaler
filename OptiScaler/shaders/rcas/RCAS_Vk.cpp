@@ -13,7 +13,6 @@
 #ifdef OPTI_LIMITER_TEST
 #include "precompile/opti_sharpen_fp16p_b50_limiters_Shader_Vk.h"
 #endif
-#include "precompile/opti_sharpen_fp16p_rich_Shader_Vk.h"
 
 RCAS_Vk::RCAS_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevice InPhysicalDevice)
     : Shader_Vk(InName, InDevice, InPhysicalDevice)
@@ -262,9 +261,6 @@ bool RCAS_Vk::EnsureOptiPipeline(OptiVariant InVariant)
 #else
         assign(opti_sharpen_fp16p_b50_spv);
 #endif
-        break;
-    case OptiVariant::Rich:
-        assign(opti_sharpen_fp16p_rich_spv);
         break;
     default:
         assign(opti_sharpen_fp16p_crisp_spv);

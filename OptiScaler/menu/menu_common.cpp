@@ -8261,7 +8261,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                 ShowTooltip("Areas that are more red will have more sharpness applied\n"
                             "Green areas will get reduced sharpness");
 
-                const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50", "GT-16-Rich" };
+                const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50" };
                 int optiModel =
                     std::clamp(config->OptiSharpenModel.value_or_default(), 0, IM_ARRAYSIZE(optiModels) - 1);
 
@@ -8276,24 +8276,36 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                             "Trained using a blend of Natural-V4p2 and a DLSS M teacher.\n\n"
                             "Crisp D10 p50\n"
                             "Stronger sharpening for a crisper image.\n"
-                            "Trained on the same data as Natural, with sharper targets.\n\n"
-                            "GT-16-Rich\n"
-                            "Enhanced fine detail and texture recovery.\n"
-                            "Trained on rendered scenes including Sponza and Bistro,\n"
-                            "using supersampled reference images.");
+                            "Trained on the same data as Natural, with sharper targets.");
 
 #ifndef OPTI_LIMITER_TEST // The limiter test shaders have no texture boost
-                if (optiModel != (int) OptiVariant::Rich)
-                {
-                    float texture = config->OptiSharpenTexture.value_or_default();
-                    if (ImGui::SliderFloat("Texture Strength", &texture, 0.0f, 3.0f, "%.2f",
-                                           ImGuiSliderFlags_AlwaysClamp))
-                        config->OptiSharpenTexture = texture;
+                const auto& style = ImGui::GetStyle();
+                const float spacing = style.ItemInnerSpacing.x;
+                const float buttonsWidth = ImGui::CalcTextSize("Light").x + ImGui::CalcTextSize("Strong").x +
+                                           style.FramePadding.x * 4.0f + spacing * 2.0f;
+                float texture = config->OptiSharpenTexture.value_or_default();
 
-                    ShowTooltip("Brings out fine texture on top of the sharpening.\n"
-                                "Doesn't depend on Strength, it also works when that's 0.\n\n"
-                                "0 is off, 1.5 is light, 2.9 is strong.");
-                }
+                // The preset buttons take part of the row, the label stays in line with the other ones
+                ImGui::BeginGroup();
+                ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - buttonsWidth);
+                if (ImGui::SliderFloat("##TextureStrength", &texture, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp))
+                    config->OptiSharpenTexture = texture;
+
+                ImGui::SameLine(0.0f, spacing);
+                if (ImGui::Button("Light"))
+                    config->OptiSharpenTexture = 1.5f;
+
+                ImGui::SameLine(0.0f, spacing);
+                if (ImGui::Button("Strong"))
+                    config->OptiSharpenTexture = 2.9f;
+
+                ImGui::SameLine(0.0f, spacing);
+                ImGui::TextUnformatted("Texture Strength");
+                ImGui::EndGroup();
+
+                ShowTooltip("Brings out fine texture on top of the sharpening.\n"
+                            "Doesn't depend on Strength, it also works when that's 0.\n\n"
+                            "0 is off, 1.5 is light, 2.9 is strong.");
 #endif
 
                 if (auto ch = ScopedCollapsingHeader("OptiSharpen Parameters"); ch.IsHeaderOpen())

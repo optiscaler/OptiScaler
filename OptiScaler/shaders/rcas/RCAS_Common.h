@@ -33,7 +33,6 @@ enum class OptiVariant : uint32_t
     Natural,
     B50,
     Crisp,
-    Rich,
     Count
 };
 
@@ -43,10 +42,10 @@ class RCAS_Common
     // The sharpening shader that ran last, its GPU time is shown under this name
     const char* TimedShaderName() const { return _timedShaderName; }
 
-    // The OptiSharpenModel setting, 0 - 3
+    // The OptiSharpenModel setting, 0 - 2
     static int OptiModelSetting();
 
-    // OptiSharpen's texture boost is on (GT-16-Rich has none), it works without sharpness too
+    // OptiSharpen's texture boost is on, it works without sharpness too
     static bool TextureBoostActive();
 
     static const char* OptiVariantName(OptiVariant InVariant);
@@ -153,7 +152,7 @@ class RCAS_Common
         int MotionHeight;
         int IsHdr;
 
-        float TextureStrength; // OptiSharpen only, the GT-16-Rich shaders don't have it
+        float TextureStrength; // OptiSharpen only
     };
 
     // Dx11 and Vulkan reuse the constant buffers of the other shaders
