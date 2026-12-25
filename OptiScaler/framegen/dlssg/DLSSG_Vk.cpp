@@ -467,7 +467,7 @@ VkResult DLSSG_Vk::QueuePresent(VkQueue queue, const VkPresentInfoKHR* pPresentI
         _taggedIndex = -1;
     }
 
-    if (marked)
+    if (marked && result >= VK_SUCCESS)
     {
         StreamlineProxy::PCLSetMarker()(sl::PCLMarker::ePresentEnd, *token);
         StreamlineProxy::ReflexSleep()(*token);
