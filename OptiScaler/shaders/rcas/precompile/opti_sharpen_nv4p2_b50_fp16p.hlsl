@@ -40,7 +40,7 @@ cbuffer Params : register(b0)
 
     int MotionWidth;
     int MotionHeight;
-    int IsHdr; // UNUSED by OptiSharpen (the maths is the same for SDR and HDR), kept for the layout
+    int IsHdr; // only the texture boost's edge guard reads it (kTexE0 / kTexE0Sdr), the rest is the same for SDR and HDR
 
     float TextureStrength; // texture boost on top of the preset: 0 = off, 1.5 = light, 2.9 = strong (up to 4)
 };
@@ -738,7 +738,8 @@ void WritePassthroughDeferred(int2 p, float3 c, float alpha)
 // 3x3 ring, c = centre / mean. Returns the luma multiplier.
 static const float kTexScale = 0.821;
 static const float kTexNoise2 = 0.0016;
-static const float kTexE0 = 0.35; // edge guard
+static const float kTexE0 = 0.35;    // edge guard, HDR (linear values)
+static const float kTexE0Sdr = 0.25; // SDR: gamma-coded edges look weaker; not lower, some SDR-flagged games feed HDR (Witcher 3)
 
 float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3, min16float4 d4, min16float4 d5,
                   float c)
@@ -756,7 +757,7 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
     const min16float q5 = q3 + dot(d2, d2) + dot(d3, d3) + dot(d4, d4) + dot(d5, d5);
     const min16float var3 = max(q3 / (min16float) 9.0 - mu * mu, (min16float) 0.0);
     const min16float var5 = max(q5 / (min16float) 25.0 - m5 * m5, (min16float) 0.0);
-    const min16float e = (hi - lo) * (min16float) (1.0 / kTexE0);
+    const min16float e = (hi - lo) * (IsHdr != 0 ? (min16float) (1.0 / kTexE0) : (min16float) (1.0 / kTexE0Sdr));
     const min16float ee = min(e * e, (min16float) 200.0);
     // Divisions in float: with min16float ones the Intel driver (A750) returned NaN on ordinary pixels
     float r = -1.5 * (float) mu * (0.01 / ((float) var3 + 0.01)) * ((float) var5 / ((float) var5 + kTexNoise2)) /

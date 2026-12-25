@@ -47,7 +47,7 @@ cbuffer Params : register(b0)
 
     int MotionWidth;
     int MotionHeight;
-    int IsHdr; // UNUSED by OptiSharpen (the maths is the same for SDR and HDR), kept for the layout
+    int IsHdr; // only the texture boost's edge guard reads it (kTexE0 / kTexE0Sdr), the rest is the same for SDR and HDR
 
     float TextureStrength; // texture boost on top of the preset: 0 = off, 1.5 = light, 2.9 = strong (up to 4)
 };
@@ -786,7 +786,8 @@ void WritePassthroughDeferred(int2 p, float3 c, float alpha)
 // ring, c = centre / mean. Returns the luma multiplier.
 static const float kTexScale = 0.821;
 static const float kTexNoise2 = 0.0016;
-static const float kTexE0 = 0.35; // edge guard
+static const float kTexE0 = 0.35;    // edge guard, HDR (linear values)
+static const float kTexE0Sdr = 0.25; // SDR: gamma-coded edges look weaker; not lower, some SDR-flagged games feed HDR (Witcher 3)
 
 float TextureLite(float4 d0, float4 d1, float4 d2, float4 d3, float4 d4, float4 d5, float c)
 {
@@ -803,7 +804,7 @@ float TextureLite(float4 d0, float4 d1, float4 d2, float4 d3, float4 d4, float4 
     const float q5 = q3 + dot(d2, d2) + dot(d3, d3) + dot(d4, d4) + dot(d5, d5);
     const float var3 = max(q3 / 9.0 - mu * mu, 0.0);
     const float var5 = max(q5 / 25.0 - m5 * m5, 0.0);
-    const float e = (hi - lo) * (1.0 / kTexE0);
+    const float e = (hi - lo) * (IsHdr != 0 ? 1.0 / kTexE0 : 1.0 / kTexE0Sdr);
     const float ee = min(e * e, 200.0);
     float r = -1.5 * mu * (0.01 / (var3 + 0.01)) * (var5 / (var5 + kTexNoise2)) /
               (1.0 + ee * ee);
