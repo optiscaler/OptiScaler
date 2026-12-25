@@ -164,7 +164,16 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
 
     auto dlssgSetOptionsResult = StreamlineProxy::DLSSGSetOptions()(_viewport, options);
 
-    if (dlssgSetOptionsResult != sl::Result::eOk)
+    // Only a warning, Streamline applies the options and returns it on every call while over the VRAM budget
+    const bool overVRAMBudget = dlssgSetOptionsResult == sl::Result::eWarnOutOfVRAM;
+    const bool optionsApplied = dlssgSetOptionsResult == sl::Result::eOk || overVRAMBudget;
+
+    if (overVRAMBudget && !_overVRAMBudget)
+        LOG_WARN("Streamline is over the VRAM budget, expect lower performance");
+
+    _overVRAMBudget = overVRAMBudget;
+
+    if (!optionsApplied)
     {
         LOG_ERROR("Couldn't set DLSSG options, error: {}", magic_enum::enum_name(dlssgSetOptionsResult));
     }
@@ -193,7 +202,7 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
     if (reflexSetOptionsResult != sl::Result::eOk)
         LOG_ERROR("Couldn't set Reflex options, error: {}", magic_enum::enum_name(reflexSetOptionsResult));
 
-    return dlssgSetOptionsResult == sl::Result::eOk;
+    return optionsApplied;
 }
 
 bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, uint32_t mvHeight)

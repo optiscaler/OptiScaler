@@ -26,6 +26,9 @@ class DLSSG_Common : public virtual IFGFeature
     sl::DLSSGQueueParallelismMode _queueParallelism = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
     sl::DLSSGQueueParallelismMode _appliedQueueParallelism = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
 
+    // The last DLSSG options call returned eWarnOutOfVRAM, logged once until it's back under
+    bool _overVRAMBudget = false;
+
     // The mode the next Activate uses. Only Vulkan can run eBlockNoClientQueues, D3D12 keeps blocking the game's
     // presenting queue.
     virtual sl::DLSSGQueueParallelismMode QueueParallelism()
