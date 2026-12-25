@@ -27,6 +27,7 @@
 #include <low_latency/input/camera_scan.h>
 #include <low_latency/input/ue_camera.h>
 #include <shaders/reproject/CameraLatch.h>
+#include <shaders/rcas/RCAS_Common.h>
 #include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 #include <framegen/flipmeter/FlipMeterFG_Vk.h>
 #include <framegen/flipmeter/FlipMeterSwapChain.h>
@@ -90,6 +91,9 @@ static bool fgHotkeyLeftDefault = false; // FG hotkey temporarily overrode Defau
 static int fgHotkeySavedOverride = -1;   // Override DLSSG Ratio with value before Off, -1 = Default
 static bool inputFps = false;
 static bool inputFpsCycle = false;
+#ifdef OPTI_LIMITER_TEST
+static bool inputLimiterPreset = false;
+#endif
 static uint64_t lastInputTick = 0;
 constexpr uint64_t debounceThreshold = 1000;
 
@@ -924,6 +928,9 @@ void MenuCommon::UpdateManualInput(HWND targetHwnd)
         CheckShortcut(config->FGShortcutKey.value_or_default(), inputFG, "Menu key pressed, will be switching FG mode");
         CheckShortcut(config->FpsCycleShortcutKey.value_or_default(), inputFpsCycle,
                       "Menu key pressed, will be switching FPS mode");
+#ifdef OPTI_LIMITER_TEST
+        CheckShortcut(VK_DELETE, inputLimiterPreset, "Limiter preset key pressed, will be switching preset");
+#endif
     }
     else if (capturingKey)
     {
@@ -2691,6 +2698,17 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
         if (inputFpsCycle && config->ShowFps.value_or_default())
             config->FpsOverlayType = (FpsOverlay) ((config->FpsOverlayType.value_or_default() + 1) % FpsOverlay_COUNT);
 
+#ifdef OPTI_LIMITER_TEST
+        if (inputLimiterPreset)
+        {
+            inputLimiterPreset = false;
+
+            // Delete also edits text in the menu
+            if (RCAS_Common::LimiterTestActive() && !(_isVisible && io.WantTextInput))
+                config->LimiterPreset = (config->LimiterPreset.value_or_default() + 1) % 3;
+        }
+#endif
+
         if (inputMenu)
         {
             inputMenu = false;
@@ -2834,6 +2852,30 @@ void MenuCommon::UpdateVersionAndStartupNotifications(RenderMenuContext& ctx)
     }
 }
 
+#ifdef OPTI_LIMITER_TEST
+static bool LimiterPresetVisible(IFeature* feature)
+{
+    return feature != nullptr && !feature->IsFrozen() && RCAS_Common::LimiterTestActive() &&
+           Config::Instance()->LimiterShowPreset.value_or_default();
+}
+
+// Bottom right, the splash and the default FPS overlay are on the left
+static void DrawLimiterPreset()
+{
+    const auto preset = Config::Instance()->LimiterPreset.value_or_default();
+    const auto text = StrFmt("Limiters: %s", RCAS_Common::LimiterPresetNames[preset]);
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float size = std::max(14.0f, display.y / 60.0f);
+    const ImVec2 textSize = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str());
+    const ImVec2 pos(display.x - textSize.x - size, display.y - textSize.y - size);
+
+    auto drawList = ImGui::GetForegroundDrawList();
+    drawList->AddText(ImGui::GetFont(), size, ImVec2(pos.x + 1.0f, pos.y + 1.0f), IM_COL32_BLACK, text.c_str());
+    drawList->AddText(ImGui::GetFont(), size, pos,
+                      ImGui::ColorConvertFloat4ToU32(toneMapColor(ImVec4(1.0f, 1.0f, 1.0f, 1.0f))), text.c_str());
+}
+#endif
+
 void MenuCommon::BeginMenuFrameIfNeeded(RenderMenuContext& ctx)
 {
     auto& state = ctx.state;
@@ -2844,7 +2886,11 @@ void MenuCommon::BeginMenuFrameIfNeeded(RenderMenuContext& ctx)
 
     // New frame check
     if ((!config->DisableSplash.value_or_default() && now > splashStart && now < splashLimit) ||
-        config->ShowFps.value_or_default() || _isVisible || ImGui::notifications.size() > 0)
+        config->ShowFps.value_or_default() || _isVisible || ImGui::notifications.size() > 0
+#ifdef OPTI_LIMITER_TEST
+        || LimiterPresetVisible(ctx.currentFeature)
+#endif
+    )
     {
         if (!_isUWP)
         {
@@ -8215,31 +8261,86 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                 ShowTooltip("Areas that are more red will have more sharpness applied\n"
                             "Green areas will get reduced sharpness");
 
+                const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50" };
+                int optiModel =
+                    std::clamp(config->OptiSharpenModel.value_or_default(), 0, IM_ARRAYSIZE(optiModels) - 1);
+
+                if (ImGui::Combo("Model", &optiModel, optiModels, IM_ARRAYSIZE(optiModels)))
+                    config->OptiSharpenModel = optiModel;
+
+                ShowTooltip("Natural D10\n"
+                            "Balanced sharpening with a natural look.\n"
+                            "Trained on HDR photos and synthetic scenes with simulated TAA.\n\n"
+                            "B50-E1\n"
+                            "Fewer dark outlines and a higher strength range.\n"
+                            "Trained using a blend of Natural-V4p2 and a DLSS M teacher.\n\n"
+                            "Crisp D10 p50\n"
+                            "Stronger sharpening for a crisper image.\n"
+                            "Trained on the same data as Natural, with sharper targets.");
+
+#ifndef OPTI_LIMITER_TEST // The limiter test shaders have no texture boost
+                const auto& style = ImGui::GetStyle();
+                const float spacing = style.ItemInnerSpacing.x;
+                const float buttonsWidth = ImGui::CalcTextSize("Light").x + ImGui::CalcTextSize("Strong").x +
+                                           style.FramePadding.x * 4.0f + spacing * 2.0f;
+                float texture = config->OptiSharpenTexture.value_or_default();
+
+                // The preset buttons take part of the row, the label stays in line with the other ones
+                ImGui::BeginGroup();
+                ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - buttonsWidth);
+                if (ImGui::SliderFloat("##TextureStrength", &texture, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp))
+                    config->OptiSharpenTexture = texture;
+
+                ImGui::SameLine(0.0f, spacing);
+                if (ImGui::Button("Light"))
+                    config->OptiSharpenTexture = 1.5f;
+
+                ImGui::SameLine(0.0f, spacing);
+                if (ImGui::Button("Strong"))
+                    config->OptiSharpenTexture = 2.9f;
+
+                ImGui::SameLine(0.0f, spacing);
+                ImGui::TextUnformatted("Texture Strength");
+                ImGui::EndGroup();
+
+                ShowTooltip("Brings out fine texture on top of the sharpening.\n"
+                            "Doesn't depend on Strength, it also works when that's 0.\n\n"
+                            "0 is off, 1.5 is light, 2.9 is strong.");
+#endif
+
                 if (auto ch = ScopedCollapsingHeader("OptiSharpen Parameters"); ch.IsHeaderOpen())
                 {
                     ScopedIndent indent {};
                     ImGui::Spacing();
 
-                    const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50", "GT-16-Rich" };
-                    int optiModel =
-                        std::clamp(config->OptiSharpenModel.value_or_default(), 0, IM_ARRAYSIZE(optiModels) - 1);
+#ifdef OPTI_LIMITER_TEST
+                    if (RCAS_Common::LimiterTestActive())
+                    {
+                        int preset = config->LimiterPreset.value_or_default();
+                        if (ImGui::Combo("Limiter Preset", &preset, RCAS_Common::LimiterPresetNames, 3))
+                            config->LimiterPreset = preset;
 
-                    if (ImGui::Combo("Model", &optiModel, optiModels, IM_ARRAYSIZE(optiModels)))
-                        config->OptiSharpenModel = optiModel;
+                        ShowTooltip("Delete key cycles the presets.\n\n"
+                                    "PRODUCTION: Low-P, HC and HM on\n"
+                                    "LOW-P OFF: only Low-P disabled\n"
+                                    "ALL OFF: Low-P, HC and HM disabled");
 
-                    ShowTooltip("Natural D10\n"
-                                "Balanced sharpening with a natural look.\n"
-                                "Trained on HDR photos and synthetic scenes with simulated TAA.\n\n"
-                                "B50-E1\n"
-                                "Fewer dark outlines and a higher strength range.\n"
-                                "Trained using a blend of Natural-V4p2 and a DLSS M teacher.\n\n"
-                                "Crisp D10 p50\n"
-                                "Stronger sharpening for a crisper image.\n"
-                                "Trained on the same data as Natural, with sharper targets.\n\n"
-                                "GT-16-Rich\n"
-                                "Enhanced fine detail and texture recovery.\n"
-                                "Trained on rendered scenes including Sponza and Bistro,\n"
-                                "using supersampled reference images.");
+                        for (int i = 0; i < 3; i++)
+                        {
+                            float presetSharpness =
+                                config->LimiterSharpness[i].value_or(config->Sharpness.value_or_default());
+
+                            if (ImGui::SliderFloat(StrFmt("Strength %s", RCAS_Common::LimiterPresetNames[i]).c_str(),
+                                                   &presetSharpness, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp))
+                                config->LimiterSharpness[i] = presetSharpness;
+
+                            ShowTooltip("Used instead of Strength and the game's value while this preset is active.\n"
+                                        "Follows Strength until it's changed.");
+                        }
+
+                        ConfigCheckbox("Show Preset Name", config->LimiterShowPreset);
+                    }
+#endif
 
                     const char* optiViews[] = { "Normal", "Sharpening map", "Change magnitude" };
                     int optiView = std::clamp(config->OptiSharpenDebugView.value_or_default(), 0, 2);
@@ -8257,6 +8358,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                     {
                         config->OptiSharpenModel.reset();
                         config->OptiSharpenDebugView.reset();
+                        config->OptiSharpenTexture.reset();
                     }
                 }
             }
@@ -12171,6 +12273,11 @@ bool MenuCommon::RenderMenu()
     RenderNotifications(ctx);
     UpdateFrameTimeAverages(ctx);
     RenderPerformanceOverlay(ctx);
+#ifdef OPTI_LIMITER_TEST
+
+    if (ctx.newFrame && LimiterPresetVisible(ctx.currentFeature))
+        DrawLimiterPreset();
+#endif
 
     // 4) Draw the full settings menu last so popups and child windows keep their existing behavior.
     RenderMainMenuWindow(ctx);

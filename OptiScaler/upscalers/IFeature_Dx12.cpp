@@ -378,7 +378,12 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     if (!useRcas)
         useRcas = Config::Instance()->RcasEnabled.value_or_default();
 
-    if (_sharpness == 0.0f)
+#ifdef OPTI_LIMITER_TEST
+    if (useRcas)
+        _sharpness = RCAS_Common::LimiterSharpness(_sharpness);
+#endif
+
+    if (_sharpness == 0.0f && !RCAS_Common::TextureBoostActive())
         useRcas = false;
 
     // Need RCAS for MAS

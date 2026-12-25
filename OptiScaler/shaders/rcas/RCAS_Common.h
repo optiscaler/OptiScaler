@@ -33,7 +33,6 @@ enum class OptiVariant : uint32_t
     Natural,
     B50,
     Crisp,
-    Rich,
     Count
 };
 
@@ -43,8 +42,11 @@ class RCAS_Common
     // The sharpening shader that ran last, its GPU time is shown under this name
     const char* TimedShaderName() const { return _timedShaderName; }
 
-    // The OptiSharpenModel setting, 0 - 3
+    // The OptiSharpenModel setting, 0 - 2
     static int OptiModelSetting();
+
+    // OptiSharpen's texture boost is on, it works without sharpness too
+    static bool TextureBoostActive();
 
     static const char* OptiVariantName(OptiVariant InVariant);
     // The preset of the variant's shader (OPTI_MODEL): Crisp (D10 export) and B50-E1 (nv4p2_e1 export) are Model 1
@@ -52,6 +54,15 @@ class RCAS_Common
     {
         return InVariant == OptiVariant::B50 || InVariant == OptiVariant::Crisp ? 1 : 0;
     }
+
+#ifdef OPTI_LIMITER_TEST
+    static constexpr const char* LimiterPresetNames[3] = { "PRODUCTION", "LOW-P OFF", "ALL OFF" };
+
+    // OptiSharpen B50-E1 is selected, the only model with limiter presets
+    static bool LimiterTestActive();
+    // The active preset's own sharpness, or InSharpness when B50-E1 isn't selected
+    static float LimiterSharpness(float InSharpness);
+#endif
 
   protected:
     // Called by Dispatch with the shader it runs, after the fallbacks
@@ -140,6 +151,8 @@ class RCAS_Common
         int MotionWidth;
         int MotionHeight;
         int IsHdr;
+
+        float TextureStrength; // OptiSharpen only
     };
 
     // Dx11 and Vulkan reuse the constant buffers of the other shaders

@@ -47,7 +47,9 @@ cbuffer Params : register(b0)
 
     int MotionWidth;
     int MotionHeight;
-    int IsHdr; // UNUSED by OptiSharpen (the maths is the same for SDR and HDR), kept for the layout
+    int IsHdr; // only the texture boost's edge guard reads it (kTexE0 / kTexE0Sdr), the rest is the same for SDR and HDR
+
+    float TextureStrength; // texture boost on top of the preset: 0 = off, 1.5 = light, 2.9 = strong (up to 4)
 };
 
 // OPTI_MODEL: compile with -D OPTI_MODEL=0 (Natural) or 1 (Crisp) for one pipeline per preset (~4-9% faster than
@@ -778,6 +780,42 @@ void WritePassthroughDeferred(int2 p, float3 c, float alpha)
 
 // no sparse far taps
 
+)" +
+    R"(// Texture boost from the network's own 25 inputs (nv4p2_e1_texlite_g35 export): 3x3 detail relative to the 5x5 mean, noise
+// coring, faded at strong contrast and beside HDR lamps, soft cap. d0..d5 = (tap - centre) / mean, d0 / d1 = the 3x3
+// ring, c = centre / mean. Returns the luma multiplier.
+static const float kTexScale = 0.821;
+static const float kTexNoise2 = 0.0016;
+static const float kTexE0 = 0.35;    // edge guard, HDR (linear values)
+static const float kTexE0Sdr = 0.25; // SDR: gamma-coded edges look weaker; not lower, some SDR-flagged games feed HDR (Witcher 3)
+
+float TextureLite(float4 d0, float4 d1, float4 d2, float4 d3, float4 d4, float4 d5, float c)
+{
+    if (c <= 1e-6)
+        return 1.0;
+
+    const float4 lo4 = min(min(min(d0, d1), min(d2, d3)), min(d4, d5));
+    const float4 hi4 = max(max(max(d0, d1), max(d2, d3)), max(d4, d5));
+    const float lo = min(0.0, min(min(lo4.x, lo4.y), min(lo4.z, lo4.w)));
+    const float hi = max(0.0, max(max(hi4.x, hi4.y), max(hi4.z, hi4.w)));
+    const float mu = dot(d0 + d1, (float4) 1.0) / 9.0; // 3x3 mean - centre
+    const float m5 = (1.0 - c);                    // 5x5 mean - centre
+    const float q3 = dot(d0, d0) + dot(d1, d1);
+    const float q5 = q3 + dot(d2, d2) + dot(d3, d3) + dot(d4, d4) + dot(d5, d5);
+    const float var3 = max(q3 / 9.0 - mu * mu, 0.0);
+    const float var5 = max(q5 / 25.0 - m5 * m5, 0.0);
+    const float e = (hi - lo) * (IsHdr != 0 ? 1.0 / kTexE0 : 1.0 / kTexE0Sdr);
+    const float ee = min(e * e, 200.0);
+    float r = -1.5 * mu * (0.01 / (var3 + 0.01)) * (var5 / (var5 + kTexNoise2)) /
+              (1.0 + ee * ee);
+    r *= rsqrt(1.0 + r * r * (1.0 / 0.0144));
+    const float ic = 1.0 / c;
+    const float lamp = (hi + c) * ic * (1.0 / 16.0);
+    const float q =
+        max(1.0 + (0.5 * kTexScale) * clamp(TextureStrength, 0.0, 4.0) * r * ic / (1.0 + lamp * lamp), 0.5);
+    return q * q;
+}
+
 // -----------------------------------------------------------------------------
 // Main
 // -----------------------------------------------------------------------------
@@ -789,7 +827,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     const int2 p = int2(DTid.x, DTid.y);
 
     // Dispatch-uniform passthrough when sharpening and MAS are off (barrier-safe)
-    if (Sharpness <= 0.0 && DynamicSharpenEnabled <= 0 && ViewMode == 0)
+    if (Sharpness <= 0.0 && DynamicSharpenEnabled <= 0 && TextureStrength <= 0.0 && ViewMode == 0)
     {
         if (p.x < DisplayWidth && p.y < DisplayHeight)
         {
@@ -964,7 +1002,7 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
     float intensity = ComputeAdaptiveSharpness(p);
 
     // Nothing to add, the debug views still need the network so they skip this
-    if (intensity <= 0.0 && ViewMode == 0)
+    if (intensity <= 0.0 && TextureStrength <= 0.0 && ViewMode == 0)
     {
         WritePassthrough(p, c, source.a, intensity);
         return;
@@ -1083,6 +1121,9 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
 
     // Nothing goes below the input's own negative (wide gamut) values, or below 0 for the rest
     float3 outColor = max(lerp(added, scaled, ratioWeight), min(c, 0.0));
+
+    if (TextureStrength > 0.0)
+        outColor *= TextureLite(d0, d1, d2, d3, d4, d5, lumaC * inv);
 
     if (Debug > 0 && DynamicSharpenEnabled > 0)
         outColor = ApplyMasDebugTint(outColor, Sharpness, intensity);
