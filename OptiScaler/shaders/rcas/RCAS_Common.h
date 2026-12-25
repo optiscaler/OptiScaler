@@ -46,7 +46,7 @@ class RCAS_Common
     // The OptiSharpenModel setting, 0 - 3
     static int OptiModelSetting();
 
-    // OptiSharpen B50-E1's texture boost is on, it works without sharpness too
+    // OptiSharpen's texture boost is on (GT-16-Rich has none), it works without sharpness too
     static bool TextureBoostActive();
 
     static const char* OptiVariantName(OptiVariant InVariant);
@@ -153,7 +153,7 @@ class RCAS_Common
         int MotionHeight;
         int IsHdr;
 
-        float TextureStrength; // Only the OptiSharpen B50-E1 shaders have it
+        float TextureStrength; // OptiSharpen only, the GT-16-Rich shaders don't have it
     };
 
     // Dx11 and Vulkan reuse the constant buffers of the other shaders

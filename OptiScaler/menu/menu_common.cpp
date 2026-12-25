@@ -8261,45 +8261,45 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                 ShowTooltip("Areas that are more red will have more sharpness applied\n"
                             "Green areas will get reduced sharpness");
 
+                const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50", "GT-16-Rich" };
+                int optiModel =
+                    std::clamp(config->OptiSharpenModel.value_or_default(), 0, IM_ARRAYSIZE(optiModels) - 1);
+
+                if (ImGui::Combo("Model", &optiModel, optiModels, IM_ARRAYSIZE(optiModels)))
+                    config->OptiSharpenModel = optiModel;
+
+                ShowTooltip("Natural D10\n"
+                            "Balanced sharpening with a natural look.\n"
+                            "Trained on HDR photos and synthetic scenes with simulated TAA.\n\n"
+                            "B50-E1\n"
+                            "Fewer dark outlines and a higher strength range.\n"
+                            "Trained using a blend of Natural-V4p2 and a DLSS M teacher.\n\n"
+                            "Crisp D10 p50\n"
+                            "Stronger sharpening for a crisper image.\n"
+                            "Trained on the same data as Natural, with sharper targets.\n\n"
+                            "GT-16-Rich\n"
+                            "Enhanced fine detail and texture recovery.\n"
+                            "Trained on rendered scenes including Sponza and Bistro,\n"
+                            "using supersampled reference images.");
+
+#ifndef OPTI_LIMITER_TEST // The limiter test shaders have no texture boost
+                if (optiModel != (int) OptiVariant::Rich)
+                {
+                    float texture = config->OptiSharpenTexture.value_or_default();
+                    if (ImGui::SliderFloat("Texture Strength", &texture, 0.0f, 3.0f, "%.2f",
+                                           ImGuiSliderFlags_AlwaysClamp))
+                        config->OptiSharpenTexture = texture;
+
+                    ShowTooltip("Brings out fine texture on top of the sharpening.\n"
+                                "Doesn't depend on Strength, it also works when that's 0.\n\n"
+                                "0 is off, 1.5 is light, 2.9 is strong.");
+                }
+#endif
+
                 if (auto ch = ScopedCollapsingHeader("OptiSharpen Parameters"); ch.IsHeaderOpen())
                 {
                     ScopedIndent indent {};
                     ImGui::Spacing();
-
-                    const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50", "GT-16-Rich" };
-                    int optiModel =
-                        std::clamp(config->OptiSharpenModel.value_or_default(), 0, IM_ARRAYSIZE(optiModels) - 1);
-
-                    if (ImGui::Combo("Model", &optiModel, optiModels, IM_ARRAYSIZE(optiModels)))
-                        config->OptiSharpenModel = optiModel;
-
-                    ShowTooltip("Natural D10\n"
-                                "Balanced sharpening with a natural look.\n"
-                                "Trained on HDR photos and synthetic scenes with simulated TAA.\n\n"
-                                "B50-E1\n"
-                                "Fewer dark outlines and a higher strength range.\n"
-                                "Trained using a blend of Natural-V4p2 and a DLSS M teacher.\n\n"
-                                "Crisp D10 p50\n"
-                                "Stronger sharpening for a crisper image.\n"
-                                "Trained on the same data as Natural, with sharper targets.\n\n"
-                                "GT-16-Rich\n"
-                                "Enhanced fine detail and texture recovery.\n"
-                                "Trained on rendered scenes including Sponza and Bistro,\n"
-                                "using supersampled reference images.");
-
-#ifndef OPTI_LIMITER_TEST // The limiter test shaders have no texture boost
-                    if (optiModel == (int) OptiVariant::B50)
-                    {
-                        float texture = config->OptiSharpenTexture.value_or_default();
-                        if (ImGui::SliderFloat("Texture Strength", &texture, 0.0f, 3.0f, "%.2f",
-                                               ImGuiSliderFlags_AlwaysClamp))
-                            config->OptiSharpenTexture = texture;
-
-                        ShowTooltip("Brings out fine texture on top of the sharpening.\n"
-                                    "Doesn't depend on Strength, it also works when that's 0.\n\n"
-                                    "0 is off, 1.5 is light, 2.9 is strong.");
-                    }
-#endif
 
 #ifdef OPTI_LIMITER_TEST
                     if (RCAS_Common::LimiterTestActive())

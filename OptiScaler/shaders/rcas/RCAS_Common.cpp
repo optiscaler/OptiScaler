@@ -37,7 +37,7 @@ bool RCAS_Common::TextureBoostActive()
     // RcasEnabled false is "Upscaler's default", unset is the shader for XeSS and DLSS
     return config->RcasEnabled.value_or(true) &&
            config->SharpnessShader.value_or_default() == SharpenShader::OptiSharpen &&
-           OptiModelSetting() == (int) OptiVariant::B50 && config->OptiSharpenTexture.value_or_default() > 0.0f;
+           OptiModelSetting() != (int) OptiVariant::Rich && config->OptiSharpenTexture.value_or_default() > 0.0f;
 }
 
 #ifdef OPTI_LIMITER_TEST

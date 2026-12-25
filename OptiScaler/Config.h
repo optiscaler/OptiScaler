@@ -473,9 +473,9 @@ class Config
 
     // OptiSharpen
     // 0 = Natural D10, 1 = B50-E1, 2 = Crisp D10 p50, 3 = GT-16-Rich (fp32 on Dx11, fp16 packed on Dx12 / Vulkan)
-    CustomOptional<int> OptiSharpenModel { 0 };
+    CustomOptional<int> OptiSharpenModel { 1 };
     CustomOptional<int> OptiSharpenDebugView { 0 };    // 0 = normal, 1 = sharpening map, 2 = change magnitude
-    CustomOptional<float> OptiSharpenTexture { 0.0f }; // B50-E1 only, 0 = off, 1.5 = light, 2.9 = strong
+    CustomOptional<float> OptiSharpenTexture { 0.0f }; // Not for GT-16-Rich, 0 = off, 1.5 = light, 2.9 = strong
 #ifdef OPTI_LIMITER_TEST
     // B50-E1 limiter comparison, test builds only. 0 = production, 1 = Low-P off, 2 = Low-P, HC and HM off
     CustomOptional<int> LimiterPreset { 0 };
