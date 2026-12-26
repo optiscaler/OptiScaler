@@ -1650,17 +1650,9 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
 
     if (fg != nullptr && willPresent && fg->IsActive() && !fg->IsPaused())
     {
-        if (state.swapchainInteropApi == SwapchainInteropApi::Dx11wDx12 && state.currentD3D11Device != nullptr)
-        {
-            // Native D3D12 upscalers can also run on an interop swapchain, they aren't read with the context
-            Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
-            state.currentD3D11Device->GetImmediateContext(context.GetAddressOf());
-
-            if (context)
-                UpscalerInstances::ReadGpuTimes(nullptr, context.Get());
-        }
-        else if (state.swapchainInteropApi == SwapchainInteropApi::None && currentCommandQueue != nullptr &&
-                 state.currentFeature != nullptr)
+        // Dx11wDx12SC reads them for the interop, FG presents from its own thread and the D3D11 context is the game's
+        if (state.swapchainInteropApi == SwapchainInteropApi::None && currentCommandQueue != nullptr &&
+            state.currentFeature != nullptr)
         {
             std::optional<DetailedGpuTime> fgTime;
 

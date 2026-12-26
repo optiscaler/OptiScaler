@@ -1137,13 +1137,18 @@ static void CheckWorkingMode()
 
     if (d3d12AgilityModule == nullptr && State::Instance().gameQuirks & GameQuirk::LoadD3D12Manually)
     {
-        auto path = Util::ExePath().parent_path() / L"D3D12" / L"D3D12Core.dll";
-        d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
-
-        if (d3d12AgilityModule == nullptr && Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+        // vkd3d-proton has its own d3d12core.dll next to the game or in system32. With Microsoft's in memory it would
+        // get that one by name and only find the one in system32 then.
+        if (!State::Instance().isRunningOnLinux)
         {
-            path = optiDllPath / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+            auto path = Util::ExePath().parent_path() / L"D3D12" / L"D3D12Core.dll";
             d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
+
+            if (d3d12AgilityModule == nullptr && Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+            {
+                path = optiDllPath / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+                d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
+            }
         }
 
         if (d3d12AgilityModule == nullptr)

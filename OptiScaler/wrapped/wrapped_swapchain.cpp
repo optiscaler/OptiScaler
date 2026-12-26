@@ -463,16 +463,15 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
     InputCommon::update();
 
-    // Upscaler GPU time computation
-    if (willPresent && (fg == nullptr || !fg->IsActive() || fg->IsPaused()))
+    // Upscaler GPU time computation, Dx11wDx12SC does it for DX11 with DX12 interop. FG can present from its own thread
+    // and the D3D11 context is the game's
+    if (willPresent && (fg == nullptr || !fg->IsActive() || fg->IsPaused()) &&
+        State::Instance().swapchainInteropApi != SwapchainInteropApi::Dx11wDx12)
     {
         ID3D11Device* dx11Device = nullptr;
 
-        // If using DX11 with DX12 interop
-        if (State::Instance().swapchainInteropApi == SwapchainInteropApi::Dx11wDx12)
-            dx11Device = State::Instance().currentD3D11Device;
         // If DX12
-        else if (cq != nullptr)
+        if (cq != nullptr)
             UpscalerInstances::ReadGpuTimes(cq, nullptr);
         // If DX11
         else
