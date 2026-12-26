@@ -944,6 +944,84 @@ static bool NvVkResourceNotValid(NVSDK_NGX_Resource_VK* param)
            param->Resource.ImageViewInfo.Height == 0;
 }
 
+// Makes command buffers and allocators of the frame free to use
+bool IFeature_VkwDx12::WaitForPreviousUpscale(uint32_t InFrame)
+{
+    if (vkd3dQueue != nullptr)
+    {
+        // The game can be late with the submit, its command buffers and the list are used by it until then
+        if (vkd3dQueue->WaitUntilSubmitted(InFrame, 1000))
+        {
+            _abortedWaits = 0;
+        }
+        else
+        {
+            size_t dropped = 0;
+            for (auto& [index, b] : VulkanQueueCommandBuffers)
+            {
+                if (b.VulkanBarrierCommandBuffer[InFrame] != VK_NULL_HANDLE)
+                    dropped += Vulkan_wDx12::DropPendingSubmissions(b.VulkanBarrierCommandBuffer[InFrame]);
+            }
+
+            // Engine records upscales too long before submitting them, every frame would stall
+            if (dropped > 0 && ++_abortedWaits >= 3)
+            {
+                LOG_ERROR("Previous upscale is stuck, changing upscaler");
+                State::Instance().changeBackend[Handle()->Id] = true;
+                return false;
+            }
+
+            // Nothing to drop means it's being submitted right now
+            while (!vkd3dQueue->WaitUntilSubmitted(InFrame, 1000))
+                LOG_WARN("Previous upscale is still being submitted");
+        }
+
+        // Shared images don't need a wait, the upscales are ordered on the GPU
+        vkd3dQueue->WaitUntilDone(InFrame);
+
+        if (vkd3dQueue->Failed())
+        {
+            LOG_ERROR("Ordered D3D12 submits failed, changing upscaler");
+            State::Instance().changeBackend[Handle()->Id] = true;
+            return false;
+        }
+
+        return true;
+    }
+
+    // Only wait if we're more than 1 frame behind (triple buffering protection)
+    uint64_t lastFrameToWaitFor = (_frameCount > 1) ? (_frameCount - 1) : 0;
+    bool waitAborted = false;
+    if (Dx12Fence->GetCompletedValue() < lastFrameToWaitFor)
+    {
+        // Only wait for N-1 frame, not current frame
+        Dx12Fence->SetEventOnCompletion(lastFrameToWaitFor, Dx12FenceEvent);
+        if (WaitForSingleObject(Dx12FenceEvent, 1000) != WAIT_OBJECT_0)
+        {
+            // Its command buffer wasn't submitted, D3D12 is still waiting for it
+            const size_t aborted = Vulkan_wDx12::AbortPendingSubmissions(this);
+
+            LOG_WARN("Previous upscale didn't complete, aborted {} pending submits", aborted);
+            waitAborted = aborted > 0;
+
+            // Engine records the next upscale before submitting the previous one, every frame would stall
+            // Nothing to abort means GPU is just slow (shader compiles etc.)
+            if ((waitAborted && ++_abortedWaits >= 3) ||
+                WaitForSingleObject(Dx12FenceEvent, waitAborted ? 1000 : INFINITE) != WAIT_OBJECT_0)
+            {
+                LOG_ERROR("Previous upscale is stuck, changing upscaler");
+                State::Instance().changeBackend[Handle()->Id] = true;
+                return false;
+            }
+        }
+    }
+
+    if (!waitAborted)
+        _abortedWaits = 0;
+
+    return true;
+}
+
 bool IFeature_VkwDx12::ProcessVulkanTextures(VkCommandBuffer InCmdList, const NVSDK_NGX_Parameter* InParameters)
 {
     LOG_FUNC();
@@ -1002,37 +1080,8 @@ bool IFeature_VkwDx12::ProcessVulkanTextures(VkCommandBuffer InCmdList, const NV
 
     LOG_DEBUG("Upscaling command buffer: {:X}, frame: {}", (size_t) InCmdList, frame);
 
-    // Only wait if we're more than 1 frame behind (triple buffering protection)
-    uint64_t lastFrameToWaitFor = (_frameCount > 1) ? (_frameCount - 1) : 0;
-    bool waitAborted = false;
-    if (Dx12Fence->GetCompletedValue() < lastFrameToWaitFor)
-    {
-        // Only wait for N-1 frame, not current frame
-        Dx12Fence->SetEventOnCompletion(lastFrameToWaitFor, Dx12FenceEvent);
-        if (WaitForSingleObject(Dx12FenceEvent, 1000) != WAIT_OBJECT_0)
-        {
-            // Its command buffer wasn't submitted, D3D12 is still waiting for it
-            size_t aborted = 0;
-            for (auto fence : dx12FenceTextureCopy)
-                aborted += Vulkan_wDx12::AbortPendingSubmissions(fence);
-
-            LOG_WARN("Previous upscale didn't complete, aborted {} pending submits", aborted);
-            waitAborted = aborted > 0;
-
-            // Engine records the next upscale before submitting the previous one, every frame would stall
-            // Nothing to abort means GPU is just slow (shader compiles etc.)
-            if ((waitAborted && ++_abortedWaits >= 3) ||
-                WaitForSingleObject(Dx12FenceEvent, waitAborted ? 1000 : INFINITE) != WAIT_OBJECT_0)
-            {
-                LOG_ERROR("Previous upscale is stuck, changing upscaler");
-                State::Instance().changeBackend[Handle()->Id] = true;
-                return false;
-            }
-        }
-    }
-
-    if (!waitAborted)
-        _abortedWaits = 0;
+    if (!WaitForPreviousUpscale(frame))
+        return false;
 
     if (Dx12CommandAllocator[frame]->Reset() != S_OK ||
         Dx12CommandList[frame]->Reset(Dx12CommandAllocator[frame], nullptr) != S_OK)
@@ -1301,8 +1350,8 @@ bool IFeature_VkwDx12::ProcessVulkanTextures(VkCommandBuffer InCmdList, const NV
 
 #pragma region Vulkan to D3D12 Synchronization
 
-    // Create shared fence/semaphore if needed. D3D12 queue waits are intentionally deferred until CopyBackOutput,
-    // after both the D3D12 and Vulkan copy-back command buffers have been recorded successfully.
+    // Create shared fence/semaphore if needed. D3D12 queue waits are intentionally deferred until CopyBackOutput or the
+    // submit hook, after both the D3D12 and Vulkan copy-back command buffers have been recorded successfully.
     if (!CreateSharedFenceSemaphore())
     {
         LOG_ERROR("Failed to create shared fence/semaphore");
@@ -1672,6 +1721,17 @@ bool IFeature_VkwDx12::CopyBackOutput(VkCommandBuffer InCmdBuffer, const Subrect
 
     UpscalerTime->EndInterop(b.VulkanCopyCommandBuffer[frame]);
 
+    // Commands recorded after Evaluate are in the same submit, no semaphore between them
+    if (vkd3dQueue != nullptr)
+    {
+        VkMemoryBarrier memoryBarrier = {};
+        memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        memoryBarrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        memoryBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(b.VulkanCopyCommandBuffer[frame], VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memoryBarrier, 0, nullptr, 0, nullptr);
+    }
+
     vkResult = vkEndCommandBuffer(b.VulkanCopyCommandBuffer[frame]);
     if (vkResult != VK_SUCCESS)
     {
@@ -1692,19 +1752,48 @@ bool IFeature_VkwDx12::CopyBackOutput(VkCommandBuffer InCmdBuffer, const Subrect
 
     Vulkan_wDx12::PendingSubmission submission {};
     submission.submitCommandBuffer = InCmdBuffer;
-    submission.resourceCopySemaphore = vkSemaphoreTextureCopy[frame];
-    submission.resourceCopyFence = dx12FenceTextureCopy[frame];
-    submission.resourceCopyValue = pendingResourceCopyValue;
     submission.copyBackSemaphore = vkSemaphoreCopyBack[frame];
-    submission.d3d12CompleteValue = d3d12CompleteValue;
     submission.copyBackValue = copyBackValue;
     submission.copyBackCommandBuffer = b.VulkanCopyCommandBuffer[frame];
     submission.barrierCommandBuffer = b.VulkanBarrierCommandBuffer[frame];
+    submission.owner = this;
+
+    if (vkd3dQueue != nullptr)
+    {
+        submission.resourceCopySemaphore = vkd3dQueue->CopiedSemaphore();
+        submission.d3d12CompleteSemaphore = vkd3dQueue->UpscaledSemaphore();
+        submission.vkd3dQueue = vkd3dQueue;
+        submission.commandList = Dx12CommandList[frame];
+        submission.slot = (uint32_t) frame;
+
+        // Can be submitted as soon as it's registered
+        vkd3dQueue->SetRecorded(submission.slot, vkSemaphoreCopyBack[frame], copyBackValue);
+    }
+    else
+    {
+        submission.resourceCopySemaphore = vkSemaphoreTextureCopy[frame];
+        submission.resourceCopyFence = dx12FenceTextureCopy[frame];
+        submission.resourceCopyValue = pendingResourceCopyValue;
+        submission.d3d12CompleteSemaphore = vkSemaphoreTextureCopy[frame];
+        submission.d3d12CompleteValue = d3d12CompleteValue;
+    }
 
     if (!Vulkan_wDx12::RegisterPendingSubmission(submission))
     {
         LOG_ERROR("Failed to register Vulkan w/Dx12 pending submission");
+
+        if (vkd3dQueue != nullptr)
+            vkd3dQueue->Abort(submission.commandList, submission.slot);
+
         return false;
+    }
+
+    // D3D12 work is submitted together with the game's command buffer
+    if (vkd3dQueue != nullptr)
+    {
+        UpscalerTime->SubmitInterop(vkSemaphoreCopyBack[frame], copyBackValue);
+        pendingResourceCopyValue = 0;
+        return true;
     }
 
     // Queue D3D12 work only after the complete Vulkan/D3D12 transaction has been prepared and registered.
@@ -1793,8 +1882,10 @@ template <typename T> static void DeferDelete(std::unique_ptr<T>& object, VkDevi
 
 void IFeature_VkwDx12::FinishPendingWork()
 {
-    for (auto fence : dx12FenceTextureCopy)
-        Vulkan_wDx12::AbortPendingSubmissions(fence);
+    Vulkan_wDx12::AbortPendingSubmissions(this);
+
+    if (vkd3dQueue != nullptr && !vkd3dQueue->Flush(1000))
+        LOG_WARN("Last upscales aren't submitted yet");
 
     // Aborted upscales start running on D3D12 now
     if (Dx12CommandQueue != nullptr && Dx12Fence != nullptr && Dx12FenceEvent != nullptr &&
@@ -1896,6 +1987,10 @@ void IFeature_VkwDx12::ReleaseSyncResources()
 
         SAFE_CLOSE_HANDLE(vkSHForTextureCopy[i]);
     }
+
+    // Pending submits hold it too
+    vkd3dQueue.reset();
+    vkd3dQueueChecked = false;
 }
 
 // Previous frames on both APIs can still be using it
@@ -2331,10 +2426,18 @@ bool IFeature_VkwDx12::CreateSharedFenceSemaphore()
         return true;
     }
 
+    static_assert(VKDX12_BUFFER_COUNT <= Vkd3dQueue::MAX_SLOTS);
+
+    if (!vkd3dQueueChecked)
+    {
+        vkd3dQueue = Vkd3dQueue::Create(_dx11on12Device, Dx12CommandQueue, VulkanDevice, VulkanGDPA);
+        vkd3dQueueChecked = true;
+    }
+
     for (uint32_t i = 0; i < VKDX12_BUFFER_COUNT; i++)
     {
         // Create D3D12 fence with shared flag (only once)
-        if (dx12FenceTextureCopy[i] == nullptr)
+        if (vkd3dQueue == nullptr && dx12FenceTextureCopy[i] == nullptr)
         {
             auto result =
                 _dx11on12Device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&dx12FenceTextureCopy[i]));
@@ -2347,7 +2450,7 @@ bool IFeature_VkwDx12::CreateSharedFenceSemaphore()
         }
 
         // Create shared handle for the fence (only once)
-        if (vkSHForTextureCopy[i] == nullptr)
+        if (vkd3dQueue == nullptr && vkSHForTextureCopy[i] == nullptr)
         {
             auto result = _dx11on12Device->CreateSharedHandle(dx12FenceTextureCopy[i], nullptr, GENERIC_ALL, nullptr,
                                                               &vkSHForTextureCopy[i]);
@@ -2360,7 +2463,7 @@ bool IFeature_VkwDx12::CreateSharedFenceSemaphore()
         }
 
         // Create Vulkan semaphore if it doesn't exist (only once)
-        if (vkSemaphoreTextureCopy[i] == VK_NULL_HANDLE)
+        if (vkd3dQueue == nullptr && vkSemaphoreTextureCopy[i] == VK_NULL_HANDLE)
         {
             const VkSemaphoreTypeCreateInfo semaphoreTypeCreateInfo = {
                 .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,

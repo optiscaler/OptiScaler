@@ -74,7 +74,8 @@ bool Menu_Dx12::Render(ID3D12GraphicsCommandList* pCmdList, ID3D12Resource* outT
         HRESULT hr = _device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&initInfo.CommandQueue));
         IM_ASSERT(SUCCEEDED(hr));
 
-        initInfo.NumFramesInFlight = 2;
+        // Vulkan w/Dx12 has up to 3 upscales in flight
+        initInfo.NumFramesInFlight = 3;
         initInfo.RTVFormat = TranslateTypelessFormats(outDesc.Format);
         initInfo.DSVFormat = DXGI_FORMAT_UNKNOWN;
         initInfo.SrvDescriptorHeap = _srvDescHeap;

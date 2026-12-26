@@ -20,7 +20,9 @@
 #include <nvsdk_ngx_vk.h>
 #include "IFeature_Dx12.h"
 
-#define VKDX12_BUFFER_COUNT 2
+#include <with_dx12/vkd3d_queue.h>
+
+#define VKDX12_BUFFER_COUNT 3
 
 class IFeature_VkwDx12 : public virtual IFeature_Vk
 {
@@ -85,6 +87,10 @@ class IFeature_VkwDx12 : public virtual IFeature_Vk
     HANDLE vkSHForTextureCopy[VKDX12_BUFFER_COUNT] {};
     uint64_t _fenceValue = 0;
     uint64_t pendingResourceCopyValue = 0;
+
+    // Used instead of dx12FenceTextureCopy and Dx12Fence when D3D12 is vkd3d-proton
+    std::shared_ptr<Vkd3dQueue> vkd3dQueue;
+    bool vkd3dQueueChecked = false;
     VkCommandBuffer registeredVirtualCommandBuffer = VK_NULL_HANDLE;
     bool commandListOpen = false;
     uint32_t _abortedWaits = 0;
@@ -128,6 +134,7 @@ class IFeature_VkwDx12 : public virtual IFeature_Vk
     bool LoadVulkanExternalMemoryFunctions();
     bool CreateVulkanCommandBuffers(uint32_t queueFamilyIndex);
     bool CreateSharedFenceSemaphore();
+    bool WaitForPreviousUpscale(uint32_t InFrame);
 
     void ReleaseSharedResources();
     // Lets the last upscale finish on D3D12

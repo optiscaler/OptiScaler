@@ -13,6 +13,8 @@
 
 #include "Hook_Utils.h"
 
+#include <with_dx12/vkd3d_queue.h>
+
 class Vulkan_wDx12
 {
   public:
@@ -23,6 +25,7 @@ class Vulkan_wDx12
         ID3D12Fence* resourceCopyFence = nullptr;
         uint64_t resourceCopyValue = 0;
         VkSemaphore copyBackSemaphore = VK_NULL_HANDLE;
+        VkSemaphore d3d12CompleteSemaphore = VK_NULL_HANDLE;
         uint64_t d3d12CompleteValue = 0;
         uint64_t copyBackValue = 0;
         VkCommandBuffer copyBackCommandBuffer = VK_NULL_HANDLE;
@@ -30,14 +33,23 @@ class Vulkan_wDx12
 
         // D3D12 doesn't wait for it anymore, only the commands recorded after Evaluate are submitted
         bool aborted = false;
+
+        // Upscaler that owns it
+        const void* owner = nullptr;
+
+        // Set when the D3D12 work is submitted from the submit hook, D3D12 queue isn't waiting for anything until then.
+        // Values of resourceCopy and d3d12Complete are also set there
+        std::shared_ptr<Vkd3dQueue> vkd3dQueue;
+        ID3D12CommandList* commandList = nullptr;
+        uint32_t slot = 0;
     };
 
     static bool RegisterPendingSubmission(const PendingSubmission& submission);
     static void CancelPendingSubmission(VkCommandBuffer commandBuffer);
     // The commands recorded after Evaluate are still submitted with the command buffer
-    static size_t AbortPendingSubmissions(ID3D12Fence* resourceCopyFence);
+    static size_t AbortPendingSubmissions(const void* owner);
     // The redirect target is about to be reused
-    static void DropPendingSubmissions(VkCommandBuffer barrierCommandBuffer);
+    static size_t DropPendingSubmissions(VkCommandBuffer barrierCommandBuffer);
     static bool RegisterVirtualCommandBuffer(VkCommandBuffer commandBuffer, VkCommandBuffer virtualCommandBuffer);
     static VkCommandBuffer RemoveVirtualCommandBuffer(VkCommandBuffer commandBuffer);
     static VkCommandBuffer GetVirtualCommandBuffer(VkCommandBuffer commandBuffer);

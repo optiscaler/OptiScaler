@@ -77,6 +77,9 @@ template <typename T> T* WithoutReShade(T* pObject)
     return (T*) original;
 }
 
+// ReShade before 6.7 can't be unwrapped
+bool IsReShadeQueue(IUnknown* pObject);
+
 void GetDeviceRemovedReason(ID3D11Device* pDevice);
 void GetDeviceRemovedReason(ID3D12Device* pDevice);
 void EnableD3D12FaultDiagnostics();

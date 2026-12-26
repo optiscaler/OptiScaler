@@ -868,6 +868,11 @@ void Util::WarnIfProxy(std::string functionName, IUnknown* pObject)
         LOG_WARN("{} Special K proxy found", functionName);
 }
 
+bool Util::IsReShadeQueue(IUnknown* pObject)
+{
+    return pObject != nullptr && HasInterface(pObject, ReShadeCommandQueue);
+}
+
 IUnknown* Util::GetReShadeOriginal(IUnknown* pObject)
 {
     IUnknown* original = nullptr;
