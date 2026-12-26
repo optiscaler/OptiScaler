@@ -100,6 +100,10 @@ class InputCommon
 
     static bool xefg_paced();
 
+    // Presents of DLSSG's current batch of generated and real frames, and whether its markers show where batches start
+    inline static std::atomic_uint32_t dlssg_batch_presents = 0;
+    inline static std::atomic_bool dlssg_batches_marked = false;
+
     inline static flag_set<LowLatencyInput> avaliableInputs {};
     inline static LowLatencyInput activeInput = LowLatencyInput::None;
     inline static LowLatencyMode activeOutput = LowLatencyMode::None;
