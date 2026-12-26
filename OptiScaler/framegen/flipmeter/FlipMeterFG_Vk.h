@@ -16,7 +16,7 @@
 // The generated frames come from the selected Nvngx replacement, which gets the same evaluate calls Streamline's
 // DLSSG plugin makes.
 //
-// The driver only paces presents that follow their acquires one image at a time, like FSR's swapchain makes them.
+// The driver only paces presents that follow their acquires one image at a time.
 // So the game gets the driver's swapchain handle but renders into proxy images. At the game's present the
 // replacement generates into images of the output on the game's queue. A presenter thread then, for every frame,
 // acquires a swapchain image, copies the frame into it from a queue of its own, marks it for the driver and
@@ -40,7 +40,8 @@ class FlipMeterFG_Vk : public virtual IFGFeature_Vk
         bool presentModePaced = true;       // The swapchain's present mode leaves the pacing to the driver
         VkResult configResult = VK_SUCCESS; // Of the last vkSetFramePacingConfigAMD
         uint32_t configStatus = 0;
-        VkResult markResult = VK_SUCCESS; // Of the last vkMarkFrameGenAMD
+        uint32_t pacerType = AmdExtFlipMeterPacer_HwFlipQueue;
+        VkResult markResult = VK_SUCCESS; // Of the last vkMarkFrameGenAMD, it doesn't tell whether flips are paced
     };
 
   private:
@@ -79,6 +80,7 @@ class FlipMeterFG_Vk : public virtual IFGFeature_Vk
     bool _coversOutput = true;
     VkResult _configResult = VK_SUCCESS;
     uint32_t _configStatus = 0;
+    uint32_t _pacerType = AmdExtFlipMeterPacer_HwFlipQueue;
     std::atomic<VkResult> _markResult = VK_SUCCESS; // Written by the presenter
 
     UINT64 _presentCount = 0;      // Game presents
@@ -218,7 +220,8 @@ class FlipMeterFG_Vk : public virtual IFGFeature_Vk
                            _presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
 
         return { _supported,    _metering, Mode(),        _generatedPerFrame, _features.maxGeneratedFrames,
-                 _coversOutput, paced,     _configResult, _configStatus,      _markResult };
+                 _coversOutput, paced,     _configResult, _configStatus,      _pacerType,
+                 _markResult };
     }
 
     // IFGFeature

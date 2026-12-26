@@ -175,11 +175,10 @@ void FlipMeterFG_Vk::ApplyConfig(bool enable)
     config.mode = enable ? Mode() : AmdExtFlipMeterMode_Off;
     config.generatedFrames = enable ? std::max(_generatedPerFrame, 1u) : 0;
 
-    // As FSR sets them
     if (enable)
     {
-        if (_features.supportedModes & AmdExtFlipMeterCaps_FlipTimer)
-            config.flags |= AmdExtFlipMeterConfig_AllowFlipTimer;
+        if (_features.supportedModes & AmdExtFlipMeterCaps_HwFlipQueue)
+            config.flags |= AmdExtFlipMeterConfig_AllowHwFlipQueue;
 
         if (_features.supportedModes & AmdExtFlipMeterCaps_Bit5)
             config.flags |= AmdExtFlipMeterConfig_Bit1;
@@ -206,6 +205,7 @@ void FlipMeterFG_Vk::ApplyConfig(bool enable)
 
     _configResult = result;
     _configStatus = config.status;
+    _pacerType = config.pacerType;
     _metering = result == VK_SUCCESS && enable;
     _markResult = VK_SUCCESS;
     _discontinuity = true;
@@ -1208,10 +1208,12 @@ VkResult FlipMeterFG_Vk::PresentQueued(const QueuedFrame& frame)
         if (i > 0)
             targetQpc += frame.step;
 
-        // The frame index mode holds one flip at a time, from the flip before it: the first present goes out at its
-        // time and the others after the flip before them, half a step early.
+        // The driver's timer holds one flip at a time: the first present goes out at its time and the others after the
+        // flip before them, half a step early. Presents the driver doesn't take for pacing all go out at their time.
+        const bool held = i > 0 && frame.metered && _markResult == VK_SUCCESS;
+
         if (frame.generated > 0)
-            WaitUntil(i == 0 ? targetQpc : targetQpc - frame.step / 2);
+            WaitUntil(held ? targetQpc - frame.step / 2 : targetQpc);
 
         VkMarkFrameGenInfoAMD info { VK_STRUCTURE_TYPE_MARK_FRAME_GEN_INFO_AMD };
         info.presentId = frame.presentId;

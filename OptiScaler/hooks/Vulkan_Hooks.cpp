@@ -1517,8 +1517,10 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     if (!dxgiBacked)
         DeferredRelease::Process();
 
-    // The limit counts presented frames, the FG output presents its generated frames from the game's present
-    if (!State::Instance().reflexLimitsFps && !InputCommon::can_limit_fps())
+    // The limit counts presented frames, the FG output presents its generated frames from the game's present.
+    // With a DXGI FG output its present limits, here every generated frame would be delayed.
+    if (!(dxgiBacked && State::Instance().activeFgOutput != FGOutput::NoFG) && !State::Instance().reflexLimitsFps &&
+        !InputCommon::can_limit_fps())
         FrameLimit::sleep(fgPresent && fg->IsActive() && !fg->IsPaused());
 
     // A changed present mode override needs a new swapchain. Out of date from acquire crashes Enshrouded,

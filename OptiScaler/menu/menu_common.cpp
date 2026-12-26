@@ -6481,6 +6481,43 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
                     "Needs VRR, set it a bit below the display's refresh rate.\n"
                     "Replaces the Frame Gen multiplier while on.");
 
+        const auto showDriverPacing =
+            [](AmdExtFlipMeterMode mode, uint32_t pacerType, double flipErrorMs = 0.0, bool ofVkd3dProton = false)
+        {
+            const bool frameIndex = mode == AmdExtFlipMeterMode_FrameIndex;
+            const bool flipQueue = pacerType == AmdExtFlipMeterPacer_HwFlipQueue;
+
+            if (ofVkd3dProton)
+            {
+                ImGui::TextColored(StatusOk(), "vkd3d-proton pacing: %s, %s",
+                                   mode == AmdExtFlipMeterMode_FixedRate ? "fixed rate" : "smoothed frame time",
+                                   flipQueue ? "held by the compositor" : "held by vkd3d-proton");
+                ShowTooltip("Fixed rate: shows every frame at the time OptiScaler gives it\n"
+                            "Smoothed frame time: used for the multipliers\n\n"
+                            "The compositor holds the frames with Wine's Wayland driver,\n"
+                            "with Xwayland vkd3d-proton does");
+            }
+            else
+            {
+                ImGui::TextColored(StatusOk(), "Driver pacing: %s, %s",
+                                   frameIndex ? "frame index mode" : "adaptive mode",
+                                   flipQueue ? "hardware flip queue" : "driver timer");
+                ShowTooltip("Adaptive mode: smooths the frame time, used for the multipliers\n"
+                            "on DX12 below the display's refresh rate\n"
+                            "Frame index mode: follows the last frame time, used for the rest\n\n"
+                            "Hardware flip queue: the display hardware holds the frames\n"
+                            "Driver timer: the driver holds them, the hardware flip queue\n"
+                            "needs Windows 11 22H2 or later");
+            }
+
+            if (flipErrorMs > 0.0)
+            {
+                ImGui::Text("Uneven by %.2f ms", flipErrorMs);
+                ShowTooltip("How much the time between two shown frames differs\n"
+                            "from the usual one on average, as the driver reports it");
+            }
+        };
+
         if (flipMeterVk != nullptr)
         {
             const auto status = flipMeterVk->GetStatus();
@@ -6491,14 +6528,12 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             }
             else if (status.metering && status.markResult != VK_SUCCESS)
             {
-                ImGui::TextColored(StatusError(), "Driver pacing: the driver doesn't pace the presents (%d)",
+                ImGui::TextColored(StatusError(), "Driver pacing: refused, paced by OptiScaler (%d)",
                                    (int) status.markResult);
             }
             else if (status.metering)
             {
-                ImGui::TextColored(StatusOk(), "Driver pacing: %s",
-                                   status.mode == AmdExtFlipMeterMode_FrameIndex ? "frame index mode"
-                                                                                 : "adaptive mode");
+                showDriverPacing(status.mode, status.pacerType);
             }
             else if (status.generatedFrames != 0)
             {
@@ -6518,6 +6553,35 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             {
                 ImGui::TextColored(StatusError(), "The driver rejected the config: %d, status %u",
                                    (int) status.configResult, status.configStatus);
+
+                switch ((int) status.configResult)
+                {
+                case AmdVkFramePacingResult_UnsupportedAsic:
+                case AmdVkFramePacingResult_FeatureDisabled:
+                case AmdVkFramePacingResult_UnsupportedFeature:
+                    ImGui::TextWrapped("Frame pacing is disabled in the driver or not supported.");
+                    break;
+
+                case AmdVkFramePacingResult_UnsupportedMaxGenFrames:
+                    ImGui::TextWrapped("Too many generated frames for the driver.");
+                    break;
+
+                case AmdVkFramePacingResult_InvalidPacingMode:
+                    ImGui::TextWrapped("The driver doesn't support the pacing mode.");
+                    break;
+
+                case AmdVkFramePacingResult_CompositionActive:
+                    ImGui::TextWrapped("The window is composed by Windows. Try closing overlays and windows on top of "
+                                       "the game.");
+                    break;
+
+                case AmdVkFramePacingResult_NoSessionsAvailable:
+                    ImGui::TextWrapped("Another app is using the driver's pacing, only one per GPU can.");
+                    break;
+
+                default:
+                    break;
+                }
             }
 
             if (status.supported && (int) status.maxGeneratedFrames < FlipMeterFG_Dx12::ProviderMaxInterpolationCount())
@@ -6535,7 +6599,7 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             // While no frames are generated the FG status already says it's off
             if (status.metering && FAILED(status.presentResult))
             {
-                ImGui::TextColored(StatusError(), "Driver pacing: the driver doesn't pace the flips (%08X, status %u)",
+                ImGui::TextColored(StatusError(), "Driver pacing: refused, paced by OptiScaler (%08X, status %u)",
                                    (UINT) status.presentResult, status.presentStatus);
 
                 switch (status.presentStatus)
@@ -6544,15 +6608,10 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
                     ImGui::TextWrapped("The driver doesn't see the game as a fullscreen app flipped straight to the "
                                        "display. Try exclusive fullscreen and closing overlays (Discord, Steam, Game "
                                        "Bar, RTSS) and windows on top of the game.");
-                    ShowTooltip("Status 7: the driver's window manager doesn't report the swapchain's window\n"
-                                "in its fullscreen state, the window is likely composed by DWM\n"
-                                "or shown on an overlay plane");
                     break;
 
                 case AmdExtFlipMeterStatus_NoPacingInfo:
                     ImGui::TextWrapped("The driver got flips without usable pacing info.");
-                    ShowTooltip("Status 8: a flip came without a flip meter Present, with a target time of 0\n"
-                                "or with more generated frames than configured");
                     break;
 
                 case AmdExtFlipMeterStatus_Retry:
@@ -6562,9 +6621,7 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
                 case AmdExtFlipMeterStatus_NotAvailable:
                     ImGui::TextWrapped("The driver refuses to pace the flips. When this stays, VSync is likely forced "
                                        "in the driver.");
-                    ShowTooltip("Status 11: the window is fine but the flips aren't eligible. The driver doesn't\n"
-                                "pace flips it VSyncs itself unless Gmx_DriverFramePacingSupportedModes has bit 0x20.\n"
-                                "Also what it reports right after a config change, before the first flip.");
+                    ShowTooltip("Also shows for a moment after the settings change");
                     break;
 
                 default:
@@ -6575,20 +6632,20 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             else if (targetFps > 0.0f && constantSupported)
             {
                 ImGui::TextColored(StatusOk(), "Constant %.0f FPS, paced by %s", targetFps,
-                                   status.metering ? "the driver" : "OptiScaler");
+                                   !status.metering       ? "OptiScaler"
+                                   : status.ofVkd3dProton ? "vkd3d-proton"
+                                                          : "the driver");
 
                 ImGui::Text("Latency: %.1f ms", status.latencyMs);
                 ShowTooltip("Time from when the game started a frame until it's shown.\n"
                             "Rises after a hitch and comes back down within seconds.");
+
+                if (status.metering)
+                    showDriverPacing(status.mode, status.pacerType, status.flipErrorMs, status.ofVkd3dProton);
             }
             else if (status.metering)
             {
-                ImGui::TextColored(StatusOk(), "Driver pacing: %s",
-                                   status.mode == AmdExtFlipMeterMode_FrameIndex ? "frame index mode"
-                                                                                 : "adaptive mode");
-                ShowTooltip("AMD driver flip metering holds the flips of the generated frames\n"
-                            "Adaptive mode is FSR's and paces one generated frame,\n"
-                            "frame index mode paces more");
+                showDriverPacing(status.mode, status.pacerType, status.flipErrorMs, status.ofVkd3dProton);
             }
             else if (status.generatedFrames != 0)
             {
@@ -6602,6 +6659,28 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             {
                 ImGui::TextColored(StatusError(), "The driver rejected the config: %08X, status %u",
                                    (UINT) status.configResult, status.configStatus);
+
+                switch (status.configStatus)
+                {
+                case AmdExtFlipMeterStatus_Disabled:
+                    ImGui::TextWrapped("Flip metering is disabled in the driver or not supported.");
+                    break;
+
+                case AmdExtFlipMeterStatus_TooManyGeneratedFrames:
+                    ImGui::TextWrapped("Too many generated frames for the driver.");
+                    break;
+
+                case AmdExtFlipMeterStatus_ModeNotSupported:
+                    ImGui::TextWrapped("The driver doesn't support the pacing mode.");
+                    break;
+
+                case AmdExtFlipMeterStatus_NoFreeSession:
+                    ImGui::TextWrapped("Another app is using the driver's flip metering, only one per GPU can.");
+                    break;
+
+                default:
+                    break;
+                }
             }
 
             const int providerMax = FlipMeterFG_Dx12::ProviderMaxInterpolationCount();

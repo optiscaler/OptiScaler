@@ -8,10 +8,11 @@
 // driver's pacing.
 //
 // The driver times a group's held flips from when its first present got through, which varies by a few ms from group
-// to group and isn't known before. Afterwards it is: the swapchain's frame statistics give the display time of a
-// present one or two back. A group's offset is the median of (display time - target) over its held presents, the
-// targets being the ones on the presenter's own clock, before any shift. The presenter can then send the next group
-// shifted by how far this one sat from the usual offset, so it continues this group's timeline.
+// to group and isn't known before. Afterwards it is: the driver's flip history, or the swapchain's frame statistics
+// without one, give the display time of a present one or two back. A group's offset is the median of (display time -
+// target) over its held presents, the targets being the ones on the presenter's own clock, before any shift. The
+// presenter can then send the next group shifted by how far this one sat from the usual offset, so it continues this
+// group's timeline.
 //
 // Without enough display times the offset is taken from when the GPU was done with the copy of the group's first
 // frame, which tells it nearly as well, and failing that it is the usual one.
@@ -26,7 +27,7 @@ class FlipMeterFollow
     enum class Source : uint32_t
     {
         None,
-        FrameStatistics,
+        DisplayTimes,
         CopyDone,
         Usual,
     };
@@ -64,13 +65,13 @@ class FlipMeterFollow
     // How much later than their targets the presents of the group in progress are sent
     void SetShift(int64_t shift) { _shift = shift; }
 
-    // A present of the group in progress: the swapchain's count of it and its target before the shift
+    // A present of the group in progress: its count, the same Displayed gets, and its target before the shift
     void Sent(uint32_t presentCount, uint32_t slot, int64_t target)
     {
         _sent[presentCount % SentCount] = { presentCount, _group, slot, target, true };
     }
 
-    // Frame statistics: the present with this count was displayed at syncTime
+    // The present with this count was displayed at syncTime
     void Displayed(uint32_t presentCount, int64_t syncTime, int64_t step)
     {
         if (presentCount == _lastDisplayed || syncTime == 0)
@@ -163,7 +164,7 @@ class FlipMeterFollow
         if (_sampleCount >= MinSamples)
         {
             ended.offset = Median::Of(_samples, _sampleCount);
-            ended.source = Source::FrameStatistics;
+            ended.source = Source::DisplayTimes;
 
             // What the copy's time has to be added to for the offset, for the groups without display times
             if (_copyDone != 0)

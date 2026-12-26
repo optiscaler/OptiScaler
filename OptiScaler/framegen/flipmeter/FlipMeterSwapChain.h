@@ -24,13 +24,14 @@ class OwnedMutex;
 // copies the game's frame aside and hands the frame over to a presenter thread, which copies the generated frames and
 // then the game's frame to the real swapchain and presents them.
 //
-// The driver paces the flips in exclusive fullscreen and windows covering their whole output, like for FSR. It
-// measures the game's frame time itself and ignores the target times it gets. 2X uses FSR's adaptive mode, more
-// generated frames the frame index mode, which the driver only allows up to its registry setting
-// Gmx_DriverFramePacingMaxGenFrames (default 1). It holds one flip at a time, so the presenter sends each present
-// after the previous frame's flip: the first at its time, the others half a frame step early.
-// Without the driver's pacing only the game's frames are shown, except at a constant frame rate, which the presenter
-// paces itself.
+// The driver paces the flips in exclusive fullscreen and windows covering their whole output. It measures the game's
+// frame time itself and ignores the target times it gets. The multipliers use its adaptive mode below the display's
+// refresh rate, from there on and at a constant frame rate the frame index mode is used, both with at most as many
+// generated frames as its registry setting Gmx_DriverFramePacingMaxGenFrames allows (default 1). It loses the pacing
+// when too many presents wait for their flip, so from 3X on the presenter sends the first at its time and the others
+// half a frame step early. When the driver keeps refusing the flips the presenter sends every frame at its time
+// instead. Without a metering config only the game's frames are shown, except at a constant frame rate, which the
+// presenter paces itself.
 //
 // At a constant frame rate with the driver's pacing the presenter makes the driver's frames itself: groups of the
 // most presents the driver paces. A group's first present isn't held, it flips when it gets through the GPU's queue
@@ -50,7 +51,7 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
 {
   public:
     // High priority queue for the real swapchain, its presents and copies then don't wait behind the game's frames
-    // when the GPU is the bottleneck. Like FSR's present queue.
+    // when the GPU is the bottleneck.
     static Microsoft::WRL::ComPtr<ID3D12CommandQueue> CreatePresentQueue(ID3D12CommandQueue* gameQueue);
 
     // Takes over the caller's reference of real, which has to be made on presentQueue. queue is the game's.
@@ -83,9 +84,9 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     void SetGeneratedFence(ID3D12Fence* fence, UINT64 value);
 
     // Constant frame rate: each game present shows the frames falling into its interval a fixed period apart. The
-    // driver's modes 1 and 3 both spread generatedFrames + 1 presents over the time between its frames' first
-    // presents, so with metering the presenter makes its own driver frames of the output (MeteredFrames), otherwise it
-    // paces every present itself. fps 0 turns it off.
+    // driver's modes spread generatedFrames + 1 presents over the time between its frames' first presents, so with
+    // metering the presenter makes its own driver frames of the output (MeteredFrames), otherwise it paces every
+    // present itself. fps 0 turns it off.
     void SetTargetFps(float fps);
     bool IsConstantRate() const { return _targetPeriodQpc != 0; }
 
@@ -118,18 +119,29 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
         bool coversOutput = true;
         HRESULT configResult = S_OK; // Of the last SetConfig
         UINT32 configStatus = AmdExtFlipMeterStatus_Ok;
+        UINT32 pacerType = AmdExtFlipMeterPacer_HwFlipQueue;
         HRESULT presentResult = S_OK; // Of the last flip meter Present, about the flip before it
         UINT32 presentStatus = AmdExtFlipMeterStatus_Ok;
         double latencyMs = 0; // At a constant rate, from a frame's content time to its present
+        // How far the time between two flips is from the usual one on average, 0 when the driver doesn't tell
+        double flipErrorMs = 0;
+        bool ofVkd3dProton = false; // Instead of AMD's driver
     };
 
     Status GetStatus() const
     {
-        return {
-            _metering,      Mode(),         MeteredFrames(),
-            _coversOutput,  _configResult,  _configStatus,
-            _presentResult, _presentStatus, IsConstantRate() ? (double) _latencyQpc * 1000.0 / _qpcFrequency : 0.0
-        };
+        return { _metering,
+                 Mode(),
+                 MeteredFrames(),
+                 _coversOutput,
+                 _configResult,
+                 _configStatus,
+                 _pacerType,
+                 _presentResult,
+                 _presentStatus,
+                 IsConstantRate() ? (double) _latencyQpc * 1000.0 / _qpcFrequency : 0.0,
+                 _flipErrorQpc * 1000.0 / _qpcFrequency,
+                 _ofVkd3dProton };
     }
 
     bool SupportsMode(AmdExtFlipMeterMode mode) const;
@@ -242,6 +254,7 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
         UINT32 frameTimeNs = 0;
         bool metered = false;                  // the driver paces its flips
         bool cpuPaced = false;                 // every frame waits for its time, constant frame rate
+        bool fixedRate = false;                // the flip meter does that waiting
         bool showReal = true;                  // the game's frame follows the generated ones
         INT64 ticks[MaxConstantFrames + 1] {}; // at a constant rate, the content time of each frame
         bool discontinuity = false;
@@ -301,17 +314,27 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
 
     // Generated frames per driver frame. At a constant rate the driver's frames don't follow the game's: the presenter
     // counts its presents in groups of the most the driver paces plus one. The driver flips the first of a group when
-    // it arrives and holds the others for the median time between first presents divided by the group size, the
-    // target's period when the first ones come on time.
+    // it arrives and holds the others for the last time between first presents divided by the group size, the target's
+    // period when the first ones come on time.
     UINT MeteredFrames() const { return IsConstantRate() ? _caps.maxGeneratedFrames : _generatedPerFrame; }
     void GrowRealBuffers();
 
-    // FSR's adaptive mode for 2X, the frame index mode for more and for a constant rate
+    // The adaptive mode also holds a game frame's first present, which evens out when the game's frames come. From the
+    // display's refresh rate on, the held flips get replaced by the next ones and far fewer frames are seen. The
+    // groups of a constant rate are timed by the presenter, their first presents have to flip when they're sent.
     AmdExtFlipMeterMode Mode() const
     {
-        return _generatedPerFrame > 1 || IsConstantRate() ? AmdExtFlipMeterMode_FrameIndex
-                                                          : AmdExtFlipMeterMode_Adaptive;
+        if (IsConstantRate() && _ofVkd3dProton && SupportsMode(AmdExtFlipMeterMode_FixedRate))
+            return AmdExtFlipMeterMode_FixedRate;
+
+        return IsConstantRate() || _aboveRefresh ? AmdExtFlipMeterMode_FrameIndex : AmdExtFlipMeterMode_Adaptive;
     }
+
+    // Whether the game's frame rate times the multiplier reaches the display's refresh rate
+    void UpdateAboveRefresh();
+
+    // Presenter: takes the flips the driver recorded since the last call
+    void ReadFlips(INT64 step);
 
     bool CoversOutput() const;
     void UpdateMetering();
@@ -459,10 +482,32 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     bool _metering = false;
     bool _meteringDirty = true;
     bool _coversOutput = true;
+    int _refreshRate = 0; // The display's
+    bool _aboveRefresh = false;
+    UINT64 _rateCheckPresent = 0; // Game present the frame rate was last looked at, and its time
+    INT64 _rateCheckQpc = 0;
     HRESULT _configResult = S_OK;
     UINT32 _configStatus = AmdExtFlipMeterStatus_Ok;
+    UINT32 _pacerType = AmdExtFlipMeterPacer_HwFlipQueue;
     std::atomic<HRESULT> _presentResult = S_OK; // Written by the presenter
     std::atomic<UINT32> _presentStatus = AmdExtFlipMeterStatus_Ok;
+
+    // Presenter: presents in a row the driver refused to pace. A few are normal after a config change, from
+    // MaxRefusedPresents on the presenter paces the frames itself.
+    static constexpr UINT MaxRefusedPresents = 8;
+    UINT _refusedPresents = 0;
+
+    // Presenter: the driver's flip history. Each metered present is tagged with a count to find its flip by.
+    bool _hasFlipHistory = false;
+    // vkd3d-proton's flip meter holds any number of presents, the presenter doesn't have to send them one after the
+    // other. At a constant rate it shows them at their target times, which AMD's driver ignores.
+    bool _ofVkd3dProton = false;
+    // How many steps before their time presents are sent then
+    static constexpr INT64 FixedRateLead = 3;
+    UINT32 _flipTag = 0;
+    UINT64 _lastFlipQpc = 0;
+    double _flipIntervalQpc = 0; // Smoothed time between flips
+    double _flipErrorQpc = 0;    // Smoothed distance of the times between flips from it
 
     UINT64 _presentCount = 0;      // Game presents
     INT64 _qpcFrequency = 0;       // Ticks per second

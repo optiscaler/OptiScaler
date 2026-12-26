@@ -166,7 +166,8 @@ FlipMeterSwapChain* FlipMeterSwapChain::Create(IDXGISwapChain* real, ID3D12Comma
         return nullptr;
 
     IAmdExtFlipMeter* flipMeter = nullptr;
-    auto result = Amdxc64Hooks::CreateFlipMeter(device.Get(), real, &flipMeter);
+    bool ofVkd3dProton = false;
+    auto result = Amdxc64Hooks::CreateFlipMeter(device.Get(), real, &flipMeter, &ofVkd3dProton);
 
     if (FAILED(result) || flipMeter == nullptr)
     {
@@ -178,8 +179,8 @@ FlipMeterSwapChain* FlipMeterSwapChain::Create(IDXGISwapChain* real, ID3D12Comma
     caps.status = AmdExtFlipMeterStatus_NotAvailable;
     result = flipMeter->GetCaps(0, &caps, sizeof(caps));
 
-    LOG_INFO("Flip meter caps: modes {:X}, max generated frames {}, status {}, result {:X}", caps.supportedModes,
-             caps.maxGeneratedFrames, caps.status, (UINT) result);
+    LOG_INFO("Flip meter caps: modes {:X}, max generated frames {}, flip history {}, status {}, result {:X}",
+             caps.supportedModes, caps.maxGeneratedFrames, caps.flipHistorySize, caps.status, (UINT) result);
 
     const bool supported = SUCCEEDED(result) && (caps.supportedModes & AmdExtFlipMeterCaps_Adaptive) != 0 &&
                            (caps.supportedModes & AmdExtFlipMeterCaps_DoNotEnable) == 0 && caps.maxGeneratedFrames > 0;
@@ -199,6 +200,8 @@ FlipMeterSwapChain* FlipMeterSwapChain::Create(IDXGISwapChain* real, ID3D12Comma
     swapChain->_gameBufferCount = gameBufferCount;
     swapChain->_flipMeter = flipMeter;
     swapChain->_caps = caps;
+    swapChain->_hasFlipHistory = caps.flipHistorySize != 0;
+    swapChain->_ofVkd3dProton = ofVkd3dProton;
 
     queue->AddRef();
     presentQueue->AddRef();
@@ -588,11 +591,14 @@ void FlipMeterSwapChain::ApplyConfig(bool enable)
     AmdExtFlipMeterConfig config {};
     config.mode = enable ? Mode() : AmdExtFlipMeterMode_Off;
     config.generatedFrames = std::max(MeteredFrames(), 1u);
+
+    if (config.mode == AmdExtFlipMeterMode_FixedRate)
+        config.targetRate = std::max((UINT) std::lround((double) _qpcFrequency / (double) _targetPeriodQpc), 1u);
+
     config.status = AmdExtFlipMeterStatus_NotAvailable;
 
-    // As FSR sets them
-    if (_caps.supportedModes & AmdExtFlipMeterCaps_FlipTimer)
-        config.flags |= AmdExtFlipMeterConfig_AllowFlipTimer;
+    if (_caps.supportedModes & AmdExtFlipMeterCaps_HwFlipQueue)
+        config.flags |= AmdExtFlipMeterConfig_AllowHwFlipQueue;
 
     if (_caps.supportedModes & AmdExtFlipMeterCaps_Bit5)
         config.flags |= AmdExtFlipMeterConfig_Bit1;
@@ -600,9 +606,27 @@ void FlipMeterSwapChain::ApplyConfig(bool enable)
     if (_caps.supportedModes & AmdExtFlipMeterCaps_Bit6)
         config.flags |= AmdExtFlipMeterConfig_Bit2;
 
+    if (_hasFlipHistory)
+        config.flags |= AmdExtFlipMeterConfig_FlipHistory;
+
     // Queued frames were made for the config before
     FlushPresenter();
     _followReset = true;
+
+    // The adaptive mode keeps the generated frames its session started with and paces nothing when they differ, only
+    // Off ends the session
+    if (enable && _metering)
+    {
+        AmdExtFlipMeterConfig off {};
+        off.mode = AmdExtFlipMeterMode_Off;
+        off.status = AmdExtFlipMeterStatus_NotAvailable;
+
+        const auto offResult = _flipMeter->SetConfig(&off);
+
+        if (FAILED(offResult))
+            LOG_WARN("Couldn't turn the flip meter off for a new config: {:X}, status: {}", (UINT) offResult,
+                     off.status);
+    }
 
     auto result = _flipMeter->SetConfig(&config);
 
@@ -615,12 +639,47 @@ void FlipMeterSwapChain::ApplyConfig(bool enable)
 
     _configResult = result;
     _configStatus = config.status;
+    _pacerType = config.pacerType;
     _metering = SUCCEEDED(result) && enable;
 
     // The presenter is flushed, the next metered present reports for the new config
     _presentResult = S_OK;
     _presentStatus = AmdExtFlipMeterStatus_Ok;
+    _refusedPresents = 0;
+    _lastFlipQpc = 0;
+    _flipIntervalQpc = 0;
+    _flipErrorQpc = 0;
     _discontinuity = true;
+}
+
+void FlipMeterSwapChain::UpdateAboveRefresh()
+{
+    // The new mode's first presents aren't paced, a rate near the limit mustn't keep switching
+    const UINT64 interval = _aboveRefresh ? 60 : 10;
+    const UINT64 presents = _presentCount - _rateCheckPresent;
+
+    if (_rateCheckQpc != 0 && presents < interval)
+        return;
+
+    const INT64 time = _lastGamePresentQpc - _rateCheckQpc;
+    const bool measured = _rateCheckQpc != 0 && time > 0;
+    _rateCheckPresent = _presentCount;
+    _rateCheckQpc = _lastGamePresentQpc;
+
+    if (!measured || _refreshRate <= 1 || _generatedPerFrame == 0 || IsConstantRate() ||
+        !SupportsMode(AmdExtFlipMeterMode_FrameIndex))
+    {
+        return;
+    }
+
+    const double rate = (double) presents * (_generatedPerFrame + 1) * (double) _qpcFrequency / (double) time;
+    const bool above = rate > _refreshRate * (_aboveRefresh ? 0.96 : 0.99);
+
+    if (above != _aboveRefresh)
+    {
+        _aboveRefresh = above;
+        _meteringDirty = true;
+    }
 }
 
 void FlipMeterSwapChain::UpdateMetering()
@@ -628,10 +687,13 @@ void FlipMeterSwapChain::UpdateMetering()
     if (_flipMeter == nullptr)
         return;
 
+    UpdateAboveRefresh();
+
     if (!_meteringDirty && (_presentCount % MeteringCheckInterval) != 0)
         return;
 
     _coversOutput = CoversOutput();
+    _refreshRate = Util::GetActiveRefreshRate(_hwnd);
 
     const bool wanted = MeteredFrames() > 0 && SupportsMode(Mode()) && _coversOutput;
 
@@ -755,7 +817,7 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
     const UINT frames = generated + (showReal ? 1 : 0);
 
     // Each frame an even share of the game's frame time after the frame before it, minus a margin that keeps the last
-    // one from running into the next game frame. frameTimeNs as FSR sets it: that share times the frames.
+    // one from running into the next game frame. frameTimeNs is that share times the frames.
     // At a constant rate every frame is the target's period after the one before it.
     const INT64 margin = _qpcFrequency / 10000;
     INT64 step = generated > 0 ? std::max<INT64>(_averageFrameQpc / frames - margin, 0) : 0;
@@ -790,6 +852,7 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
     // At a constant rate the driver's frames are groups of MeteredFrames() + 1 presents, see PresentQueued
     frame.frameTimeNs = (UINT32) (step * 1'000'000'000 / _qpcFrequency * (constant ? MeteredFrames() + 1 : frames));
     frame.metered = _metering;
+    frame.fixedRate = _metering && Mode() == AmdExtFlipMeterMode_FixedRate;
     frame.cpuPaced = constant;
     frame.showReal = showReal;
 
@@ -984,7 +1047,7 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
     // The driver steps by the time between its frames' first presents. A moved chain starts a new driver frame without
     // that history, which the presenter paces itself. Latency that comes off doesn't move the chain: this frame's
     // first target and the chain have the same latency in them.
-    const bool grouped = frame.cpuPaced && frame.metered;
+    const bool grouped = frame.cpuPaced && frame.metered && !frame.fixedRate;
     const UINT groupSize = MeteredFrames() + 1;
     const bool restart = grouped && targetQpc != chained;
 
@@ -1006,11 +1069,15 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
 
     const UINT frames = frame.generated + (frame.showReal ? 1 : 0);
 
-    // Held presents of a group go out HeldLead of a step early, the others half a step as FSR's do
+    // Held presents of a group go out HeldLead of a step early, the others half a step
     const INT64 heldLead = grouped ? (INT64) ((double) frame.step * HeldLead) : frame.step / 2;
 
+    // The driver refuses to pace the flips, so every frame waits for its time here until it takes them again
+    const bool refused = frame.metered && _refusedPresents >= MaxRefusedPresents;
+
     // Groups that start off the chain have nothing to follow, nor do the first ones of a swapchain that started over
-    if (!grouped || restart || _followReset.exchange(false))
+    // or the ones the driver doesn't pace
+    if (!grouped || restart || refused || _followReset.exchange(false))
     {
         _follow.Reset();
         _groupShift = 0;
@@ -1088,9 +1155,9 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
             continue;
         }
 
-        // The driver times its frame's presents from when the first one arrives and holds one flip at a time, so the
-        // others only need to come in after the flip before them. With one generated frame they can all come at once.
-        // A constant rate without metering presents every frame at its time.
+        // The driver paces a frame's presents that come in one after the other's flip. With one generated frame they
+        // can all come at once, more presents waiting for their flips lose the pacing. A constant rate without
+        // metering, or a driver that refuses, presents every frame at its time.
         const bool first = grouped ? _groupSlot == 0 : i == 0;
 
         const bool groupFirst = grouped && first;
@@ -1104,9 +1171,11 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
 
         INT64 waitQpc = 0;
 
-        if (frame.cpuPaced && (!grouped || _groupCpuPaced))
+        if (!refused && frame.fixedRate)
+            waitQpc = sendQpc - FixedRateLead * frame.step;
+        else if (refused || (frame.cpuPaced && (!grouped || _groupCpuPaced)))
             waitQpc = sendQpc;
-        else if (frame.generated > 1 || grouped)
+        else if ((frame.generated > 1 && !_ofVkd3dProton) || grouped)
             waitQpc = first ? sendQpc : sendQpc - heldLead;
 
         if (waitQpc != 0)
@@ -1152,13 +1221,20 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
             info.frameTimeNs =
                 grouped ? (UINT32) ((frame.step - _groupDrainQpc) * 1'000'000'000 / _qpcFrequency * groupSize)
                         : frame.frameTimeNs;
-            info.framesLeft = grouped ? groupSize - 1 - _groupSlot : frame.generated - i;
+            // At a fixed rate every present has its own time, there can be more than the config's generated frames
+            info.framesLeft = grouped ? groupSize - 1 - _groupSlot : frame.fixedRate ? 0 : frame.generated - i;
             info.flags = (grouped ? groupRestart : frame.discontinuity) ? AmdExtFlipMeterPresent_Discontinuity : 0;
+            info.tag = ++_flipTag;
 
             UINT32 status = AmdExtFlipMeterStatus_NotAvailable;
             _inRealPresent = true;
             const auto meterResult = _flipMeter->Present(target.Get(), &info, &status);
             _inRealPresent = false;
+
+            if (SUCCEEDED(meterResult))
+                _refusedPresents = 0;
+            else if (_refusedPresents < MaxRefusedPresents && ++_refusedPresents == MaxRefusedPresents)
+                LOG_WARN("The driver keeps refusing to pace the flips, the presenter paces them");
 
             // Every flip reports one, a changed status is enough for the log
             const bool resultChanged = _presentResult.exchange(meterResult) != meterResult;
@@ -1183,10 +1259,21 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
         result = _real->Present(frame.syncInterval, frame.flags);
         _inRealPresent = false;
 
-        // Where the driver put the group's frames: the frame statistics are of a present one or two back, its count
-        // is what GetLastPresentCount gave after it. Groups the presenter times itself aren't the driver's.
-        if (grouped && !_groupCpuPaced && SUCCEEDED(result))
+        // Where the driver put the group's frames. Groups the presenter times itself aren't the driver's.
+        const bool follows = grouped && !_groupCpuPaced && !refused && SUCCEEDED(result);
+
+        if (_hasFlipHistory)
         {
+            if (follows)
+                _follow.Sent(_flipTag, _groupSlot, targetQpc);
+
+            if (frame.metered)
+                ReadFlips(frame.step);
+        }
+        else if (follows)
+        {
+            // The frame statistics are of a present one or two back, its count is what GetLastPresentCount gave after
+            // it
             DXGI_FRAME_STATISTICS statistics {};
             const auto statisticsResult = _real->GetFrameStatistics(&statistics);
             UINT presentCount = 0;
@@ -1214,6 +1301,42 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
     _presenterCopies.End(_presentQueue);
 
     return result;
+}
+
+void FlipMeterSwapChain::ReadFlips(INT64 step)
+{
+    // Called after every present, there are only a few each time
+    AmdExtFlipHistoryEntry flips[16] {};
+    AmdExtFlipHistory history { (UINT32) std::size(flips), 0, 0, flips };
+
+    if (FAILED(_flipMeter->GetFlipHistory(&history)))
+        return;
+
+    for (UINT i = std::min(history.count, history.capacity); i-- > 0;)
+    {
+        const auto& flip = flips[i];
+
+        if (flip.flipQpc == 0 || (flip.superseded & 1) != 0)
+            continue;
+
+        _follow.Displayed(flip.tag, (INT64) flip.flipQpc, step);
+
+        const double interval = _lastFlipQpc != 0 ? (double) (INT64) (flip.flipQpc - _lastFlipQpc) : 0.0;
+        _lastFlipQpc = flip.flipQpc;
+
+        if (interval <= 0)
+            continue;
+
+        // Hitches and pauses say nothing about the pacing, after a changed frame rate it starts over
+        if (_flipIntervalQpc == 0 || interval > 4 * _flipIntervalQpc)
+        {
+            _flipIntervalQpc = interval;
+            continue;
+        }
+
+        _flipErrorQpc = _flipErrorQpc + (std::abs(interval - _flipIntervalQpc) - _flipErrorQpc) / 128;
+        _flipIntervalQpc += (interval - _flipIntervalQpc) / 16;
+    }
 }
 
 // The timer wakes up to about half a millisecond late, the rest is spun
@@ -1712,6 +1835,7 @@ HRESULT FlipMeterSwapChain::Resize(UINT bufferCount, UINT width, UINT height, DX
     _discontinuity = true;
     _averageFrameQpc = 0;
     _lastGamePresentQpc = 0;
+    _rateCheckQpc = 0;
     _lastPlanQpc = 0;
     _presentReturnQpc = 0;
     _planned = false;
