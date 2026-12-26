@@ -367,8 +367,19 @@ std::map<SectionId, Interval> Context::FrameImpl::inverse_throughputs() const
     return result;
 }
 
+uint64_t Context::predicted_duration() const
+{
+    uint64_t duration = 0;
+
+    for (const auto& [section, estimator] : bandwidth_estimator)
+        duration = std::max(duration, (uint64_t) std::max(estimator.get(), 0.));
+
+    return duration;
+}
+
 void Context::update_estimates()
 {
+    constexpr uint64_t MIN_FRAME_TIME_CAP = 5'000'000;
     constexpr uint64_t MAX_FRAME_TIME = 50'000'000;
     constexpr double BETA = 0.3;
 
@@ -386,10 +397,13 @@ void Context::update_estimates()
         if (reference_frame)
             reference_delay = (int64_t) frame.queueing_delay_after(*reference_frame);
 
+        // One stalled frame would hold back the frames after it, a game that really got slower is followed in a few
+        auto predicted = predicted_duration();
+        auto cap = predicted != 0 ? std::clamp(predicted * 2, MIN_FRAME_TIME_CAP, MAX_FRAME_TIME) : MAX_FRAME_TIME;
+
         for (auto [section, duration] : frame.inverse_throughputs())
         {
-            bandwidth_estimator.try_emplace(section, BETA)
-                .first->second.update((double) std::min(duration, MAX_FRAME_TIME));
+            bandwidth_estimator.try_emplace(section, BETA).first->second.update((double) std::min(duration, cap));
         }
 
         reference_frame = std::move(frame);
@@ -425,18 +439,16 @@ std::pair<FramePtr, Timestamp> Context::prepare_frame_locked(Timestamp not_befor
     auto clamped_error = std::clamp(error, -MAX_ERROR, MAX_ERROR);
     auto now = timestamp_now();
 
-    uint64_t predicted_duration = 0;
-    for (const auto& [section, estimator] : bandwidth_estimator)
-        predicted_duration = std::max(predicted_duration, (uint64_t) std::max(estimator.get(), 0.));
+    auto predicted = predicted_duration();
 
     stats.reference_delay = reference_delay.value_or(-1);
     stats.error = error;
-    stats.predicted_duration = predicted_duration;
+    stats.predicted_duration = predicted;
     stats.in_flight = (uint32_t) frames.size();
 
     auto predicted_error_delta = -(int64_t) (ALPHA * (double) clamped_error);
     // Negative when the correction outweighs the predicted frame time
-    auto target_frame_time = (int64_t) predicted_duration - predicted_error_delta;
+    auto target_frame_time = (int64_t) predicted - predicted_error_delta;
 
     const FrameImpl* last_frame = !frames.empty()   ? &frames.rbegin()->second
                                   : reference_frame ? &*reference_frame

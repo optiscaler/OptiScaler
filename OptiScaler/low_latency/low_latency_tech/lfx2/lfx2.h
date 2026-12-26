@@ -238,6 +238,7 @@ class Context : public std::enable_shared_from_this<Context>
 
     std::pair<FramePtr, Timestamp> prepare_frame_locked(Timestamp not_before);
     void update_estimates();
+    uint64_t predicted_duration() const;
     template <typename F> void update_frame(uint64_t id, F update);
 
     std::mutex mutex;
