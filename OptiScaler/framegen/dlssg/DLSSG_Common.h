@@ -1,6 +1,7 @@
 #pragma once
 
 #include <framegen/IFGFeature.h>
+#include <framegen/xefg/XeFG_DynamicMFG.h>
 
 #include <proxies/Streamline_Proxy.h>
 
@@ -40,6 +41,9 @@ class DLSSG_Common : public virtual IFGFeature
     // it when its queues don't block the game's
     virtual void WaitForTaggedInputs() {}
 
+    // Dynamic MFG ([DLSSG] DynamicMFG): numFramesToGenerate follows the target, up to the Frame Gen setting
+    XeFG_DynamicMFG _dynamic;
+
     // Max interpolation count and DMFG support, once the swapchain exists
     void QueryState();
 
@@ -54,7 +58,8 @@ class DLSSG_Common : public virtual IFGFeature
 
     // DLSSG and Reflex options for the next present, Reflex optimizes with the game's markers when it has them.
     // False when Streamline refuses the DLSSG options, it keeps the previous ones and _framesToInterpolate stays.
-    bool SetOptions(bool gameMarkersReachStreamline);
+    // window: the swapchain's, for Dynamic MFG's refresh rate and focus
+    bool SetOptions(bool gameMarkersReachStreamline, HWND window);
 
     // Fills _frameToken and sends the frame's constants, pauses FG when Streamline refuses them
     bool SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, uint32_t mvHeight);

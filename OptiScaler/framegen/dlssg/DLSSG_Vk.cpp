@@ -393,6 +393,7 @@ bool DLSSG_Vk::CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* 
     _swapchain = *pSwapchain;
     _swapchainFormat = pCreateInfo->imageFormat;
     _swapchainExtent = pCreateInfo->imageExtent;
+    _window = VulkanHooks::SurfaceWindow(pCreateInfo->surface);
 
     return true;
 }
@@ -612,19 +613,20 @@ bool DLSSG_Vk::Dispatch()
     // live count changes (custom providers) get the fallback, the game's own count isn't ours to restart for or revert.
     // A count lowered by a provider switch isn't the menu's either, reverting to the applied count would go over the
     // limit.
+    // Dynamic MFG's counts aren't the menu's, reverting would put one in the Frame Gen setting.
     FollowProvider();
     const int appliedCount = _framesToInterpolate;
     const int targetCount = TargetCount();
     const bool countChange = appliedCount > 0 && targetCount != appliedCount &&
                              appliedCount <= _maxInterpolationCount &&
                              state.activeFgNvngx == FGNvngxReplacement::Custom && !Nvngx_FG::SwitchPending() &&
-                             !Config::Instance()->FGFollowsGame();
+                             !Config::Instance()->FGFollowsGame() && !XeFG_DynamicMFG::DLSSGSettings().enabled;
 
     // Another fgChanged consumer can have restarted FG before EvaluateState saw the request
     if (_countRestart == CountRestart::Requested && !state.fgChanged)
         _countRestart = CountRestart::Done;
 
-    if (SetOptions(false))
+    if (SetOptions(false, _window))
     {
         _countRestart = CountRestart::None;
     }

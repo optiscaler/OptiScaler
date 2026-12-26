@@ -1495,6 +1495,9 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     if (!dxgiBacked)
         Lfx2Device::vk_game_present(queue);
 
+    // The FG output's present with the FPS limiter's sleep, a wait Dynamic MFG reads like the DXGI one's
+    const double presentStart = Util::MillisecondsNow();
+
     // original call
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     VkResult result;
@@ -1522,6 +1525,9 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     if (!(dxgiBacked && State::Instance().activeFgOutput != FGOutput::NoFG) && !State::Instance().reflexLimitsFps &&
         !InputCommon::can_limit_fps())
         FrameLimit::sleep(fgPresent && fg->IsActive() && !fg->IsPaused());
+
+    if (fgPresent)
+        State::Instance().lastFGPresentMs = Util::MillisecondsNow() - presentStart;
 
     // A changed present mode override needs a new swapchain. Out of date from acquire crashes Enshrouded,
     // suboptimal after the present doesn't. Path of Exile 2 ignores suboptimal, out of date from the present makes it
