@@ -26,6 +26,7 @@
 #include <framegen/overlap/FGOverlapPacer.h>
 #include <framegen/overlap/FGOverlapStreamlineHost_Dx12.h>
 
+#include <fstream>
 #include <intrin.h>
 #include <psapi.h>
 #pragma intrinsic(_ReturnAddress)
@@ -90,6 +91,22 @@ static bool RefusesNewerPlugins(uint32_t applicationId)
     default:
         return false;
     }
+}
+
+// A plugin's hooks reach it only through the interposer's own table, keyed by these names. Without the file there's
+// no telling, so it counts as missing.
+static bool InterposerHasHook(const std::wstring& interposerPath, std::string_view hookName)
+{
+    if (interposerPath.empty())
+        return false;
+
+    std::ifstream file(std::filesystem::path(interposerPath), std::ios::binary);
+
+    if (!file)
+        return false;
+
+    const std::string image((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    return image.find(hookName) != std::string::npos;
 }
 
 // Plugin may fail (denylist etc.) and leave pluginJSON empty
@@ -336,6 +353,31 @@ sl::Result StreamlineHooks::hkslInit(const sl::Preferences& pref, uint64_t sdkVe
                                         "instead of the ones in OptiScaler's streamline folder." });
 
             hasNewerPlugin = false;
+        }
+
+        // Newer DLSSG plugins give the swapchain more buffers than the game asked for and hide the extra ones behind
+        // IDXGISwapChain::GetDesc, a hook older interposers don't have. With interposer 2.2.1 (Like a Dragon: Pirate
+        // Yakuza in Hawaii) and the streamline folder's 2.14.16 plugins the game saw 6 buffers instead of 3, its
+        // GetBuffer for the fourth failed and it crashed. Vulkan swapchains don't go through it.
+        if (hasNewerPlugin && renderApi != sl::RenderAPI::eVulkan)
+        {
+            const auto interposerPath =
+                hookedInterposerPath.empty() ? GetModulePath(hookedInterposerModule) : hookedInterposerPath;
+
+            if (!InterposerHasHook(interposerPath, "IDXGISwapChain_GetDesc"))
+            {
+                const auto& slVersion = State::Instance().streamlineVersion;
+
+                LOG_WARN("The game's Streamline {}.{}.{} has no swapchain GetDesc hook for the streamline folder's "
+                         "plugins, the game keeps its own",
+                         slVersion.major, slVersion.minor, slVersion.patch);
+
+                ImGui::InsertNotification({ ImGuiToastType::Warning, 20000,
+                                            "The game's Streamline is too old for the plugins in OptiScaler's "
+                                            "streamline folder, the game keeps its own." });
+
+                hasNewerPlugin = false;
+            }
         }
 
         // Insert local path only if a newer plugin was found
