@@ -5697,6 +5697,22 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
                 ShowTooltip("Don't use reset signals from FG Inputs");
 
+                // The Nvngx replacements have no menu detection
+                if (state.activeFgOutput == FGOutput::DLSSG && state.activeFgNvngx == FGNvngxReplacement::None)
+                {
+                    bool menuDetection = config->FGDLSSGFullscreenMenuDetection.value_or_default();
+                    ImGui::BeginDisabled(!fgOutput->IsUsingUIAny() && !menuDetection);
+
+                    if (ImGui::Checkbox("Fullscreen Menu Detection", &menuDetection))
+                        config->FGDLSSGFullscreenMenuDetection = menuDetection;
+
+                    ShowTooltip("Lets DLSSG turn itself off when it detects a fullscreen menu\n"
+                                "Might not detect every menu\n"
+                                "Greyed out while there's no UI texture");
+
+                    ImGui::EndDisabled();
+                }
+
                 ImGui::PushItemWidth(80.0f * menuResScale);
 
                 auto frameAhead = config->FGAllowedFrameAhead.value_or_default();

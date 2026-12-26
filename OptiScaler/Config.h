@@ -863,9 +863,10 @@ class Config
     CustomOptional<int, NoDefault>
         FGDLSSGOverrideInterpolationCount; // For overriding game's value sent to SL, could be Nvngx FG, could be noFG
                                            // but someone just uses real DLSSG
-    CustomOptional<bool> FGDLSSGOverrideForceDMFG { false };   // Overrides game's DLSSG mode to Dynamic
-    CustomOptional<bool> FGDLSSGForceDMFG { false };           // Overrides Opti's DLSSG mode to Dynamic
-    CustomOptional<float> FGDLSSGFramerateTargetDMFG { 0.0f }; // 0.0 means auto-detects the display refresh rate
+    CustomOptional<bool> FGDLSSGOverrideForceDMFG { false };       // Overrides game's DLSSG mode to Dynamic
+    CustomOptional<bool> FGDLSSGForceDMFG { false };               // Overrides Opti's DLSSG mode to Dynamic
+    CustomOptional<float> FGDLSSGFramerateTargetDMFG { 0.0f };     // 0.0 means auto-detects the display refresh rate
+    CustomOptional<bool> FGDLSSGFullscreenMenuDetection { false }; // For Opti's own SL instance, real DLSSG only
 
     // Flip Meter
     CustomOptional<int> FGFlipMeterInterpolationCount { 1 };

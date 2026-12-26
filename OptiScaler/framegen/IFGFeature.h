@@ -7,6 +7,11 @@
 class Reproject;
 struct FilloutData;
 
+namespace sl
+{
+struct Constants;
+}
+
 enum class FG_Flags : uint64_t
 {
     Async,
@@ -187,6 +192,9 @@ class IFGFeature
     static uint32_t PublishRenderedCamera(const float cameraPosition[3], const float cameraUp[3],
                                           const float cameraRight[3], const float cameraForward[3], bool live = false,
                                           float* warpPosition = nullptr);
+
+    // A Streamline game's own constants of the current frame, for the output that goes to Streamline again
+    virtual void SetGameConstants(const sl::Constants& constants) {}
 
     void SetFrameTimeDelta(double delta, int index = -1);
     void SetReset(UINT reset, int index = -1);
