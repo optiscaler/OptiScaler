@@ -15,7 +15,8 @@
 //   custom/<name>/ffx_vk     Vulkan FFX upscaler
 //   custom/<name>/ffx_fg     DX12 FFX frame generation and its swapchain, an FSR FG provider
 //   custom/<name>/ffx_fg_vk  Vulkan FFX frame generation and its swapchain, an FSR FG provider
-//   custom/<name>/dlss       NGX runtime that runs DLSS on the APIs it exports, DX11 natively or through DX12 interop
+//   custom/<name>/dlss       NGX runtime that runs DLSS on the APIs it exports, DX11 and Vulkan natively or through
+//                            DX12 interop
 //   custom/<name>/dlssg      nvngx_dlssg replacement, an FG Nvngx entry
 //   custom/<name>/dlssd      nvngx_dlssd replacement, a ray reconstruction (RRUpscaler) entry
 // The dll can have any name. When the folder has more dlls, like ones the dll loads itself, the standard name of the
@@ -307,6 +308,7 @@ inline std::vector<Upscaler> Upscalers(const std::string& name, API api)
         add(Upscaler::FFX, Kind::FfxVk);
         add(Upscaler::FFX_on12, Kind::Ffx);
         add(Upscaler::DLSS, Kind::Dlss, vkDlss);
+        add(Upscaler::DLSS_on12, Kind::Dlss, dx12Dlss);
     }
     else
     {
