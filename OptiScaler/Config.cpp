@@ -6,6 +6,7 @@
 
 #include "nvapi/fakenvapi.h"
 #include <misc/IdentifyGpu.h>
+#include <framegen/live/LiveSwitch.h>
 
 #include <SimpleIni.h>
 
@@ -100,9 +101,12 @@ bool Config::Reload(std::filesystem::path iniPath)
             FGInput.set_from_config(readString("FrameGen", "FGInput").transform(CodeToEnum<enum FGInput>));
             FGOutput.set_from_config(readString("FrameGen", "FGOutput").transform(CodeToEnum<enum FGOutput>));
 
-            const bool canUseNvngxReplacement = FGInput.value_or_default() == FGInput::NvngxFG ||
-                                                FGOutput.value_or_default() == FGOutput::DLSSG ||
-                                                FGOutput.value_or_default() == FGOutput::FlipMeter;
+            FGLiveSwitching.set_from_config(readBool("FrameGen", "LiveSwitching"));
+
+            // With live switching the DLSSG output can still be picked later
+            const bool canUseNvngxReplacement =
+                FGInput.value_or_default() == FGInput::NvngxFG || FGOutput.value_or_default() == FGOutput::DLSSG ||
+                FGOutput.value_or_default() == FGOutput::FlipMeter || FGLiveSwitching.value_or_default();
 
             if (auto FGNvngxReplacementString = readString("FrameGen", "FGNvngxReplacement");
                 canUseNvngxReplacement && FGNvngxReplacementString.has_value())
@@ -1501,6 +1505,7 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->FGOnlyAcceptFirstHudless.value_for_config()).c_str());
         ini.SetValue("FrameGen", "PreserveSwapChain",
                      GetBoolValue(Instance()->FGPreserveSwapChain.value_for_config()).c_str());
+        ini.SetValue("FrameGen", "LiveSwitching", GetBoolValue(Instance()->FGLiveSwitching.value_for_config()).c_str());
         ini.SetValue("FrameGen", "SkipResizeBuffers",
                      GetBoolValue(Instance()->FGSkipResizeBuffers.value_for_config()).c_str());
         ini.SetValue("FrameGen", "ModifyBufferState",
@@ -2363,6 +2368,10 @@ bool Config::FGFollowsGame() const { return !FGEnabled.has_value() && FGCanFollo
 
 bool Config::IsFGEnabled() const
 {
+    // Held off until the live switch is done
+    if (LiveSwitch::Holding())
+        return false;
+
     // Force DMFG overrides the FG mode
     if (FGDLSSGForceDMFG.value_or_default() && State::Instance().activeFgOutput == FGOutput::DLSSG)
         return true;

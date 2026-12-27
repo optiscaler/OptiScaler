@@ -352,6 +352,15 @@ class State
     bool dlssgGameDMFGSupported = false;
     sl::DLSSGMode dlssgLastSetMode = sl::DLSSGMode::eOff;
 
+    // The Nvngx replacement whose frames are shown. activeFgNvngx stays at the one that was started when a live switch
+    // goes to an output that makes its own frames.
+    FGNvngxReplacement ShownFgNvngx() const
+    {
+        const bool used = activeFgInput == FGInput::NvngxFG || activeFgOutput == FGOutput::DLSSG ||
+                          activeFgOutput == FGOutput::FlipMeter;
+        return used ? activeFgNvngx : FGNvngxReplacement::None;
+    }
+
     // The game's DLSSG frame count from its DLSSG evaluates. It stops calling them in menus and loading screens,
     // so the count expires instead of staying at the last value
     // ponytail: time based, a game below 2 FPS reads as FG off

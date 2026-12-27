@@ -45,6 +45,9 @@ class Nvngx_FG
     // providers are inited or features made here are alive.
     static bool Managed();
 
+    // A provider was picked, later ones go through RequestSwitch()
+    static bool Started();
+
     // Loads the provider into the registry if it isn't yet and reports whether it can run on DX12 and Vulkan.
     // Loading can take a while and a custom provider may create D3D12 devices while loading, call it from the menu
     // when an entry is picked, not from rendering. None is NVIDIA's DLSSG, available once its runtime is inited.

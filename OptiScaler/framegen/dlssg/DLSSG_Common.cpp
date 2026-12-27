@@ -5,6 +5,7 @@
 #include <hooks/Reflex_Hooks.h>
 #include <framegen/IFGFeature_Dx12.h>
 #include <framegen/nvngx/Nvngx_FG.h>
+#include <framegen/live/LiveSwitch.h>
 #include <framegen/overlap/FGOverlapStreamlineHost_Dx12.h>
 
 #include <magic_enum.hpp>
@@ -23,6 +24,10 @@ feature_version DLSSG_Common::Version()
 
 void DLSSG_Common::Activate()
 {
+    // A live switch is under way, the input starts it again after it
+    if (LiveSwitch::Holding())
+        return;
+
     LOG_DEBUG("");
 
     if (!_isActive)

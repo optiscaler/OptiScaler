@@ -134,6 +134,8 @@ class IFGFeature_Dx12 : public virtual IFGFeature
     virtual bool SwapchainFreedOnLastRelease() { return false; }
     // The game got the preserved FG swapchain back from a swapchain creation
     virtual void SwapchainReused() {}
+    // The generated and real frames given to the FG library's presenter are out
+    virtual void WaitForPresents() {}
 
     // Our last reference to the FG swapchain is gone
     void ForgetSwapchain(IUnknown* swapchain)

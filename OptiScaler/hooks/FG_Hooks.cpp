@@ -8,6 +8,10 @@
 #include <framegen/reprojection/Reprojection_Dx12.h>
 #include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 #include <framegen/nvngx/Nvngx_FG.h>
+#include <framegen/live/LiveSwitch.h>
+
+#include <hooks/DxgiFactory_Hooks.h>
+#include <hooks/DxgiFactory_WrappedCalls.h>
 
 #include <inputs/FG/FSR3_Dx12_FG.h>
 #include <inputs/FG/FfxApi_Dx12_FG.h>
@@ -30,6 +34,8 @@
 #include <d3d12.h>
 #include <detours/detours.h>
 #include <wrl/client.h>
+
+#include <map>
 
 #define XEFG_RESOURCE_REF_LIMIT 1
 
@@ -327,6 +333,8 @@ void FGHooks::ReleaseUnusableFGSwapchain(HWND hwnd, IUnknown* pDevice)
 
 void FGHooks::ReleaseKeptFGSwapchain()
 {
+    LiveSwitch::ReleaseKept();
+
     if (auto swapchain = State::Instance().currentFGSwapchain;
         swapchain != nullptr && _releasedFGSwapchain == swapchain)
     {
@@ -544,9 +552,57 @@ void FGHooks::RestoreWindow(UINT width, UINT height)
                  SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
 }
 
+// Not live: without a D3D12 queue, or when the live swapchain can't be made (E_NOTIMPL)
+static HRESULT CreateLiveSwapChain(IDXGIFactory* pFactory, IUnknown* pDevice, HWND hwnd,
+                                   const DXGI_SWAP_CHAIN_DESC1& desc,
+                                   const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc,
+                                   IDXGISwapChain1** ppSwapChain)
+{
+    ID3D12CommandQueue* cq = nullptr;
+
+    if (!LiveSwitch::Enabled() || pDevice->QueryInterface(IID_PPV_ARGS(&cq)) != S_OK)
+        return E_NOTIMPL;
+
+    auto result = LiveSwitch::CreateSwapChain(pFactory, cq, hwnd, desc, pFullscreenDesc, ppSwapChain);
+    cq->Release();
+
+    return result;
+}
+
 HRESULT FGHooks::CreateSwapChain(IDXGIFactory* pFactory, IUnknown* pDevice, DXGI_SWAP_CHAIN_DESC* pDesc,
                                  IDXGISwapChain** ppSwapChain)
 {
+    if (LiveSwitch::Enabled())
+    {
+        // What DXGI makes of the older description
+        DXGI_SWAP_CHAIN_DESC1 desc {};
+        desc.Width = pDesc->BufferDesc.Width;
+        desc.Height = pDesc->BufferDesc.Height;
+        desc.Format = pDesc->BufferDesc.Format;
+        desc.SampleDesc = pDesc->SampleDesc;
+        desc.BufferUsage = pDesc->BufferUsage;
+        desc.BufferCount = pDesc->BufferCount;
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        desc.SwapEffect = pDesc->SwapEffect;
+        desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+        desc.Flags = pDesc->Flags;
+
+        DXGI_SWAP_CHAIN_FULLSCREEN_DESC fullscreenDesc {};
+        fullscreenDesc.RefreshRate = pDesc->BufferDesc.RefreshRate;
+        fullscreenDesc.Scaling = pDesc->BufferDesc.Scaling;
+        fullscreenDesc.ScanlineOrdering = pDesc->BufferDesc.ScanlineOrdering;
+        fullscreenDesc.Windowed = pDesc->Windowed;
+
+        IDXGISwapChain1* swapChain = nullptr;
+        auto result = CreateLiveSwapChain(pFactory, pDevice, pDesc->OutputWindow, desc, &fullscreenDesc, &swapChain);
+
+        if (result != E_NOTIMPL)
+        {
+            *ppSwapChain = swapChain;
+            return result;
+        }
+    }
+
     if (!CheckForFGStatus())
     {
         LOG_WARN("Can't init FG Feature or invalid FGOutput setting!");
@@ -689,6 +745,12 @@ HRESULT FGHooks::CreateSwapChainForHwnd(IDXGIFactory* pFactory, IUnknown* pDevic
                                         DXGI_SWAP_CHAIN_DESC1* pDesc, DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc,
                                         IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain)
 {
+    if (auto result = CreateLiveSwapChain(pFactory, pDevice, hWnd, *pDesc, pFullscreenDesc, ppSwapChain);
+        result != E_NOTIMPL)
+    {
+        return result;
+    }
+
     if (!CheckForFGStatus())
     {
         LOG_WARN("Can't init FG Feature or invalid FGOutput setting!");
@@ -866,7 +928,10 @@ void FGHooks::SetFGSwapchain(IDXGISwapChain* pSwapChain, HWND hWnd)
     if (oldSwapChain == pSwapChain)
         oldSwapChain = nullptr;
 
-    HookFGSwapchain(pSwapChain);
+    if (LiveSwitch::Enabled())
+        BindFGSwapchain(pSwapChain);
+    else
+        HookFGSwapchain(pSwapChain);
 }
 
 void FGHooks::SetDx12InteropPresentSC(IDXGISwapChain* pSwapChain, HWND hWnd)
@@ -896,8 +961,330 @@ bool FGHooks::IsDx12InteropPresentSC(IUnknown* pSwapChain)
     return pSwapChain != nullptr && pSwapChain == _dx12InteropPresentSC;
 }
 
+void FGHooks::BindFGSwapchain(IDXGISwapChain* pSwapChain)
+{
+    void** vtable = *reinterpret_cast<void***>(pSwapChain);
+    _boundLive = true;
+
+    o_FGRelease = (PFN_Release) vtable[2];
+    o_FGSCPresent = (PFN_Present) vtable[8];
+    o_FGSCSetFullscreenState = (PFN_SetFullscreenState) vtable[10];
+    o_FGSCGetFullscreenState = (PFN_GetFullscreenState) vtable[11];
+    o_FGSCResizeBuffers = (PFN_ResizeBuffers) vtable[13];
+    o_FGSCResizeTarget = (PFN_ResizeTarget) vtable[14];
+    o_FGSCGetFullscreenDesc = (PFN_GetFullscreenDesc) vtable[19];
+    o_FGSCPresent1 = (PFN_Present1) vtable[22];
+    o_FGSCGetFrameLatencyWaitableObject = (PFN_GetFrameLatencyWaitableObject) vtable[33];
+    o_FGSCResizeBuffers1 = (PFN_ResizeBuffers1) vtable[39];
+}
+
+bool FGHooks::OutputReady(FGOutput output)
+{
+    switch (output)
+    {
+    case FGOutput::NoFG:
+    case FGOutput::Reprojection:
+        return true;
+
+    case FGOutput::FSRFG:
+        FfxApiProxy::InitFfxDx12();
+        return FfxApiProxy::IsFsrFgReady();
+
+    case FGOutput::XeFG:
+        return XeFGProxy::InitXeFG();
+
+    case FGOutput::DLSSG:
+    {
+        // Without a replacement DLSSG needs the NGX runtime, it's off without DLSS (no nvngx_dlss.dll, no RTX GPU)
+        const auto provider =
+            Nvngx_FG::Started() ? Nvngx_FG::ActiveType() : Config::Instance()->FGNvngxReplacement.value_or_default();
+
+        if (provider == FGNvngxReplacement::None && !Config::Instance()->DLSSEnabled.value_or_default())
+        {
+            LOG_ERROR("DLSSG needs DLSS, which is off");
+            return false;
+        }
+
+        return StreamlineProxy::LoadStreamline();
+    }
+
+    default:
+        return false;
+    }
+}
+
+// One per output for the whole session: the game's other threads can still use the one that was switched away from,
+// and it's ready for the way back
+static IFGFeature_Dx12* LiveFeature(FGOutput output)
+{
+    static std::map<FGOutput, IFGFeature_Dx12*> features;
+    static std::string fsrProvider;
+
+    auto& feature = features[output];
+
+    // Its provider is a part of it from the start, the old one stays for the same reason
+    if (output == FGOutput::FSRFG && feature != nullptr &&
+        _stricmp(fsrProvider.c_str(), State::Instance().activeFsrFgProvider.c_str()) != 0)
+    {
+        feature = nullptr;
+    }
+
+    if (feature != nullptr)
+        return feature;
+
+    switch (output)
+    {
+    case FGOutput::FSRFG:
+        fsrProvider = State::Instance().activeFsrFgProvider;
+        feature = new FSRFG_Dx12();
+        break;
+
+    case FGOutput::XeFG:
+        feature = new XeFG_Dx12();
+        break;
+
+    case FGOutput::DLSSG:
+        feature = new DLSSG_Dx12();
+        break;
+
+    case FGOutput::Reprojection:
+        feature = new Reprojection_Dx12();
+        break;
+
+    default:
+        break;
+    }
+
+    return feature;
+}
+
+IDXGISwapChain1* FGHooks::CreateLiveInner(FGOutput output, IDXGIFactory* factory, ID3D12CommandQueue* queue, HWND hwnd,
+                                          DXGI_SWAP_CHAIN_DESC1 desc,
+                                          const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreenDesc)
+{
+    auto& state = State::Instance();
+
+    // The swapchains made below are the ones behind the game's
+    ScopedSkipDxgiLoadChecks skipDxgiLoadChecks {};
+    DxgiFactoryHooks::ScopedSkipFGSCCreation skipHooked {};
+    DxgiFactoryWrappedCalls::ScopedSkipFGSCCreation skipWrapped {};
+
+    // Not supported in DX12
+    if (desc.SwapEffect == DXGI_SWAP_EFFECT_SEQUENTIAL)
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    else if (desc.SwapEffect == DXGI_SWAP_EFFECT_DISCARD)
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+
+    DXGI_SWAP_CHAIN_FULLSCREEN_DESC localFullscreen {};
+    DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen = nullptr;
+
+    if (fullscreenDesc != nullptr)
+    {
+        localFullscreen = *fullscreenDesc;
+        fullscreen = &localFullscreen;
+    }
+
+    auto previousWrapper = state.currentWrappedSwapchain;
+    IDXGISwapChain1* swapchain = nullptr;
+
+    state.currentFGSwapchain = nullptr;
+
+    if (output == FGOutput::NoFG)
+    {
+        state.currentFG = nullptr;
+
+        IDXGIFactory2* factory2 = nullptr;
+        if (factory->QueryInterface(IID_PPV_ARGS(&factory2)) != S_OK)
+            return nullptr;
+
+        auto result = factory2->CreateSwapChainForHwnd(queue, hwnd, &desc, fullscreen, nullptr, &swapchain);
+        factory2->Release();
+
+        if (FAILED(result) || swapchain == nullptr)
+        {
+            LOG_ERROR("CreateSwapChainForHwnd error: {:X}", (UINT) result);
+            return nullptr;
+        }
+
+        // The hooked factory gives a wrapped one, the menu is drawn in its present
+        WrappedIDXGISwapChain4* wrapped = nullptr;
+        if (swapchain->QueryInterface(IID_PPV_ARGS(&wrapped)) == S_OK)
+        {
+            wrapped->Release();
+        }
+        else
+        {
+            swapchain = new WrappedIDXGISwapChain4(swapchain, queue, hwnd, desc.Flags, false);
+            state.currentWrappedSwapchain = swapchain;
+        }
+
+        state.currentSwapchain = swapchain;
+        return swapchain;
+    }
+
+    auto fg = LiveFeature(output);
+    state.currentFG = fg;
+
+    if (fg == nullptr)
+        return nullptr;
+
+    bool created = false;
+    {
+        const bool previousHeapCapture = State::skipHeapCapture;
+
+        if (Config::Instance()->FGDontUseSwapchainBuffers.value_or_default())
+            State::skipHeapCapture = true;
+
+        created = fg->CreateSwapchain1(factory, queue, hwnd, &desc, fullscreen, &swapchain, true);
+        State::skipHeapCapture = previousHeapCapture;
+    }
+
+    if (!created || swapchain == nullptr)
+    {
+        LOG_ERROR("{} couldn't create its swapchain", fg->Name());
+        LogFGSwapchainState("Live FG swapchain creation failed", queue);
+        return nullptr;
+    }
+
+    // Both references are kept
+    queue->AddRef();
+    SetFGQueues(queue, FindFGPresentQueue(hwnd, previousWrapper));
+    SetFGSwapchain(swapchain, hwnd);
+
+    return swapchain;
+}
+
+bool FGHooks::ReleaseLiveInner(IDXGISwapChain4* swapchain, HWND hwnd)
+{
+    auto& state = State::Instance();
+    auto fg = state.currentFG;
+
+    // Something else can still hold our wrapper of the real swapchain. Its last release would come while the next
+    // output starts, and until then the window isn't free for it.
+    auto freeWindow = [&]()
+    {
+        if (WrappedIDXGISwapChain4::RetireAll(hwnd) > 0 && state.currentSwapchain == (IDXGISwapChain*) swapchain)
+            state.currentSwapchain = nullptr;
+    };
+
+    if (fg == nullptr || state.currentFGSwapchain != (IDXGISwapChain*) swapchain)
+    {
+        swapchain->Release();
+
+        if (state.currentSwapchain == (IDXGISwapChain*) swapchain)
+            state.currentSwapchain = nullptr;
+
+        freeWindow();
+        return true;
+    }
+
+    fg->Disable();
+
+    // Streamline frees it with our reference
+    if (fg->SwapchainFreedOnLastRelease())
+    {
+        if (const auto refs = FreeOnLastRelease(swapchain, 1); refs != 0)
+            LOG_WARN("{}'s swapchain still has {} references", fg->Name(), refs);
+
+        freeWindow();
+        return true;
+    }
+
+    fg->WaitForPresents();
+
+    // XeFG doesn't destroy its context while anyone else holds the swapchain, its own references stay
+    swapchain->AddRef();
+    const bool libraryHolds = swapchain->Release() > 1;
+
+    if (libraryHolds)
+    {
+        const auto refs = swapchain->Release();
+        LOG_DEBUG("{}'s swapchain has {} references besides ours", fg->Name(), refs);
+    }
+
+    const bool hasContext = fg->SwapchainContext() != nullptr;
+    ReleaseFGSwapchain(swapchain, FGSwapchainRelease::Unusable);
+
+    if (hasContext && fg->SwapchainContext() != nullptr)
+    {
+        // Still the window's swapchain, the caller has its reference again
+        if (libraryHolds)
+            swapchain->AddRef();
+
+        state.currentFGSwapchain = (IDXGISwapChain*) swapchain;
+        return false;
+    }
+
+    // Without references of its own the library took ours with the context, the swapchain can't be touched anymore
+    // then. It's up to us where there's no context, and for Flip Meter's.
+    if (!libraryHolds && (!hasContext || dynamic_cast<FlipMeterFG_Dx12*>(fg) != nullptr))
+        swapchain->Release();
+
+    // The feature stays for the session, its swapchain doesn't
+    fg->ForgetSwapchain(swapchain);
+
+    freeWindow();
+    return true;
+}
+
+HRESULT FGHooks::LivePresent(IDXGISwapChain4* swapchain, UINT SyncInterval, UINT Flags,
+                             const DXGI_PRESENT_PARAMETERS* pPresentParameters)
+{
+    return FGPresent(swapchain, SyncInterval, Flags, pPresentParameters);
+}
+
+HRESULT FGHooks::LiveResizeBuffers(IDXGISwapChain4* swapchain, UINT BufferCount, UINT Width, UINT Height,
+                                   DXGI_FORMAT Format, UINT SwapChainFlags, const UINT* pCreationNodeMask,
+                                   IUnknown* const* ppPresentQueue)
+{
+    _skipResize = false;
+    _skipResize1 = false;
+
+    HRESULT result;
+
+    if (ppPresentQueue != nullptr)
+    {
+        result = hkResizeBuffers1(swapchain, BufferCount, Width, Height, Format, SwapChainFlags, pCreationNodeMask,
+                                  ppPresentQueue);
+    }
+    else
+    {
+        result = hkResizeBuffers(swapchain, BufferCount, Width, Height, Format, SwapChainFlags);
+    }
+
+    // Nothing was detoured that would have taken them
+    _skipResize = false;
+    _skipResize1 = false;
+
+    return result;
+}
+
+HRESULT FGHooks::LiveResizeTarget(IDXGISwapChain4* swapchain, const DXGI_MODE_DESC* pNewTargetParameters)
+{
+    return hkResizeTarget(swapchain, pNewTargetParameters);
+}
+
+HRESULT FGHooks::LiveSetFullscreenState(IDXGISwapChain4* swapchain, BOOL Fullscreen, IDXGIOutput* pTarget)
+{
+    return hkSetFullscreenState(swapchain, Fullscreen, pTarget);
+}
+
+HRESULT FGHooks::LiveGetFullscreenState(IDXGISwapChain4* swapchain, BOOL* pFullscreen, IDXGIOutput** ppTarget)
+{
+    return hkGetFullscreenState(swapchain, pFullscreen, ppTarget);
+}
+
+HRESULT FGHooks::LiveGetFullscreenDesc(IDXGISwapChain4* swapchain, DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pDesc)
+{
+    return hkGetFullscreenDesc(swapchain, pDesc);
+}
+
 void FGHooks::HookFGSwapchain(IDXGISwapChain* pSwapChain)
 {
+    // Live switching gave up, what it bound isn't detoured
+    if (std::exchange(_boundLive, false))
+        o_FGSCPresent = nullptr;
+
     if (o_FGSCPresent != nullptr || pSwapChain == nullptr)
         return;
 

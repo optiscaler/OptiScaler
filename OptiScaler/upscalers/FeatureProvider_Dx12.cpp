@@ -323,8 +323,8 @@ bool FeatureProvider_Dx12::ChangeFeature(Upscaler upscaler, ID3D12Device* device
     // if initial feature can't be inited
     state.currentFeature = contextData->feature.get();
 
-    if (state.currentFG != nullptr && state.activeFgInput == FGInput::Upscaler)
-        state.currentFG->UpdateTarget();
+    if (auto fg = state.currentFG; fg != nullptr && state.activeFgInput == FGInput::Upscaler)
+        fg->UpdateTarget();
 
     return true;
 }

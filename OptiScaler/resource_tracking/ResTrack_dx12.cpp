@@ -5,6 +5,7 @@
 #include <State.h>
 #include <Util.h>
 #include <hooks/D3D12_Hooks.h>
+#include <framegen/live/LiveSwitch.h>
 
 #include <menu/menu_overlay_dx.h>
 
@@ -526,15 +527,20 @@ bool ResTrack_Dx12::IsHudFixActive()
         return false;
     }
 
-    if (State::Instance().currentFG == nullptr || State::Instance().currentFeature == nullptr ||
-        State::Instance().fgChanged)
+    // The hooks stay when another input is switched to
+    if (State::Instance().activeFgInput != FGInput::Upscaler)
+        return false;
+
+    auto fg = State::Instance().currentFG;
+
+    if (fg == nullptr || State::Instance().currentFeature == nullptr || State::Instance().fgChanged)
     {
         LOG_TRACK("State::Instance().currentFG == nullptr || State::Instance().currentFeature == nullptr || "
                   "State::Instance().fgChanged");
         return false;
     }
 
-    if (!State::Instance().currentFG->IsActive())
+    if (!fg->IsActive())
     {
         LOG_TRACK("!State::Instance().currentFG->IsActive()");
         return false;
@@ -2483,7 +2489,7 @@ void ResTrack_Dx12::HookCommandList(ID3D12Device* InDevice)
                 DetourUpdateThread(GetCurrentThread());
 
                 // Only needed for hudfix
-                if (State::Instance().activeFgInput == FGInput::Upscaler)
+                if (LiveSwitch::TracksHudless())
                 {
                     if (o_Reset != nullptr)
                         DetourAttach(&(PVOID&) o_Reset, hkReset);
@@ -2523,7 +2529,7 @@ void ResTrack_Dx12::HookCommandList(ID3D12Device* InDevice)
                     o_Dispatch = nullptr;
                     o_SetComputeRootDescriptorTable = nullptr;
                 }
-                else if (State::Instance().activeFgInput == FGInput::Upscaler)
+                else if (LiveSwitch::TracksHudless())
                 {
                     _bindingTrackingEnabled.store(persistentBindings, std::memory_order_release);
                 }

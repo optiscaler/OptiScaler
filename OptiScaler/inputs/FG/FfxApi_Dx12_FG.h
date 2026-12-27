@@ -14,3 +14,6 @@ ffxReturnCode_t ffxConfigure_Dx12FG(ffxContext* context, ffxConfigureDescHeader*
 ffxReturnCode_t ffxQuery_Dx12FG(ffxContext* context, ffxQueryDescHeader* desc);
 ffxReturnCode_t ffxDispatch_Dx12FG(ffxContext* context, ffxDispatchDescHeader* desc);
 void ffxPresentCallback();
+
+// The context was given out by ffxCreateContext_Dx12FG
+bool ffxIsOwnContext_Dx12FG(const ffxContext* context);

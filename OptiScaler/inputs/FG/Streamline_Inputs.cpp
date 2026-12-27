@@ -144,8 +144,10 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
 
         if (fgOutput == state.currentVkFG)
             state.currentVkFG->EvaluateState(fgConstants);
+        else if (auto fg = state.currentFG; fg != nullptr)
+            fg->EvaluateState(state.currentD3D12Device, fgConstants);
         else
-            state.currentFG->EvaluateState(state.currentD3D12Device, fgConstants);
+            return false; // Switched to no output meanwhile
 
         if (!config->IsFGEnabled())
         {
@@ -533,7 +535,8 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
         res.validity = validity;
         res.frameIndex = frameIndex;
 
-        state.currentFG->SetResource(&res);
+        if (auto fg = state.currentFG; fg != nullptr)
+            fg->SetResource(&res);
     }
 
     return true;

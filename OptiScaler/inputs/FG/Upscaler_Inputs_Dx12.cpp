@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Upscaler_Inputs_Dx12.h"
+#include <framegen/live/LiveSwitch.h>
 #include "Upscaler_Inputs.h"
 #include <hudfix/Hudfix_Dx12.h>
 #include <resource_tracking/ResTrack_dx12.h>
@@ -65,7 +66,8 @@ static bool SetGameHudless(NVSDK_NGX_Parameter* parameters, IFGFeature_Dx12* fg)
 
 void UpscalerInputsDx12::Init(ID3D12Device* device)
 {
-    if (State::Instance().activeFgInput != FGInput::Upscaler)
+    // Also when it's only switched to later
+    if (!LiveSwitch::Offers(FGInput::Upscaler) || device == nullptr)
         return;
 
     _device = device;

@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "FfxApi_Dx12_FG.h"
+#include <framegen/live/LiveSwitch.h>
 
 #include <Util.h>
 #include <Config.h>
@@ -270,9 +271,9 @@ ffxReturnCode_t ffxCreateContext_Dx12FG(ffxContext* context, ffxCreateContextDes
             }
         }
 
-        if (_device != nullptr && s.currentFG != nullptr)
+        if (_device != nullptr && (s.currentFG != nullptr || LiveSwitch::Enabled()))
         {
-            if (s.currentFG->FrameGenerationContext() != nullptr)
+            if (s.currentFG != nullptr && s.currentFG->FrameGenerationContext() != nullptr)
             {
                 LOG_INFO("There is already an active FG context: {:X}, destroying it.",
                          (size_t) s.currentFG->FrameGenerationContext());
@@ -321,7 +322,9 @@ ffxReturnCode_t ffxCreateContext_Dx12FG(ffxContext* context, ffxCreateContextDes
             LOG_DEBUG("XeFG HighResMV: {}", Config::Instance()->FGXeFGHighResMV.value_or_default());
             Config::Instance()->SaveXeFG();
 
-            s.currentFG->CreateContext(_device, _fgConst);
+            // Without an FG output now, a later one gets the constants with the game's next frame
+            if (s.currentFG != nullptr)
+                s.currentFG->CreateContext(_device, _fgConst);
 
             *context = (ffxContext) fgContext;
             return FFX_API_RETURN_OK;
@@ -331,7 +334,13 @@ ffxReturnCode_t ffxCreateContext_Dx12FG(ffxContext* context, ffxCreateContextDes
     {
         auto cDesc = (ffxCreateContextDescFrameGenerationSwapChainWrapDX12*) desc;
 
-        if (s.currentFG != nullptr && s.currentFGSwapchain != nullptr)
+        if (LiveSwitch::Owns(*cDesc->swapchain))
+        {
+            // It's the game's already, with whatever FG output behind it
+            *context = (ffxContext) scContext;
+            return FFX_API_RETURN_OK;
+        }
+        else if (s.currentFG != nullptr && s.currentFGSwapchain != nullptr)
         {
             *context = (ffxContext) scContext; // s.currentFG->SwapchainContext();
             *cDesc->swapchain = (IDXGISwapChain4*) s.currentFGSwapchain;
@@ -347,7 +356,8 @@ ffxReturnCode_t ffxCreateContext_Dx12FG(ffxContext* context, ffxCreateContextDes
     {
         auto cDesc = (ffxCreateContextDescFrameGenerationSwapChainNewDX12*) desc;
 
-        if (State::Instance().currentWrappedSwapchain != nullptr &&
+        // The live swapchain makes room for its successor on its own
+        if (!LiveSwitch::Owns(cDesc->desc->OutputWindow) && State::Instance().currentWrappedSwapchain != nullptr &&
             State::Instance().currentSwapchainDesc.OutputWindow == cDesc->desc->OutputWindow)
         {
             auto refCount = State::Instance().currentWrappedSwapchain->Release();
@@ -367,7 +377,7 @@ ffxReturnCode_t ffxCreateContext_Dx12FG(ffxContext* context, ffxCreateContextDes
         {
             LOG_INFO("Swapchain created");
 
-            if (s.currentFG != nullptr && s.currentFGSwapchain != nullptr)
+            if (LiveSwitch::Owns(*cDesc->swapchain) || (s.currentFG != nullptr && s.currentFGSwapchain != nullptr))
             {
                 *context = (ffxContext) scContext;
                 return FFX_API_RETURN_OK;
@@ -397,7 +407,8 @@ ffxReturnCode_t ffxCreateContext_Dx12FG(ffxContext* context, ffxCreateContextDes
 
         factory->Release();
 
-        if (State::Instance().currentWrappedSwapchain != nullptr &&
+        // The live swapchain makes room for its successor on its own
+        if (!LiveSwitch::Owns(cDesc->hwnd) && State::Instance().currentWrappedSwapchain != nullptr &&
             State::Instance().currentSwapchainDesc.OutputWindow == cDesc->hwnd)
         {
             auto refCount = State::Instance().currentWrappedSwapchain->Release();
@@ -417,7 +428,7 @@ ffxReturnCode_t ffxCreateContext_Dx12FG(ffxContext* context, ffxCreateContextDes
         {
             LOG_INFO("Swapchain created");
 
-            if (s.currentFG != nullptr && s.currentFGSwapchain != nullptr)
+            if (LiveSwitch::Owns(*cDesc->swapchain) || (s.currentFG != nullptr && s.currentFGSwapchain != nullptr))
             {
                 *context = (ffxContext) scContext;
                 return FFX_API_RETURN_OK;
@@ -439,6 +450,18 @@ ffxReturnCode_t ffxCreateContext_Dx12FG(ffxContext* context, ffxCreateContextDes
     return PASSTHRU_RETURN_CODE; // rcContinue;
 }
 
+bool ffxIsOwnContext_Dx12FG(const ffxContext* context)
+{
+    return context != nullptr && (*context == (ffxContext) scContext || *context == (ffxContext) fgContext);
+}
+
+// Another FG input was picked while the game runs its FSR FG on our contexts
+static bool IsOtherInputActive()
+{
+    return LiveSwitch::Enabled() &&
+           (State::Instance().activeFgInput != FGInput::FSRFG || State::Instance().currentFG == nullptr);
+}
+
 ffxReturnCode_t ffxDestroyContext_Dx12FG(ffxContext* context, const ffxAllocationCallbacks* memCb)
 {
 #ifdef PASSTHRU
@@ -446,6 +469,22 @@ ffxReturnCode_t ffxDestroyContext_Dx12FG(ffxContext* context, const ffxAllocatio
 #endif
 
     LOG_DEBUG("");
+
+    // The live swapchain goes with the game's last reference to it, and FG isn't the game's to stop when another
+    // input feeds it
+    if (LiveSwitch::Enabled() && ffxIsOwnContext_Dx12FG(context))
+    {
+        const bool isFG = (void*) fgContext == *context;
+
+        if (isFG && State::Instance().currentFG != nullptr && State::Instance().activeFgInput == FGInput::FSRFG)
+        {
+            State::Instance().currentFG->DestroyFGContext();
+            ReleaseBuffers();
+        }
+
+        LOG_INFO("The game destroyed its {} context", isFG ? "FG" : "swapchain");
+        return FFX_API_RETURN_OK;
+    }
 
     if (State::Instance().currentFG != nullptr && (void*) scContext == *context)
     {
@@ -513,6 +552,9 @@ ffxReturnCode_t ffxConfigure_Dx12FG(ffxContext* context, ffxConfigureDescHeader*
 
     auto& s = State::Instance();
     auto fg = s.currentFG;
+
+    if (IsOtherInputActive())
+        return FFX_API_RETURN_OK;
 
     if (fg == nullptr)
     {
@@ -984,6 +1026,9 @@ ffxReturnCode_t ffxDispatch_Dx12FG(ffxContext* context, ffxDispatchDescHeader* d
 
     auto& s = State::Instance();
     auto fg = s.currentFG;
+
+    if (IsOtherInputActive())
+        return FFX_API_RETURN_OK;
 
     if (fg == nullptr)
     {

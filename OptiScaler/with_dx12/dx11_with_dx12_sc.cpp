@@ -5,6 +5,7 @@
 #include <with_dx12/dx11_with_dx12_sync.h>
 
 #include <hooks/FG_Hooks.h>
+#include <framegen/live/LiveSwitch.h>
 #include <hooks/DxgiFactory_Hooks.h>
 #include <menu/menu_overlay_dx.h>
 #include <wrapped/wrapped_factory.h>
@@ -418,7 +419,8 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
     if (_real == nullptr || _fgSwapChain == nullptr)
         return DXGI_ERROR_DEVICE_REMOVED;
 
-    if (_fg == nullptr)
+    // Another one after a live switch
+    if (_fg == nullptr || LiveSwitch::Owns(_fgSwapChain))
         _fg = State::Instance().currentFG;
 
     // Occlusion test belongs to the game window's swapchain, the real one is on a hidden window
@@ -466,7 +468,8 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
         LOG_ERROR("Interop copy failed, presenting without the new frame");
 
     const bool fgHookedPresenter =
-        State::Instance().currentFGSwapchain == _fgSwapChain && !FGHooks::IsDx12InteropPresentSC(_fgSwapChain);
+        LiveSwitch::Owns(_fgSwapChain) ||
+        (State::Instance().currentFGSwapchain == _fgSwapChain && !FGHooks::IsDx12InteropPresentSC(_fgSwapChain));
 
     // Has to be on the game's thread, FG's present thread can't use the immediate context.
     // Native D3D12 upscalers can also run on an interop swapchain, they aren't read with the context

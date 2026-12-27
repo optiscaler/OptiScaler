@@ -355,10 +355,12 @@ bool Hudfix_Dx11::IsResourceCheckActive()
     if (state.activeFgInput != FGInput::Upscaler || state.swapchainInteropApi != SwapchainInteropApi::Dx11wDx12)
         return false;
 
-    if (state.currentFeature == nullptr || state.currentFG == nullptr || state.fgChanged)
+    auto fg = state.currentFG;
+
+    if (state.currentFeature == nullptr || fg == nullptr || state.fgChanged)
         return false;
 
-    if (!state.currentFG->IsActive())
+    if (!fg->IsActive())
         return false;
 
     std::lock_guard<std::mutex> lock(_counterMutex);

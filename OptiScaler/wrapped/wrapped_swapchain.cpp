@@ -29,6 +29,9 @@
 #include <low_latency/input/input_antilag2.h>
 #include <low_latency/low_latency_tech/lfx2_device.h>
 
+#include <map>
+#include <vector>
+
 #ifdef DXGI_DEBUG_ENABLED
 #include <magic_enum.hpp>
 #include <dxgidebug.h>
@@ -46,6 +49,89 @@
 // https://github.com/baldurk/renderdoc/blob/v1.x/renderdoc/driver/dxgi/dxgi_wrapped.cpp
 
 static int scCount = 0;
+
+static std::mutex wrappersMutex;
+static std::vector<WrappedIDXGISwapChain4*> wrappers;
+
+// QueryInterface counts for its caller, not for itself
+static thread_local void* queryCaller = nullptr;
+
+// Stands in for the real swapchain of a retired wrapper
+class RetiredSwapChain final : public IDXGISwapChain4
+{
+    static constexpr HRESULT Gone = DXGI_ERROR_INVALID_CALL;
+
+  public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** object) override
+    {
+        if (object != nullptr)
+            *object = nullptr;
+
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetParent(REFIID, void** parent) override { return Nothing(parent); }
+    HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void** device) override { return Nothing(device); }
+
+    HRESULT STDMETHODCALLTYPE Present(UINT, UINT) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetBuffer(UINT, REFIID, void** surface) override { return Nothing(surface); }
+    HRESULT STDMETHODCALLTYPE SetFullscreenState(BOOL, IDXGIOutput*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetFullscreenState(BOOL*, IDXGIOutput**) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetDesc(DXGI_SWAP_CHAIN_DESC*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE ResizeBuffers(UINT, UINT, UINT, DXGI_FORMAT, UINT) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE ResizeTarget(const DXGI_MODE_DESC*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetContainingOutput(IDXGIOutput** output) override { return Nothing(output); }
+    HRESULT STDMETHODCALLTYPE GetFrameStatistics(DXGI_FRAME_STATISTICS*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetLastPresentCount(UINT*) override { return Gone; }
+
+    HRESULT STDMETHODCALLTYPE GetDesc1(DXGI_SWAP_CHAIN_DESC1*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetFullscreenDesc(DXGI_SWAP_CHAIN_FULLSCREEN_DESC*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetHwnd(HWND*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetCoreWindow(REFIID, void** window) override { return Nothing(window); }
+    HRESULT STDMETHODCALLTYPE Present1(UINT, UINT, const DXGI_PRESENT_PARAMETERS*) override { return Gone; }
+    BOOL STDMETHODCALLTYPE IsTemporaryMonoSupported() override { return FALSE; }
+    HRESULT STDMETHODCALLTYPE GetRestrictToOutput(IDXGIOutput** output) override { return Nothing(output); }
+    HRESULT STDMETHODCALLTYPE SetBackgroundColor(const DXGI_RGBA*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetBackgroundColor(DXGI_RGBA*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE SetRotation(DXGI_MODE_ROTATION) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetRotation(DXGI_MODE_ROTATION*) override { return Gone; }
+
+    HRESULT STDMETHODCALLTYPE SetSourceSize(UINT, UINT) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetSourceSize(UINT*, UINT*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE SetMaximumFrameLatency(UINT) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetMaximumFrameLatency(UINT*) override { return Gone; }
+    HANDLE STDMETHODCALLTYPE GetFrameLatencyWaitableObject() override { return nullptr; }
+    HRESULT STDMETHODCALLTYPE SetMatrixTransform(const DXGI_MATRIX_3X2_F*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE GetMatrixTransform(DXGI_MATRIX_3X2_F*) override { return Gone; }
+
+    UINT STDMETHODCALLTYPE GetCurrentBackBufferIndex() override { return 0; }
+    HRESULT STDMETHODCALLTYPE CheckColorSpaceSupport(DXGI_COLOR_SPACE_TYPE, UINT*) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE SetColorSpace1(DXGI_COLOR_SPACE_TYPE) override { return Gone; }
+    HRESULT STDMETHODCALLTYPE ResizeBuffers1(UINT, UINT, UINT, DXGI_FORMAT, UINT, const UINT*,
+                                             IUnknown* const*) override
+    {
+        return Gone;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetHDRMetaData(DXGI_HDR_METADATA_TYPE, UINT, void*) override { return Gone; }
+
+  private:
+    template <typename T> static HRESULT Nothing(T** object)
+    {
+        if (object != nullptr)
+            *object = nullptr;
+
+        return Gone;
+    }
+};
+
+static RetiredSwapChain retiredSwapChain;
 static double _lastFrameTime = 0;
 static bool _dx11Device = false;
 static bool _dx12Device = false;
@@ -684,6 +770,11 @@ WrappedIDXGISwapChain4::WrappedIDXGISwapChain4(IDXGISwapChain* real, IUnknown* p
 
     CheckForHdrOutput();
 
+    {
+        std::scoped_lock lock(wrappersMutex);
+        wrappers.push_back(this);
+    }
+
     LOG_INFO("{} created, real: {:X}, refCount: {}", _id, (UINT64) real, refCount);
 }
 
@@ -698,6 +789,12 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::QueryInterface(REFIID riid, vo
     *ppvObject = nullptr;
 
     LOG_TRACE("Caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
+
+    struct QueryScope
+    {
+        explicit QueryScope(void* caller) { queryCaller = caller; }
+        ~QueryScope() { queryCaller = nullptr; }
+    } scope(_ReturnAddress());
 
     if (riid == __uuidof(IDXGISwapChain))
     {
@@ -796,12 +893,16 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::QueryInterface(REFIID riid, vo
 ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::AddRef()
 {
     ULONG count = InterlockedIncrement(&_refcount);
+    CountReference(queryCaller != nullptr ? queryCaller : _ReturnAddress(), 1);
     LOG_TRACE("Count: {}, caller: {}", count, Util::WhoIsTheCaller(_ReturnAddress()));
     return count;
 }
 
 ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::Release()
 {
+    // Before the count changes, another thread's release can delete it afterwards
+    CountReference(_ReturnAddress(), -1);
+
     ULONG ret = InterlockedDecrement(&_refcount);
 
     LOG_TRACE("Count: {}, caller: {}", ret, Util::WhoIsTheCaller(_ReturnAddress()));
@@ -809,53 +910,137 @@ ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::Release()
     if (ret == 0)
     {
         {
-#ifdef USE_LOCAL_MUTEX
-            OwnedLockGuard lock(_localMutex, 999);
-#endif
-
-            const bool isCurrent = IsCurrentSwapchain(this);
-
-            // Menu's last command list can still be running
-            if (HasMenu(this, _handle))
-            {
-                WaitForGPUIdle(_device);
-                MenuOverlayDx::CleanupRenderTarget(true, _handle);
-            }
-
-            if (State::Instance().currentSwapchain == this)
-                State::Instance().currentSwapchain = nullptr;
-
-            if (State::Instance().currentWrappedSwapchain == this)
-                State::Instance().currentWrappedSwapchain = nullptr;
-
-            if (State::Instance().currentRealSwapchain == _real)
-                State::Instance().currentRealSwapchain = nullptr;
-
-            if (isCurrent && State::Instance().currentCommandQueue == _device)
-                State::Instance().currentCommandQueue = nullptr;
-
-            if (isCurrent)
-                State::Instance().SetSCBuffers({});
-
-            auto fg = State::Instance().currentFG;
-            if (isCurrent && fg != nullptr && fg->Mutex.getOwner() != 1 && fg->SwapchainContext() != nullptr)
-            {
-                fg->Deactivate();
-                fg->ReleaseSwapchain(_handle);
-
-                if (State::Instance().currentFGSwapchain != nullptr)
-                    State::Instance().currentFGSwapchain = nullptr;
-            }
-
-            auto refCount = _owner->Release();
-
-            LOG_DEBUG("Owner released, refCount: {}", refCount);
+            std::scoped_lock lock(wrappersMutex);
+            std::erase(wrappers, this);
         }
 
+        FreeReal();
         delete this;
     }
 
     return ret;
+}
+
+// Once, a retired wrapper's last release comes when the next FG output is starting or running already
+void WrappedIDXGISwapChain4::FreeReal()
+{
+#ifdef USE_LOCAL_MUTEX
+    OwnedLockGuard lock(_localMutex, 999);
+#endif
+
+    if (_owner == nullptr)
+        return;
+
+    const bool isCurrent = IsCurrentSwapchain(this);
+
+    // Menu's last command list can still be running
+    if (HasMenu(this, _handle))
+    {
+        WaitForGPUIdle(_device);
+        MenuOverlayDx::CleanupRenderTarget(true, _handle);
+    }
+
+    if (State::Instance().currentSwapchain == this)
+        State::Instance().currentSwapchain = nullptr;
+
+    if (State::Instance().currentWrappedSwapchain == this)
+        State::Instance().currentWrappedSwapchain = nullptr;
+
+    if (State::Instance().currentRealSwapchain == _real)
+        State::Instance().currentRealSwapchain = nullptr;
+
+    if (isCurrent && State::Instance().currentCommandQueue == _device)
+        State::Instance().currentCommandQueue = nullptr;
+
+    if (isCurrent)
+        State::Instance().SetSCBuffers({});
+
+    auto fg = State::Instance().currentFG;
+    if (isCurrent && fg != nullptr && fg->Mutex.getOwner() != 1 && fg->SwapchainContext() != nullptr)
+    {
+        fg->Deactivate();
+        fg->ReleaseSwapchain(_handle);
+
+        if (State::Instance().currentFGSwapchain != nullptr)
+            State::Instance().currentFGSwapchain = nullptr;
+    }
+
+    _real = &retiredSwapChain;
+    _real1 = &retiredSwapChain;
+    _real2 = &retiredSwapChain;
+    _real3 = &retiredSwapChain;
+    _real4 = &retiredSwapChain;
+
+    _device = nullptr;
+
+    auto refCount = std::exchange(_owner, nullptr)->Release();
+
+    LOG_DEBUG("Owner released, refCount: {}", refCount);
+}
+
+int WrappedIDXGISwapChain4::RetireAll(HWND hwnd)
+{
+    std::vector<WrappedIDXGISwapChain4*> held;
+
+    {
+        std::scoped_lock lock(wrappersMutex);
+
+        for (auto wrapper : wrappers)
+        {
+            if (wrapper->_handle != hwnd || wrapper->_owner == nullptr)
+                continue;
+
+            // From 0 it's on its way out on another thread, that waits for this lock
+            if (InterlockedIncrement(&wrapper->_refcount) > 1)
+                held.push_back(wrapper);
+            else
+                InterlockedDecrement(&wrapper->_refcount);
+        }
+    }
+
+    for (auto wrapper : held)
+    {
+        LOG_WARN("Swapchain {} is still held, freed without its holder. References: {}, by caller after the first: {}",
+                 wrapper->_id, wrapper->_refcount - 1, wrapper->DescribeHolders());
+
+        wrapper->FreeReal();
+        wrapper->CountReference(_ReturnAddress(), 1);
+        wrapper->Release();
+    }
+
+    return (int) held.size();
+}
+
+void WrappedIDXGISwapChain4::CountReference(void* caller, LONG change)
+{
+    for (auto& entry : _callers)
+    {
+        void* expected = nullptr;
+
+        if (entry.address == caller || entry.address.compare_exchange_strong(expected, caller) || expected == caller)
+        {
+            entry.references += change;
+            return;
+        }
+    }
+}
+
+std::string WrappedIDXGISwapChain4::DescribeHolders() const
+{
+    std::map<std::string, LONG> modules;
+
+    for (auto& entry : _callers)
+    {
+        if (entry.address != nullptr)
+            modules[Util::WhoIsTheCaller(entry.address)] += entry.references;
+    }
+
+    std::string text;
+
+    for (auto& [name, references] : modules)
+        text += std::format("{}{} {:+}", text.empty() ? "" : ", ", name, references);
+
+    return text;
 }
 
 //
@@ -895,6 +1080,9 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::Present(UINT SyncInterval, UIN
 {
     if (_real == nullptr)
         return DXGI_ERROR_DEVICE_REMOVED;
+
+    if (_owner == nullptr)
+        return DXGI_ERROR_INVALID_CALL;
 
 #ifdef USE_LOCAL_MUTEX
     OwnedLockGuard lock(_localMutex, 4);
@@ -987,6 +1175,9 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers(UINT BufferCount
                                                                 DXGI_FORMAT NewFormat, UINT SwapChainFlags)
 {
     LOG_DEBUG("");
+
+    if (_owner == nullptr)
+        return DXGI_ERROR_INVALID_CALL;
 
     // Owner 7 is a mode switch waiting for the window to handle this resize
     // Unlock the locked FG, currentFG can change meanwhile
@@ -1163,6 +1354,9 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::Present1(UINT SyncInterval, UI
     if (_real1 == nullptr)
         return DXGI_ERROR_DEVICE_REMOVED;
 
+    if (_owner == nullptr)
+        return DXGI_ERROR_INVALID_CALL;
+
 #ifdef USE_LOCAL_MUTEX
     OwnedLockGuard lock(_localMutex, 5);
 #endif
@@ -1291,6 +1485,9 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers1(UINT BufferCoun
                                                                  IUnknown* const* ppPresentQueue)
 {
     LOG_DEBUG("");
+
+    if (_owner == nullptr)
+        return DXGI_ERROR_INVALID_CALL;
 
     // Owner 7 is a mode switch waiting for the window to handle this resize
     // Unlock the locked FG, currentFG can change meanwhile

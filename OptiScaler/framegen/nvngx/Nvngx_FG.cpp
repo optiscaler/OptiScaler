@@ -1787,6 +1787,8 @@ bool Nvngx_FG::Managed()
     return wasManaged.load() && managedState.load() > 0;
 }
 
+bool Nvngx_FG::Started() { return activeEntry.load() != nullptr; }
+
 bool Nvngx_FG::Prepare(FGNvngxReplacement type, const std::string& customName, bool* OutDx12, bool* OutVulkan)
 {
     if (OutDx12 != nullptr)

@@ -8,6 +8,7 @@
 #include <misc/DeferredRelease.h>
 #include <resource_tracking/ResTrack_dx12.h>
 
+#include <framegen/live/LiveSwitch.h>
 #include <magic_enum.hpp>
 
 #include <DirectXMath.h>
@@ -372,14 +373,10 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
     LOG_DEBUG("Jittered Velocity: {}", Config::Instance()->FGXeFGJitteredMV.value_or_default());
     LOG_DEBUG("High Res MV: {}", Config::Instance()->FGXeFGHighResMV.value_or_default());
 
-    if (Config::Instance()->FGXeFGDepthInverted.value_or_default())
-        _constants.flags |= FG_Flags::InvertedDepth;
-
-    if (Config::Instance()->FGXeFGJitteredMV.value_or_default())
-        _constants.flags |= FG_Flags::JitteredMVs;
-
-    if (Config::Instance()->FGXeFGHighResMV.value_or_default())
-        _constants.flags |= FG_Flags::DisplayResolutionMVs;
+    // Set or cleared, an earlier swapchain of the session can have had others
+    _constants.flags.set(FG_Flags::InvertedDepth, Config::Instance()->FGXeFGDepthInverted.value_or_default());
+    _constants.flags.set(FG_Flags::JitteredMVs, Config::Instance()->FGXeFGJitteredMV.value_or_default());
+    _constants.flags.set(FG_Flags::DisplayResolutionMVs, Config::Instance()->FGXeFGHighResMV.value_or_default());
 
 #ifndef DONT_USE_XMX
     ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
@@ -502,14 +499,10 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
     LOG_DEBUG("Jittered Velocity: {}", Config::Instance()->FGXeFGJitteredMV.value_or_default());
     LOG_DEBUG("High Res MV: {}", Config::Instance()->FGXeFGHighResMV.value_or_default());
 
-    if (Config::Instance()->FGXeFGDepthInverted.value_or_default())
-        _constants.flags |= FG_Flags::InvertedDepth;
-
-    if (Config::Instance()->FGXeFGJitteredMV.value_or_default())
-        _constants.flags |= FG_Flags::JitteredMVs;
-
-    if (Config::Instance()->FGXeFGHighResMV.value_or_default())
-        _constants.flags |= FG_Flags::DisplayResolutionMVs;
+    // Set or cleared, an earlier swapchain of the session can have had others
+    _constants.flags.set(FG_Flags::InvertedDepth, Config::Instance()->FGXeFGDepthInverted.value_or_default());
+    _constants.flags.set(FG_Flags::JitteredMVs, Config::Instance()->FGXeFGJitteredMV.value_or_default());
+    _constants.flags.set(FG_Flags::DisplayResolutionMVs, Config::Instance()->FGXeFGHighResMV.value_or_default());
 
     xefg_swapchain_result_t result;
 
@@ -580,6 +573,10 @@ void XeFG_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgConstants)
 
 void XeFG_Dx12::Activate()
 {
+    // A live switch is under way, the input starts it again after it
+    if (LiveSwitch::Holding())
+        return;
+
     LOG_DEBUG("");
 
     auto currentFeature = State::Instance().currentFeature;

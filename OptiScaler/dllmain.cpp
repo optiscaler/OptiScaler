@@ -5,6 +5,7 @@
 #include "Config.h"
 #include "Logger.h"
 #include "resource.h"
+#include <framegen/live/LiveSwitch.h>
 #include "DllNames.h"
 #include "BuildInfo.h"
 #include "misc/GameConfigs.h"
@@ -1871,9 +1872,12 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         State::Instance().activeFgNvngxCustom = State::Instance().fgNvngxCustom;
         State::Instance().activeFsrFgProvider = Config::Instance()->FSRFGProvider.value_or("");
 
-        // Ensure valid FG configuration
+        // As configured, before the outputs that stand in for others
+        LiveSwitch::Init();
+
+        // Ensure valid FG configuration. With live switching the input waits for an output.
         if (State::Instance().activeFgOutput == FGOutput::NoFG && State::Instance().activeFgInput != FGInput::NoFG &&
-            State::Instance().activeFgInput != FGInput::NvngxFG)
+            State::Instance().activeFgInput != FGInput::NvngxFG && !LiveSwitch::Enabled())
         {
             spdlog::warn("FG Input {} without an FG Output, using none",
                          magic_enum::enum_name(State::Instance().activeFgInput));

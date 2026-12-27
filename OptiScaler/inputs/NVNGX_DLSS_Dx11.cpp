@@ -620,11 +620,11 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_ReleaseFeature(NVSDK_NGX_Handle* 
         }
     }
 
-    if (State::Instance().currentFG != nullptr && State::Instance().activeFgInput == FGInput::Upscaler &&
-        IsFGSourceFeature(handleId))
+    if (auto fg = State::Instance().currentFG;
+        fg != nullptr && State::Instance().activeFgInput == FGInput::Upscaler && IsFGSourceFeature(handleId))
     {
         State::Instance().fgChanged = true;
-        State::Instance().currentFG->DestroyFGContext();
+        fg->DestroyFGContext();
         State::Instance().clearCapturedHudlesses = true;
         UpscalerInputsDx11wDx12::Reset();
     }

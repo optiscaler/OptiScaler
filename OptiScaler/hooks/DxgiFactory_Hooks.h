@@ -82,6 +82,9 @@ class DxgiFactoryHooks
     VALIDATE_MEMBER_HOOK(EnumAdapterByLuid, PFN_EnumAdapterByLuid)
     VALIDATE_MEMBER_HOOK(EnumAdapterByGpuPreference, PFN_EnumAdapterByGpuPreference)
 
+    // Makes the swapchains behind the game's (CreateLiveInner)
+    friend class FGHooks;
+
     // To prevent recursive FG swapchain creation
     inline static bool _skipFGSwapChainCreation = false;
 

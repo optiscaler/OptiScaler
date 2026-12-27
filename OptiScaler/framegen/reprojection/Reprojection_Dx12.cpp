@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Reprojection_Dx12.h"
+#include <framegen/live/LiveSwitch.h>
 #include "swapchain/reprojectionSwapchain.h"
 
 #include <hudfix/Hudfix_Dx12.h>
@@ -159,7 +160,7 @@ void Reprojection_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgCons
 
 void Reprojection_Dx12::Activate()
 {
-    if (!_isActive)
+    if (!_isActive && !LiveSwitch::Holding())
     {
         UpdateTarget();
         _isActive = true;

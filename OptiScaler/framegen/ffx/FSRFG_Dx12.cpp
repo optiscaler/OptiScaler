@@ -10,6 +10,7 @@
 #include <menu/menu_overlay_dx.h>
 #include <misc/DeferredRelease.h>
 
+#include <framegen/live/LiveSwitch.h>
 #include <magic_enum.hpp>
 #include <DirectXMath.h>
 
@@ -1159,6 +1160,18 @@ bool FSRFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQu
     return false;
 }
 
+void FSRFG_Dx12::WaitForPresents()
+{
+    if (_swapChainContext == nullptr)
+        return;
+
+    ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12 waitDesc {};
+    waitDesc.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12;
+
+    auto result = FfxApiProxy::D3D12_Dispatch(&_swapChainContext, &waitDesc.header);
+    LOG_DEBUG("Wait for presents: {} ({})", FfxApiProxy::ReturnCodeToString(result), result);
+}
+
 bool FSRFG_Dx12::ReleaseSwapchain(HWND hwnd)
 {
     if (hwnd != _hwnd || _hwnd == NULL)
@@ -1383,6 +1396,10 @@ void FSRFG_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgConstants)
 
 void FSRFG_Dx12::Activate()
 {
+    // A live switch is under way, the input starts it again after it
+    if (LiveSwitch::Holding())
+        return;
+
     if (_fgContext != nullptr && _swapChain != nullptr && !_isActive)
     {
         ffxConfigureDescFrameGeneration fgConfig = {};
