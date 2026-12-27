@@ -17,6 +17,7 @@
 
 #include <misc/FrameLimit.h>
 #include <misc/DeferredRelease.h>
+#include <misc/FeatureInUse.h>
 
 #include <d3d11.h>
 #include <d3d12.h>
@@ -549,6 +550,11 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
     InputCommon::update();
 
+    // Until the menu is drawn
+    std::optional<FeatureInUse> featureInUse;
+    if (willPresent)
+        featureInUse.emplace();
+
     // Upscaler GPU time computation, Dx11wDx12SC does it for DX11 with DX12 interop. FG can present from its own thread
     // and the D3D11 context is the game's
     if (willPresent && (fg == nullptr || !fg->IsActive() || fg->IsPaused()) &&
@@ -591,6 +597,7 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
         // Draw overlay
         MenuOverlayDx::Present(pSwapChain, SyncInterval, Flags, pPresentParameters, pDevice, hWnd, isUWP);
+        featureInUse.reset();
 
         if (State::Instance().activeFgOutput == FGOutput::FSRFG || State::Instance().activeFgOutput == FGOutput::XeFG)
         {

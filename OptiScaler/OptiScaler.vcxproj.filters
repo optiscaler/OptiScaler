@@ -380,6 +380,9 @@
     <ClInclude Include="misc\DeferredRelease.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="misc\FeatureInUse.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="misc\VkQueueLock.h">
       <Filter>Header Files</Filter>
     </ClInclude>

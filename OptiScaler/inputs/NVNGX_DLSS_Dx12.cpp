@@ -25,6 +25,7 @@
 #include <shared_mutex>
 #include "detours/detours.h"
 #include <ankerl/unordered_dense.h>
+#include <misc/FeatureInUse.h>
 #include <misc/IdentifyGpu.h>
 
 static ankerl::unordered_dense::map<unsigned int, ContextData<IFeature_Dx12>> Dx12Contexts;
@@ -883,6 +884,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_ReleaseFeature(NVSDK_NGX_Handle* 
             // Clear global reference if it matches
             if (deviceContext == State::Instance().currentFeature)
                 State::Instance().currentFeature = nullptr;
+
+            FeatureInUse::WaitUntilUnused();
 
             // Erase from map (smart pointer reset is implicit on erase)
             Dx12Contexts.erase(it);

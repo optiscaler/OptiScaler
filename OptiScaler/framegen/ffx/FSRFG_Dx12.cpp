@@ -9,6 +9,7 @@
 #include <hudfix/Hudfix_Dx12.h>
 #include <menu/menu_overlay_dx.h>
 #include <misc/DeferredRelease.h>
+#include <misc/FeatureInUse.h>
 
 #include <framegen/live/LiveSwitch.h>
 #include <magic_enum.hpp>
@@ -568,8 +569,10 @@ bool FSRFG_Dx12::Dispatch()
                 return false;
             }
 
-            if (state.currentFeature && state.activeFgInput == FGInput::Upscaler)
-                dfgPrepare.renderSize = { state.currentFeature->RenderWidth(), state.currentFeature->RenderHeight() };
+            FeatureInUse featureInUse {};
+
+            if (auto feature = state.currentFeature; feature != nullptr && state.activeFgInput == FGInput::Upscaler)
+                dfgPrepare.renderSize = { feature->RenderWidth(), feature->RenderHeight() };
             else if (depth)
                 dfgPrepare.renderSize = { static_cast<uint32_t>(depth->width), depth->height };
             else
@@ -874,11 +877,16 @@ ffxReturnCode_t FSRFG_Dx12::DispatchCallback(ffxDispatchDescFrameGeneration* par
     }
 
     // If fg is active but upscaling paused
-    if ((state.currentFeature == nullptr && state.activeFgInput == FGInput::Upscaler) || state.fgChanged ||
-        fIndex < 0 || !IsActive() || (state.currentFeature && state.currentFeature->FrameCount() == 0))
     {
-        LOG_WARN("Upscaling paused! frameID: {}", params->frameID);
-        params->numGeneratedFrames = 0;
+        FeatureInUse featureInUse {};
+        auto feature = state.currentFeature;
+
+        if ((feature == nullptr && state.activeFgInput == FGInput::Upscaler) || state.fgChanged || fIndex < 0 ||
+            !IsActive() || (feature != nullptr && feature->FrameCount() == 0))
+        {
+            LOG_WARN("Upscaling paused! frameID: {}", params->frameID);
+            params->numGeneratedFrames = 0;
+        }
     }
 
     static UINT64 _lastFrameId = 0;

@@ -990,11 +990,13 @@ void MenuCommon::ShowResetButton(CustomOptional<bool, NoDefault>* initFlag, std:
 
 inline void MenuCommon::ReInitUpscaler()
 {
-    if (!State::Instance().currentFeature)
+    // Read once, the game can release it meanwhile
+    auto feature = State::Instance().currentFeature;
+
+    if (feature == nullptr)
         return;
 
     // currentBackend is only updated while the menu is drawn, ray reconstruction keeps its DLSSD
-    auto feature = State::Instance().currentFeature;
     State::Instance().newBackend =
         State::Instance().rrHandles.contains(feature->Handle()->Id) ? Upscaler::Reset : feature->GetUpscalerType();
 
@@ -1916,7 +1918,7 @@ static UiTargetMode getUiTargetMode()
     {
         // We have no reliable swapchain/output color-space information here.
         // Only classify the upscaled working image.
-        if (state.currentFeature && state.currentFeature->IsHdr())
+        if (auto feature = state.currentFeature; feature != nullptr && feature->IsHdr())
             return UiTargetMode::LinearHDR;
 
         return UiTargetMode::SDR;
@@ -2733,9 +2735,9 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
                 state.artursFgFileAvailable = enablerExists.Get(optiPath / L"dlss-enabler-headless.dll");
                 state.nukemsFgFileAvailable = nukemsExists.Get(optiPath / L"dlssg_to_fsr3_amd_is_better.dll");
 
-                if (State::Instance().currentFeature != nullptr)
+                if (auto feature = State::Instance().currentFeature; feature != nullptr)
                 {
-                    auto upscalerType = State::Instance().currentFeature->GetUpscalerType();
+                    auto upscalerType = feature->GetUpscalerType();
 
                     if (upscalerType == Upscaler::DLSSD)
                         comboPreset = config->DLSSDRenderPresetForAll.value_or_default();
