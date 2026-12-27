@@ -5,15 +5,18 @@
 // translated to C++, the C API replaced by these classes and the profiler's JSON output left out. The Vulkan timing
 // differs: its queries are reset on the queue and written without synchronization2 on devices that don't enable it, a
 // frame's queueing delay is its first submission's wait, and a GPU without idle time between frames counts as
-// queueing. Stats collects what the pacing did for a log line.
+// queueing. Stats collects what the pacing did for a log line. The native D3D11 timing is OptiScaler's.
 //
 // The pacing, the Reflex translation, the reports and the D3D12 GPU timing work as in the original.
 
 #pragma once
 
+#include <d3d11.h>
 #include <d3d12.h>
 #include <vulkan/vulkan.h>
+#include <wrl/client.h>
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -481,6 +484,50 @@ class Dx12Context
     Timestamp last_finish = 0;
 
     Worker<Message> worker; // Last, stops first
+};
+
+// GPU timing of the frames' work on native D3D11: a timestamp before the frame's first command and one at its present.
+// Everything on the thread that uses the immediate context.
+class Dx11Context
+{
+  public:
+    // The kernel's GPU clock is there, D3D11 has no calibration for its timestamps
+    static bool supported();
+    static std::unique_ptr<Dx11Context> create(ID3D11Device* device);
+    ~Dx11Context();
+
+    ID3D11DeviceContext* immediate_context() const { return immediate.Get(); }
+
+    void begin_frame(const FramePtr& frame);
+    void end_frame(const FramePtr& frame);
+    // The frame's present returned
+    void end_present();
+    // Takes the times of the frames the GPU finished, never waits
+    void poll();
+
+  private:
+    struct Timing
+    {
+        Microsoft::WRL::ComPtr<ID3D11Query> disjoint;
+        Microsoft::WRL::ComPtr<ID3D11Query> begin;
+        Microsoft::WRL::ComPtr<ID3D11Query> end;
+        Timestamp submission_ts = 0;
+        FramePtr frame;
+    };
+
+    Dx11Context() = default;
+    bool init(ID3D11Device* device);
+    bool complete(const Timing& timing, uint64_t begin, uint64_t end, uint64_t frequency);
+
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> immediate;
+    uint32_t adapter = 0; // D3DKMT_HANDLE
+    std::array<Timing, 8> timings;
+    uint64_t oldest = 0; // Up to newest wait for the GPU, newest is the open one
+    uint64_t newest = 0;
+    bool open = false;
+    Timestamp last_finish = 0;
+    FramePtr presented; // In its present, whose first command was at render_begin
+    Timestamp render_begin = 0;
 };
 
 // GPU timing of the frames' work on Vulkan: a timestamp around each submission

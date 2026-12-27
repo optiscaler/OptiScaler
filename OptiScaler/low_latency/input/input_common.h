@@ -211,7 +211,8 @@ class InputCommon
     static LowLatencyMode default_output(API api);
 
     // Why the GPU can't run the output, nullptr when it can: Reflex needs the driver's Reflex, AntiLag an AMD GPU
-    // (and VK_AMD_anti_lag on Vulkan), LatencyFleX 2 DXVK for D3D11 and the game device's features on Vulkan
+    // (and VK_AMD_anti_lag on Vulkan), LatencyFleX 2 the GPU's clock or DXVK for D3D11, the game device's features on
+    // Vulkan
     static const char* output_unavailable(LowLatencyMode output, API api);
 
     // The driver's Reflex: an Nvidia GPU with its nvapi on D3D (fakenvapi's isn't Reflex), with VK_NV_low_latency2

@@ -1841,6 +1841,9 @@
     <ClCompile Include="low_latency\low_latency_tech\lfx2\lfx2.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="low_latency\low_latency_tech\lfx2\lfx2_dx11.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="low_latency\low_latency_tech\lfx2\lfx2_dx12.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

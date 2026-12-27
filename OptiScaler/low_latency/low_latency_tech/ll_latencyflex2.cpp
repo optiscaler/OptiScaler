@@ -19,8 +19,8 @@ bool LatencyFlex2::init(IUnknown* pDevice)
 
     if (lfx2 == nullptr)
     {
-        LOG_INFO("LatencyFleX 2 can't start: it needs D3D12, DXVK for D3D11, or timeline semaphores and calibrated "
-                 "timestamps on the game's Vulkan device");
+        LOG_INFO("LatencyFleX 2 can't start: it needs D3D12, D3D11 with the GPU's clock or on DXVK, or timeline "
+                 "semaphores and calibrated timestamps on the game's Vulkan device");
         return false;
     }
 

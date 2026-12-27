@@ -8,7 +8,7 @@
 #include <mutex>
 #include <unordered_map>
 
-// LatencyFleX 2 as an output, OptiScaler's port of it (Lfx2Device) for D3D12, D3D11 on DXVK and Vulkan. It takes the
+// LatencyFleX 2 as an output, OptiScaler's port of it (Lfx2Device) for D3D12, D3D11 and Vulkan. It takes the
 // game's Reflex calls, so the game doesn't need an Nvidia GPU spoofed for it. LatencyFleX 2 times the frames on the GPU
 // and reports them like the driver's Reflex does. It also counts the presents of each game frame, so the FPS limit is
 // for the presented frames with any frame generation.

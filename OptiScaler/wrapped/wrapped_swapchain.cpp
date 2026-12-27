@@ -530,9 +530,17 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
             State::Instance().frameCount++;
             Lfx2Device::swapchain_present();
         }
+        else if (State::Instance().swapchainInteropApi == SwapchainInteropApi::Dx11wDx12)
+        {
+            // The game's is Dx11wDx12SC, this one shows its frames
+            Lfx2Device::interop_present();
+        }
     }
 
     LOG_DEBUG("Calling original present");
+
+    // With interop this is the D3D12 swapchain, the game's present is Dx11wDx12SC's
+    Lfx2Device::Dx11PresentScope lfx2Present(willPresent && isCurrent ? pDevice : nullptr);
 
     // swapchain present
     if (pPresentParameters == nullptr)
@@ -835,7 +843,10 @@ ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::Release()
                 State::Instance().currentCommandQueue = nullptr;
 
             if (isCurrent)
+            {
                 State::Instance().SetSCBuffers({});
+                Lfx2Device::dx11_release();
+            }
 
             auto fg = State::Instance().currentFG;
             if (isCurrent && fg != nullptr && fg->Mutex.getOwner() != 1 && fg->SwapchainContext() != nullptr)

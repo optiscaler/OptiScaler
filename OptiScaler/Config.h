@@ -254,7 +254,7 @@ enum class LowLatencyMode : uint32_t
     AntiLagVk,
     Reflex,
     FpsLimiter,
-    LatencyFlex2, // OptiScaler's LatencyFleX 2, D3D12, D3D11 on DXVK and Vulkan
+    LatencyFlex2, // OptiScaler's LatencyFleX 2, D3D12, D3D11 and Vulkan
     _
 };
 

@@ -6,6 +6,7 @@
 
 #include <hooks/FG_Hooks.h>
 #include <hooks/DxgiFactory_Hooks.h>
+#include <low_latency/low_latency_tech/lfx2_device.h>
 #include <menu/menu_overlay_dx.h>
 #include <wrapped/wrapped_factory.h>
 
@@ -341,6 +342,8 @@ ULONG STDMETHODCALLTYPE Dx11wDx12SC::Release()
 
     if (ret == 0)
     {
+        Lfx2Device::dx11_release();
+
         if (State::Instance().currentSwapchain == this)
             State::Instance().currentSwapchain = nullptr;
 
@@ -427,6 +430,9 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
     if ((Flags & DXGI_PRESENT_TEST) != 0)
         return _fgSwapChain->Present(SyncInterval, ValidPresentFlags(_fgSwapChain, SyncInterval, Flags));
 
+    // Ends the frame's D3D11 work before the interop copy, which submits it
+    Lfx2Device::Dx11PresentScope lfx2Present(State::Instance().currentSwapchain == this ? _dx11Device : nullptr);
+
     if (_fgColorSpaceDirty && _gameColorSpace.has_value())
     {
         _fgColorSpaceDirty = false;
@@ -490,6 +496,10 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
 
     // The hidden DX11 swapchain isn't presented, its Present can block for several frames even with DO_NOT_WAIT and
     // crashes with overlays on Linux. The game keeps drawing to buffer 0 and _WaitDx11ThenDx12 flushes its work.
+
+    // FGHooks and the wrapped swapchain count the FG swapchain's presents, the plain DX12 one has neither
+    if (!fgHookedPresenter)
+        Lfx2Device::interop_present();
 
     auto result = _fgSwapChain->Present(SyncInterval, ValidPresentFlags(_fgSwapChain, SyncInterval, Flags));
 

@@ -39,6 +39,23 @@ using PFN_ExecuteCommandLists = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UI
 PFN_ExecuteCommandLists o_ExecuteCommandLists = nullptr;
 std::mutex hook_mutex;
 
+// The immediate context whose commands start frames, the only thing most calls check
+std::atomic<ID3D11DeviceContext*> dx11_immediate = nullptr;
+
+using PFN_OMSetRenderTargets = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*,
+                                                        ID3D11DepthStencilView*);
+using PFN_OMSetRenderTargetsAndUAVs = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT,
+                                                               ID3D11RenderTargetView* const*, ID3D11DepthStencilView*,
+                                                               UINT, UINT, ID3D11UnorderedAccessView* const*,
+                                                               const UINT*);
+using PFN_Dispatch = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT);
+PFN_OMSetRenderTargets o_OMSetRenderTargets = nullptr;
+PFN_OMSetRenderTargetsAndUAVs o_OMSetRenderTargetsAndUAVs = nullptr;
+using PFN_ExecuteCommandList = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11CommandList*, BOOL);
+PFN_Dispatch o_Dispatch = nullptr;
+PFN_ExecuteCommandList o_ExecuteCommandList = nullptr;
+void* hooked_OMSetRenderTargets = nullptr;
+
 // A Vulkan device function, detoured once for the process at the address the device gave
 template <typename T> struct DeviceHook
 {
@@ -198,8 +215,9 @@ bool Lfx2Device::init_d3d11(ID3D11Device* device)
 
     if (device->QueryInterface(__uuidof(IDXGIVkInteropDevice), (void**) &interop) != S_OK || interop == nullptr)
     {
-        LOG_INFO("LatencyFleX 2 needs DXVK for D3D11");
-        return false;
+        // Its context and hooks come with the next present, on the game's thread
+        api = Api::D3D11;
+        return lfx2::Dx11Context::supported();
     }
 
     VkQueue queue = VK_NULL_HANDLE;
@@ -293,7 +311,13 @@ bool Lfx2Device::init_vulkan(VkDevice device)
     return true;
 }
 
-void Lfx2Device::set_active(std::shared_ptr<Lfx2Device> instance) { active_instance.store(std::move(instance)); }
+void Lfx2Device::set_active(std::shared_ptr<Lfx2Device> instance)
+{
+    if (instance == nullptr)
+        dx11_immediate.store(nullptr, std::memory_order_release);
+
+    active_instance.store(std::move(instance));
+}
 
 Lfx2Device::~Lfx2Device() = default;
 
@@ -349,7 +373,11 @@ HRESULT Lfx2Device::set_sleep_mode(bool enabled, uint32_t minimum_interval_us)
 void Lfx2Device::sleep()
 {
     if (sleep_active.load(std::memory_order_acquire))
+    {
+        sleeping.store(true, std::memory_order_release);
         reflex.sleep();
+        sleeping.store(false, std::memory_order_release);
+    }
 }
 
 void Lfx2Device::notify_present()
@@ -375,21 +403,29 @@ void Lfx2Device::set_marker(uint64_t frame_id, uint32_t marker)
     // The game marks its present right before it calls it, the frame's GPU work ends there. The presents themselves
     // can come later and more than once: the game's own DLSSG paces them from its thread, into the next frame's
     // submissions.
-    if (api == Api::Vulkan && marker == MARKER_PRESENT_START)
+    if ((api == Api::Vulkan || api == Api::D3D11) && marker == MARKER_PRESENT_START)
     {
-        std::scoped_lock guard(lock);
-        vk_present_marked = true;
+        std::unique_lock guard(lock, std::defer_lock);
 
-        if (vk_frame != nullptr)
+        // D3D11's ends in the present, the marker can come from another thread
+        if (api == Api::Vulkan)
         {
-            vk->end_frame(vk_frame);
-            vk_frame.reset();
+            guard.lock();
+
+            if (open_frame != nullptr)
+            {
+                vk->end_frame(open_frame);
+                open_frame.reset();
+            }
         }
+
+        std::scoped_lock pending_guard(pending_mutex);
+        vk_present_marked = true;
 
         // The next submission starts the frame after this one. Frames up to it that no submission took would have
         // every later frame take the GPU work of a newer one.
-        while (!vk_pending_frames.empty() && vk_pending_frames.front().first <= frame_id)
-            vk_pending_frames.pop_front();
+        while (!pending_frames.empty() && pending_frames.front().first <= frame_id)
+            pending_frames.pop_front();
     }
 
     // The thread that submits the frame's work between its render submit markers shows which queue is the game's
@@ -429,12 +465,12 @@ void Lfx2Device::set_marker(uint64_t frame_id, uint32_t marker)
     // submits the frame's work later from its own thread
     if (marker == MARKER_RENDERSUBMIT_START)
     {
-        std::scoped_lock guard(lock);
-        vk_pending_frames.emplace_back(frame_id, std::move(frame));
+        std::scoped_lock pending_guard(pending_mutex);
+        pending_frames.emplace_back(frame_id, std::move(frame));
 
         // Frames that never reach a present (loading screens) don't hold up the later ones
-        while (vk_pending_frames.size() > 4)
-            vk_pending_frames.pop_front();
+        while (pending_frames.size() > 4)
+            pending_frames.pop_front();
     }
 }
 
@@ -455,7 +491,8 @@ void Lfx2Device::swapchain_present()
         std::scoped_lock guard(self->lock);
         self->log_stats();
     }
-    else if (State::Instance().swapchainInteropApi == SwapchainInteropApi::Dx11wDx12 && self->uses_implicit_frames())
+    else if (self->api == Api::D3D11Vulkan && State::Instance().swapchainInteropApi == SwapchainInteropApi::Dx11wDx12 &&
+             self->uses_implicit_frames())
     {
         // DXVK doesn't present when OptiScaler presents the D3D11 frames through D3D12, the frames are paced
         // without their GPU time then
@@ -463,6 +500,15 @@ void Lfx2Device::swapchain_present()
     }
 
     self->notify_present();
+}
+
+void Lfx2Device::interop_present()
+{
+    if (auto self = active_instance.load();
+        self != nullptr && (self->api == Api::D3D11 || self->api == Api::D3D11Vulkan))
+    {
+        self->notify_present();
+    }
 }
 
 void Lfx2Device::swapchain_changed()
@@ -520,6 +566,10 @@ void Lfx2Device::log_stats()
     auto gpuSpanNs = take(s.gpu_span_ns);
     auto totalNs = take(s.total_ns);
 
+    std::unique_lock pending_guard(pending_mutex);
+    auto pending = pending_frames.size();
+    pending_guard.unlock();
+
     LOG_DEBUG("LatencyFleX 2 stats: enabled {}, explicit {}, frames {}, sleeps {} (skipped {}) avg {:.2f} ms, "
               "timed frames {} (untimed {}), submissions {} (in frames {}), avg GPU {:.2f} ms, active {:.2f} ms, "
               "queue delay {:.2f} ms, predicted {:.2f} ms, reference delay {:.2f} ms, error {:.2f} ms, in flight {}, "
@@ -527,7 +577,7 @@ void Lfx2Device::log_stats()
               reflex.is_enabled(), !uses_implicit_frames(), take(s.frames_started), sleeps, take(s.sleeps_skipped),
               ms(sleepNs, sleeps), timed, take(s.frames_untimed), take(s.submissions), take(s.frame_submissions),
               ms(gpuNs, timed), ms(activeNs, timed), ms(delayNs, timed), s.predicted_duration.load() / 1e6,
-              s.reference_delay.load() / 1e6, s.error.load() / 1e6, s.in_flight.load(), vk_pending_frames.size());
+              s.reference_delay.load() / 1e6, s.error.load() / 1e6, s.in_flight.load(), pending);
 
     LOG_DEBUG("LatencyFleX 2 stages: GPU idle {:.2f} ms, submission delay first {:.2f} ms, longest {:.2f} ms, retired "
               "frames {}, "
@@ -566,6 +616,204 @@ void Lfx2Device::mark_out_of_band(ID3D12CommandQueue* queue)
         std::unique_lock guard(self->queue_mutex);
         self->frame_queues.erase(queue);
     }
+}
+
+// The oldest frame whose work can start, nullptr without one
+lfx2::FramePtr Lfx2Device::take_started_frame_locked()
+{
+    if (uses_implicit_frames())
+        return reflex.implicit_context().dequeue(false);
+
+    std::scoped_lock pending_guard(pending_mutex);
+
+    if (pending_frames.empty())
+        return nullptr;
+
+    auto frame = std::move(pending_frames.front().second);
+    pending_frames.pop_front();
+    return frame;
+}
+
+// Native D3D11
+
+void Lfx2Device::dx11_use_device_locked(ID3D11Device* device)
+{
+    // Also when it fails, not again every present
+    dx11_device = device;
+    dx11_immediate.store(nullptr, std::memory_order_release);
+    dx11 = lfx2::Dx11Context::create(device);
+
+    if (dx11 == nullptr)
+    {
+        LOG_ERROR("LatencyFleX 2: can't time the D3D11 device, pacing without GPU times");
+        return;
+    }
+
+    auto immediate = dx11->immediate_context();
+    auto vtable = *(void***) immediate;
+    std::scoped_lock guard(hook_mutex);
+
+    if (hooked_OMSetRenderTargets == nullptr)
+    {
+        o_OMSetRenderTargets = (PFN_OMSetRenderTargets) vtable[33];
+        o_OMSetRenderTargetsAndUAVs = (PFN_OMSetRenderTargetsAndUAVs) vtable[34];
+        o_Dispatch = (PFN_Dispatch) vtable[41];
+        o_ExecuteCommandList = (PFN_ExecuteCommandList) vtable[58];
+
+        if (!detour(o_OMSetRenderTargets, (void*) &hkOMSetRenderTargets, "OMSetRenderTargets"))
+            return;
+
+        detour(o_OMSetRenderTargetsAndUAVs, (void*) &hkOMSetRenderTargetsAndUAVs,
+               "OMSetRenderTargetsAndUnorderedAccessViews");
+        detour(o_Dispatch, (void*) &hkDispatch, "Dispatch");
+        detour(o_ExecuteCommandList, (void*) &hkExecuteCommandList, "ExecuteCommandList");
+        hooked_OMSetRenderTargets = vtable[33];
+    }
+    else if (hooked_OMSetRenderTargets != vtable[33])
+    {
+        LOG_WARN("LatencyFleX 2: another D3D11 context implementation is hooked, pacing without GPU times");
+        return;
+    }
+
+    dx11_immediate.store(immediate, std::memory_order_release);
+    LOG_INFO("LatencyFleX 2: timing D3D11 commands");
+}
+
+bool Lfx2Device::dx11_present_begin(IUnknown* device)
+{
+    auto self = active_instance.load();
+
+    if (self == nullptr || self->api != Api::D3D11 || !self->is_tracking() || device == nullptr)
+        return false;
+
+    Microsoft::WRL::ComPtr<ID3D11Device> device11;
+
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device11))))
+        return false;
+
+    std::scoped_lock guard(self->lock);
+    self->dx11_presenting = true;
+
+    if (self->dx11_device != device11.Get())
+    {
+        self->open_frame.reset();
+        self->dx11_use_device_locked(device11.Get());
+    }
+
+    // Without a command seen since the last present its frame is paced without GPU times
+    if (self->open_frame == nullptr)
+    {
+        if (self->uses_implicit_frames())
+            self->reflex.implicit_context().dequeue(true);
+        else if (!self->vk_present_marked)
+            self->take_started_frame_locked();
+    }
+
+    if (self->open_frame != nullptr)
+    {
+        self->dx11->end_frame(self->open_frame);
+        self->open_frame.reset();
+    }
+
+    if (self->dx11 != nullptr)
+        self->dx11->poll();
+
+    self->log_stats();
+    return true;
+}
+
+void Lfx2Device::dx11_release()
+{
+    // Goes last, the device can go with it
+    std::unique_ptr<lfx2::Dx11Context> released;
+
+    if (auto self = active_instance.load(); self != nullptr && self->api == Api::D3D11)
+    {
+        std::scoped_lock guard(self->lock);
+        dx11_immediate.store(nullptr, std::memory_order_release);
+        self->open_frame.reset();
+        self->dx11_device = nullptr;
+        released = std::move(self->dx11);
+    }
+}
+
+void Lfx2Device::dx11_present_end()
+{
+    auto self = active_instance.load();
+
+    if (self == nullptr || self->api != Api::D3D11)
+        return;
+
+    std::scoped_lock guard(self->lock);
+    self->dx11_presenting = false;
+
+    if (self->dx11 != nullptr)
+        self->dx11->end_present();
+}
+
+void Lfx2Device::dx11_command()
+{
+    constexpr lfx2::Timestamp POLL_INTERVAL = 250'000;
+
+    // Never waits: this thread can hold the context's own lock, which the lock's owner may need. The next command does.
+    std::unique_lock guard(lock, std::try_to_lock);
+
+    if (!guard.owns_lock() || dx11 == nullptr || dx11_presenting || !is_tracking())
+        return;
+
+    // An implicit frame is queued before its sleep, the sleep would count as its work
+    bool asleep = uses_implicit_frames() && sleeping.load(std::memory_order_acquire) &&
+                  reflex.implicit_context().queued_frames() <= 1;
+
+    if (open_frame == nullptr && !asleep && (open_frame = take_started_frame_locked()) != nullptr)
+        dx11->begin_frame(open_frame);
+
+    // The sooner a frame's times are known, the closer the next ones follow them
+    if (auto now = lfx2::timestamp_now(); now - dx11_polled > POLL_INTERVAL)
+    {
+        dx11_polled = now;
+        dx11->poll();
+    }
+}
+
+void STDMETHODCALLTYPE Lfx2Device::hkOMSetRenderTargets(ID3D11DeviceContext* context, UINT count,
+                                                        ID3D11RenderTargetView* const* targets,
+                                                        ID3D11DepthStencilView* depth)
+{
+    dx11_before_command(context);
+    o_OMSetRenderTargets(context, count, targets, depth);
+}
+
+void STDMETHODCALLTYPE Lfx2Device::hkOMSetRenderTargetsAndUAVs(ID3D11DeviceContext* context, UINT count,
+                                                               ID3D11RenderTargetView* const* targets,
+                                                               ID3D11DepthStencilView* depth, UINT uav_start,
+                                                               UINT uav_count, ID3D11UnorderedAccessView* const* uavs,
+                                                               const UINT* initial_counts)
+{
+    dx11_before_command(context);
+    o_OMSetRenderTargetsAndUAVs(context, count, targets, depth, uav_start, uav_count, uavs, initial_counts);
+}
+
+void STDMETHODCALLTYPE Lfx2Device::hkDispatch(ID3D11DeviceContext* context, UINT x, UINT y, UINT z)
+{
+    dx11_before_command(context);
+    o_Dispatch(context, x, y, z);
+}
+
+void STDMETHODCALLTYPE Lfx2Device::hkExecuteCommandList(ID3D11DeviceContext* context, ID3D11CommandList* list,
+                                                        BOOL restore_state)
+{
+    dx11_before_command(context);
+    o_ExecuteCommandList(context, list, restore_state);
+}
+
+void Lfx2Device::dx11_before_command(ID3D11DeviceContext* context)
+{
+    if (context != dx11_immediate.load(std::memory_order_acquire))
+        return;
+
+    if (auto self = active_instance.load(); self != nullptr && self->api == Api::D3D11)
+        self->dx11_command();
 }
 
 // D3D12
@@ -752,37 +1000,27 @@ void Lfx2Device::vk_count_submit(VkQueue queue, uint32_t command_buffers)
 
 void Lfx2Device::vk_begin_frame_locked()
 {
-    if (vk_frame != nullptr)
+    if (open_frame != nullptr)
         return;
 
-    if (uses_implicit_frames())
-    {
-        vk_frame = reflex.implicit_context().dequeue(false);
-    }
-    else if (!vk_pending_frames.empty())
-    {
-        vk_frame = std::move(vk_pending_frames.front().second);
-        vk_pending_frames.pop_front();
-    }
-
-    if (vk_frame != nullptr)
-        vk->begin_frame(vk_frame);
+    if ((open_frame = take_started_frame_locked()) != nullptr)
+        vk->begin_frame(open_frame);
 }
 
 void Lfx2Device::vk_end_frame()
 {
     std::scoped_lock guard(lock);
 
-    if (vk_frame == nullptr && uses_implicit_frames())
+    if (open_frame == nullptr && uses_implicit_frames())
     {
-        if ((vk_frame = reflex.implicit_context().dequeue(true)))
-            vk->begin_frame(vk_frame);
+        if ((open_frame = reflex.implicit_context().dequeue(true)))
+            vk->begin_frame(open_frame);
     }
 
-    if (vk_frame != nullptr)
+    if (open_frame != nullptr)
     {
-        vk->end_frame(vk_frame);
-        vk_frame.reset();
+        vk->end_frame(open_frame);
+        open_frame.reset();
     }
 }
 
@@ -855,11 +1093,7 @@ void Lfx2Device::vk_game_present_locked()
     // Without the context the frames are paced without their GPU times, nothing takes them at a submission
     if (vk == nullptr)
     {
-        if (uses_implicit_frames())
-            reflex.implicit_context().dequeue(false);
-        else if (!vk_pending_frames.empty())
-            vk_pending_frames.pop_front();
-
+        take_started_frame_locked();
         return;
     }
 
@@ -871,10 +1105,10 @@ void Lfx2Device::vk_game_present_locked()
     // once per game frame. Implicit frames don't pile up without the critical dequeue: the game submits work for
     // each of its frames, and the first submission after a present takes the oldest queued one. One without any
     // work leaves the queue a frame behind, the next one's submissions take it. More than 16 queued reset it.
-    if (vk_frame != nullptr)
+    if (open_frame != nullptr)
     {
-        vk->end_frame(vk_frame);
-        vk_frame.reset();
+        vk->end_frame(open_frame);
+        open_frame.reset();
     }
 }
 
@@ -904,10 +1138,10 @@ void Lfx2Device::vk_use_queue_locked(VkQueue queue, bool marked)
     // The old context waits for the submissions it handed out
     tracking.store(false, std::memory_order_release);
 
-    if (vk_frame != nullptr)
+    if (open_frame != nullptr)
     {
-        vk->end_frame(vk_frame);
-        vk_frame.reset();
+        vk->end_frame(open_frame);
+        open_frame.reset();
     }
 
     vk = std::move(context);

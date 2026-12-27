@@ -210,9 +210,9 @@ const char* InputCommon::output_unavailable(LowLatencyMode output, API api)
                        : "Needs timeline semaphores and calibrated timestamps on the game's device";
         }
 
-        // D3D11 is timed through DXVK's Vulkan device, D3D12 on any D3D12
-        if (api == API::DX11 && !IdentifyGpu::getPrimaryGpu().dxgiIsDxvk)
-            return "D3D11 needs DXVK";
+        // D3D11 is timed through DXVK's Vulkan device or with its own queries, D3D12 on any D3D12
+        if (api == API::DX11 && !IdentifyGpu::getPrimaryGpu().dxgiIsDxvk && !lfx2::Dx11Context::supported())
+            return "D3D11 needs a newer Windows or DXVK";
     }
 
     return nullptr;

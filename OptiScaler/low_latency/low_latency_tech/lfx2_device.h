@@ -18,6 +18,8 @@
 // - D3D12: ExecuteCommandLists is hooked to put LatencyFleX 2's timestamp command lists around the frame's work.
 // - D3D11 on DXVK: DXVK's Vulkan queue submissions are hooked with LatencyFleX 2's Vulkan timing, and its presents
 //   split the GPU work into frames.
+// - Native D3D11: timestamp queries around the frame's commands on the immediate context, from its first command after
+//   a present to the next one.
 // - Native Vulkan: the same timing on the queue the game submits its frames to, its presents come from OptiScaler's
 // Vulkan
 //   hooks (vk_game_present), the ones that reach the driver with frame generation's too (vk_driver_present).
@@ -25,7 +27,7 @@
 class Lfx2Device
 {
   public:
-    // For the game's D3D12 device, or its D3D11 device on DXVK. nullptr when that isn't possible.
+    // For the game's D3D12 or D3D11 device. nullptr when that isn't possible.
     static std::shared_ptr<Lfx2Device> create(IUnknown* device);
     // For a native Vulkan device the game created through OptiScaler's hooks. nullptr when that isn't possible.
     static std::shared_ptr<Lfx2Device> create(VkDevice device);
@@ -46,6 +48,28 @@ class Lfx2Device
     // From OptiScaler's swapchain: a present of the game's DXGI swapchain (not DXGI_PRESENT_TEST), and its resize
     static void swapchain_present();
     static void swapchain_changed();
+    // A present of the D3D12 swapchain that shows a D3D11 game's frames, frame generation's included
+    static void interop_present();
+    // The game's swapchain is released, its D3D11 device may go next: gives up every reference to it
+    static void dx11_release();
+
+    // Around the game's own present of a native D3D11 device, on its thread: ends the frame's GPU work. The commands
+    // in between (overlays) don't start the next one. Nothing for a nullptr or another device.
+    class Dx11PresentScope
+    {
+        bool begun;
+
+      public:
+        // Doesn't hold the instance, an output switch inside the present waits for its users
+        explicit Dx11PresentScope(IUnknown* device) : begun(dx11_present_begin(device)) {}
+        ~Dx11PresentScope()
+        {
+            if (begun)
+                dx11_present_end();
+        }
+        Dx11PresentScope(const Dx11PresentScope&) = delete;
+        Dx11PresentScope& operator=(const Dx11PresentScope&) = delete;
+    };
 
     // A queue the game's frame generation set apart (NvAPI_D3D12_NotifyOutOfBandCommandQueue), or the present queue of
     // OptiScaler's FG output
@@ -69,6 +93,7 @@ class Lfx2Device
     bool init_d3d12(ID3D12Device* device12);
     bool init_d3d11(ID3D11Device* device11);
     bool init_vulkan(VkDevice device);
+    lfx2::FramePtr take_started_frame_locked();
 
     bool start_tracking_locked();
     bool is_tracking() const { return tracking.load(std::memory_order_acquire); }
@@ -81,6 +106,24 @@ class Lfx2Device
     void dx12_begin_implicit_frame_locked(bool critical);
     void dx12_end_implicit_frame();
     void dx12_execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists);
+
+    // Native D3D11
+    static bool dx11_present_begin(IUnknown* device);
+    static void dx11_present_end();
+    void dx11_use_device_locked(ID3D11Device* device);
+    void dx11_command();
+    static void dx11_before_command(ID3D11DeviceContext* context);
+    static void STDMETHODCALLTYPE hkOMSetRenderTargets(ID3D11DeviceContext* context, UINT count,
+                                                       ID3D11RenderTargetView* const* targets,
+                                                       ID3D11DepthStencilView* depth);
+    static void STDMETHODCALLTYPE hkOMSetRenderTargetsAndUAVs(ID3D11DeviceContext* context, UINT count,
+                                                              ID3D11RenderTargetView* const* targets,
+                                                              ID3D11DepthStencilView* depth, UINT uav_start,
+                                                              UINT uav_count, ID3D11UnorderedAccessView* const* uavs,
+                                                              const UINT* initial_counts);
+    static void STDMETHODCALLTYPE hkDispatch(ID3D11DeviceContext* context, UINT x, UINT y, UINT z);
+    static void STDMETHODCALLTYPE hkExecuteCommandList(ID3D11DeviceContext* context, ID3D11CommandList* list,
+                                                       BOOL restore_state);
 
     // D3D11 on DXVK and native Vulkan
     bool vk_tracks_queue(VkQueue queue) const;
@@ -109,6 +152,7 @@ class Lfx2Device
     enum class Api
     {
         D3D12,
+        D3D11,
         D3D11Vulkan,
         Vulkan,
     } api = Api::D3D12;
@@ -122,8 +166,23 @@ class Lfx2Device
     std::atomic_bool tracking = false;
     std::atomic_bool implicit = false;
     std::atomic_bool sleep_active = false;
+    std::atomic_bool sleeping = false;
     std::atomic_uint64_t out_of_band_present = 0;
     uint64_t last_present_frame_id = 0;
+
+    // Where presents split the work into frames: D3D11 and Vulkan
+    lfx2::FramePtr open_frame; // The frame the work goes to, until the next present
+    // Explicit frames past their render submit start with their frame ids, oldest first. With a mutex of their own,
+    // taken after lock: a D3D11 command's thread can hold the context's own lock
+    // and lock's owner wait for it.
+    std::mutex pending_mutex;
+    std::deque<std::pair<uint64_t, lfx2::FramePtr>> pending_frames;
+
+    // Native D3D11, comes with the first present
+    std::unique_ptr<lfx2::Dx11Context> dx11;
+    ID3D11Device* dx11_device = nullptr; // Not referenced, only compared
+    bool dx11_presenting = false;
+    lfx2::Timestamp dx11_polled = 0;
 
     // D3D12
     ID3D12Device* device12 = nullptr; // Not referenced, the game's
@@ -143,9 +202,6 @@ class Lfx2Device
     uint32_t vk_queue_family = 0;
     bool vk_synchronization2 = true;
     std::unique_ptr<lfx2::VulkanContext> vk;
-    lfx2::FramePtr vk_frame; // The frame the submissions go to, until the next present
-    // Explicit frames past their render submit start with their frame ids, oldest first
-    std::deque<std::pair<uint64_t, lfx2::FramePtr>> vk_pending_frames;
 
     // Native Vulkan
     std::vector<std::pair<VkQueue, uint32_t>> vk_queues; // The device's, with their families
@@ -159,6 +215,6 @@ class Lfx2Device
     std::atomic<DWORD> vk_marker_thread = 0; // Between a frame's render submit markers
     bool vk_queue_marked = false; // The tracked queue was picked by those, the submission count can't replace it
     lfx2::Timestamp stats_logged = 0;
-    std::vector<VkQueue> vk_untimed_queues; // Their family has no timestamps or can't reset queries
-    bool vk_present_marked = false;         // The game sends present start markers, they end its explicit frames
+    std::vector<VkQueue> vk_untimed_queues;     // Their family has no timestamps or can't reset queries
+    std::atomic_bool vk_present_marked = false; // The game sends present start markers, they end its explicit frames
 };

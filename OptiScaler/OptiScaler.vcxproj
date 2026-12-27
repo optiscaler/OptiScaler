@@ -721,6 +721,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="low_latency\low_latency_tech\ll_latencyflex2.cpp" />
     <ClCompile Include="low_latency\low_latency_tech\lfx2_device.cpp" />
     <ClCompile Include="low_latency\low_latency_tech\lfx2\lfx2.cpp" />
+    <ClCompile Include="low_latency\low_latency_tech\lfx2\lfx2_dx11.cpp" />
     <ClCompile Include="low_latency\low_latency_tech\lfx2\lfx2_dx12.cpp" />
     <ClCompile Include="low_latency\low_latency_tech\lfx2\lfx2_vulkan.cpp" />
     <ClCompile Include="low_latency\low_latency_tech\ll_fps_limiter.cpp" />
