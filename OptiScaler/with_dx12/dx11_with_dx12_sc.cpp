@@ -48,22 +48,26 @@ void SafeCloseHandle(HANDLE& value)
     }
 }
 
-// The game's scRGB (linear, BT.709 primaries, 1.0 = 80 nits) as HDR10 (BT.2020 primaries, ST.2084 curve over
-// 0 to 10000 nits), for the FG swapchain's R10G10B10A2 buffers in DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
-constexpr char kHdr10EncodeShader[] = R"(
+// The convert pass, where a plain copy can't take the game's frame to the FG swapchain:
+// - the game's scRGB (linear, BT.709 primaries, 1.0 = 80 nits) as HDR10 (BT.2020 primaries, ST.2084 curve over
+//   0 to 10000 nits), for the FG swapchain's R10G10B10A2 buffers in DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+// - the game's frame stretched over a FG swapchain that keeps the window's size (OptiFgOption_OutputAtWindow).
+// The target's declaration goes first (kUnormTarget or kFloatTarget, by the FG swapchain's format).
+constexpr char kUnormTarget[] = "RWTexture2D<unorm float4> target : register(u0);\n";
+constexpr char kFloatTarget[] = "RWTexture2D<float4> target : register(u0);\n";
+constexpr char kConvertShader[] = R"(
 Texture2D<float4> scene : register(t0);
-RWTexture2D<unorm float4> target : register(u0);
+SamplerState linearClamp : register(s0);
 
-[numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID)
+cbuffer Convert : register(b0)
 {
-    uint width, height;
-    target.GetDimensions(width, height);
+    float2 invTarget; // one target pixel in the scene's uv
+    uint encodeHdr10;
+    uint stretch;
+};
 
-    if (id.x >= width || id.y >= height)
-        return;
-
-    const float3 bt709 = scene.Load(int3(id.xy, 0)).rgb;
+float3 Hdr10(float3 bt709)
+{
     const float3x3 toBt2020 = { 0.6274040, 0.3292820, 0.0433136,
                                 0.0690970, 0.9195400, 0.0113612,
                                 0.0163916, 0.0880132, 0.8955950 };
@@ -76,9 +80,62 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float c3 = 2392.0 / 4096.0 * 32.0;
     const float3 y = pow(saturate(nits / 10000.0), m1);
 
-    target[id.xy] = float4(pow((c1 + c2 * y) / (1.0 + c3 * y), m2), 1.0);
+    return pow((c1 + c2 * y) / (1.0 + c3 * y), m2);
+}
+
+[numthreads(8, 8, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    uint width, height;
+    target.GetDimensions(width, height);
+
+    if (id.x >= width || id.y >= height)
+        return;
+
+    float4 color = stretch != 0 ? scene.SampleLevel(linearClamp, (float2(id.xy) + 0.5) * invTarget, 0)
+                                : scene.Load(int3(id.xy, 0));
+
+    if (encodeHdr10 != 0)
+        color = float4(Hdr10(color.rgb), 1.0);
+
+    target[id.xy] = color;
 }
 )";
+
+struct ConvertConstants
+{
+    float invTargetX;
+    float invTargetY;
+    UINT encodeHdr10;
+    UINT stretch;
+};
+
+// A shader reads an sRGB backbuffer's copy through a UNORM view (the bytes as they are, as the plain copy takes them)
+DXGI_FORMAT TypelessOf(DXGI_FORMAT format)
+{
+    switch (format)
+    {
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        return DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        return DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    default:
+        return format;
+    }
+}
+
+DXGI_FORMAT ReadViewOf(DXGI_FORMAT format)
+{
+    switch (format)
+    {
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        return DXGI_FORMAT_B8G8R8A8_UNORM;
+    default:
+        return format;
+    }
+}
 
 bool WaitForQueueIdle(ID3D12CommandQueue* queue, ID3D12Fence* fence, HANDLE fenceEvent, UINT64& fenceValue)
 {
@@ -285,6 +342,9 @@ Dx11wDx12SC::~Dx11wDx12SC()
     MenuOverlayDx::CleanupRenderTarget(true, _handle);
     _ReleaseInteropObjects();
     SafeRelease(_hdr10Shader);
+    SafeRelease(_floatShader);
+    SafeRelease(_convertConstants);
+    SafeRelease(_convertSampler);
 
     SafeRelease(_real4);
     SafeRelease(_real3);
@@ -516,9 +576,10 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
         State::Instance().currentFGSwapchain == _fgSwapChain && !FGHooks::IsDx12InteropPresentSC(_fgSwapChain);
 
     // Has to be on the game's thread, FG's present thread can't use the immediate context.
-    // Native D3D12 upscalers can also run on an interop swapchain, they aren't read with the context
+    // Native D3D12 upscalers can also run on an interop swapchain, they aren't read with the context.
+    // The plugin FG input's is one, it runs on the FG queue
     if (_dx11Context != nullptr)
-        UpscalerInstances::ReadGpuTimes(nullptr, _dx11Context);
+        UpscalerInstances::ReadGpuTimes(PluginInputs::Queue(), _dx11Context);
 
     // The game-facing DX11 swapchain is never presented in this wrapper.
     // For a plain external DX12 presenter, draw Opti's overlay here.
@@ -618,13 +679,19 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::ResizeBuffers(UINT BufferCount, UINT Widt
     if (!PrepareFGResize(_fgSwapChain, fgBufferCount, fgFormat, fgFlags))
         return DXGI_ERROR_INVALID_CALL;
 
+    // The plugin FG input may keep the FG swapchain at the window's size while the game renders smaller
+    UINT fgWidth = Width;
+    UINT fgHeight = Height;
+    DxgiFactoryHooks::OutputAtWindow(_dx11Device, _handle, fgFormat != DXGI_FORMAT_UNKNOWN ? fgFormat : _fgBufferFormat,
+                                     fgWidth, fgHeight);
+
     // Flip model presents fail after a fullscreen change until the buffers are resized, DXGI can change it on its own
     BOOL fgFullscreen = FALSE;
     if (_fgSwapChain != nullptr)
         _fgSwapChain->GetFullscreenState(&fgFullscreen, nullptr);
 
-    const bool skipFgResize =
-        fgFullscreen == _fgResizedFullscreen && IsSame(_fgSwapChain, fgBufferCount, Width, Height, fgFormat, fgFlags);
+    const bool skipFgResize = fgFullscreen == _fgResizedFullscreen &&
+                              IsSame(_fgSwapChain, fgBufferCount, fgWidth, fgHeight, fgFormat, fgFlags);
     const bool synchronizeXeFGPresent = skipFgResize && State::Instance().activeFgOutput == FGOutput::XeFG &&
                                         State::Instance().swapchainInteropApi == SwapchainInteropApi::Dx11wDx12;
 
@@ -668,7 +735,7 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::ResizeBuffers(UINT BufferCount, UINT Widt
         }
         else
         {
-            fgResult = _fgSwapChain->ResizeBuffers(fgBufferCount, Width, Height, fgFormat, fgFlags);
+            fgResult = _fgSwapChain->ResizeBuffers(fgBufferCount, fgWidth, fgHeight, fgFormat, fgFlags);
         }
     }
 
@@ -914,13 +981,19 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::ResizeBuffers1(UINT BufferCount, UINT Wid
     if (!PrepareFGResize(_fgSwapChain, fgBufferCount, fgFormat, fgFlags))
         return DXGI_ERROR_INVALID_CALL;
 
+    // The plugin FG input may keep the FG swapchain at the window's size while the game renders smaller
+    UINT fgWidth = Width;
+    UINT fgHeight = Height;
+    DxgiFactoryHooks::OutputAtWindow(_dx11Device, _handle, fgFormat != DXGI_FORMAT_UNKNOWN ? fgFormat : _fgBufferFormat,
+                                     fgWidth, fgHeight);
+
     // Flip model presents fail after a fullscreen change until the buffers are resized, DXGI can change it on its own
     BOOL fgFullscreen = FALSE;
     if (_fgSwapChain != nullptr)
         _fgSwapChain->GetFullscreenState(&fgFullscreen, nullptr);
 
-    const bool skipFgResize =
-        fgFullscreen == _fgResizedFullscreen && IsSame(_fgSwapChain, fgBufferCount, Width, Height, fgFormat, fgFlags);
+    const bool skipFgResize = fgFullscreen == _fgResizedFullscreen &&
+                              IsSame(_fgSwapChain, fgBufferCount, fgWidth, fgHeight, fgFormat, fgFlags);
     const bool synchronizeXeFGPresent = skipFgResize && State::Instance().activeFgOutput == FGOutput::XeFG &&
                                         State::Instance().swapchainInteropApi == SwapchainInteropApi::Dx11wDx12;
 
@@ -965,7 +1038,7 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::ResizeBuffers1(UINT BufferCount, UINT Wid
         }
         else
         {
-            fgResult = _fgSwapChain->ResizeBuffers(fgBufferCount, Width, Height, fgFormat, fgFlags);
+            fgResult = _fgSwapChain->ResizeBuffers(fgBufferCount, fgWidth, fgHeight, fgFormat, fgFlags);
         }
     }
 
@@ -1221,12 +1294,21 @@ bool Dx11wDx12SC::_RequestSharedBackBuffer(UINT index)
         desc.CPUAccessFlags = 0;
         desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
-        // Written by the HDR10 pass in the FG swapchain's format, the DX12 copy takes it as is
-        const bool hdr10 = _ConvertsToHdr10();
+        // Written by the convert pass in the FG swapchain's format and size, the DX12 copy takes it as is
+        const bool hdr10 = _Converts();
         if (hdr10)
         {
             desc.Format = _fgBufferFormat;
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.SampleDesc = { 1, 0 };
+
+            if (_Scaled())
+            {
+                desc.Width = _fgWidth;
+                desc.Height = _fgHeight;
+            }
         }
 
         result = _dx11Device->CreateTexture2D(&desc, nullptr, &_sharedDx11BackBufferCopies[_currentFakeIndex]);
@@ -1310,17 +1392,17 @@ bool Dx11wDx12SC::_CopyDx11BackBufferToShared(UINT index)
     const bool hdr10Copy = _currentFakeIndex < _hdr10Targets.size() && _hdr10Targets[_currentFakeIndex] != nullptr;
     bool copied = false;
 
-    if (hdr10Copy != _ConvertsToHdr10())
+    if (hdr10Copy != _Converts())
     {
-        // The DX12 copy needs the FG swapchain's format, a frame copied the other way would be invalid
+        // The DX12 copy needs the FG swapchain's format and size, a frame copied the other way would be invalid
         if (!_hdr10Refused)
             LOG_ERROR("shadow copy {} was made {}", _currentFakeIndex,
-                      hdr10Copy ? "for HDR10 encoding" : "for a plain copy");
+                      hdr10Copy ? "for the convert pass" : "for a plain copy");
 
         _hdr10Refused = true;
     }
     else if (hdr10Copy)
-        copied = _EncodeHdr10(sourceTexture, _currentFakeIndex);
+        copied = _ConvertFrame(sourceTexture, _currentFakeIndex);
     else
     {
         _dx11Context->CopyResource(_sharedDx11BackBufferCopies[_currentFakeIndex], sourceTexture);
@@ -1619,6 +1701,20 @@ void Dx11wDx12SC::_RefreshCachedSwapchainDesc()
     _bufferFormat = ResolveBufferFormat(_real, _real1);
     _fgBufferFormat = ResolveBufferFormat(_fgSwapChain, nullptr);
     _currentFakeIndex = _bufferCount > 0 ? _currentFakeIndex % _bufferCount : 0;
+
+    DXGI_SWAP_CHAIN_DESC realDesc {}, fgDesc {};
+    const bool known = _real != nullptr && _fgSwapChain != nullptr && SUCCEEDED(_real->GetDesc(&realDesc)) &&
+                       SUCCEEDED(_fgSwapChain->GetDesc(&fgDesc));
+    _gameWidth = known ? realDesc.BufferDesc.Width : 0;
+    _gameHeight = known ? realDesc.BufferDesc.Height : 0;
+    _fgWidth = known ? fgDesc.BufferDesc.Width : 0;
+    _fgHeight = known ? fgDesc.BufferDesc.Height : 0;
+
+    if (_Scaled())
+        LOG_INFO("Dx11wDx12SC {}: the game's {}x{} frames are stretched over the {}x{} FG swapchain", _id, _gameWidth,
+                 _gameHeight, _fgWidth, _fgHeight);
+
+    _scaledAnnounced = false;
 }
 
 // Game recreates its views before the next present, resource tracking and hudfix filter them by swapchain size.
@@ -1649,6 +1745,14 @@ bool Dx11wDx12SC::_ConvertsToHdr10() const
 {
     return _bufferFormat == DXGI_FORMAT_R16G16B16A16_FLOAT && _fgBufferFormat == DXGI_FORMAT_R10G10B10A2_UNORM;
 }
+
+bool Dx11wDx12SC::_Scaled() const
+{
+    return _gameWidth != 0 && _gameHeight != 0 && _fgWidth != 0 && _fgHeight != 0 &&
+           (_gameWidth != _fgWidth || _gameHeight != _fgHeight);
+}
+
+bool Dx11wDx12SC::_Converts() const { return _ConvertsToHdr10() || _Scaled(); }
 
 std::optional<DXGI_COLOR_SPACE_TYPE> Dx11wDx12SC::_FgColorSpace() const
 {
@@ -1692,7 +1796,7 @@ void Dx11wDx12SC::_ReleaseHdr10Targets()
         SafeRelease(view);
 }
 
-bool Dx11wDx12SC::_EncodeHdr10(ID3D11Texture2D* source, UINT slot)
+bool Dx11wDx12SC::_ConvertFrame(ID3D11Texture2D* source, UINT slot)
 {
     if (source == nullptr || _dx11Device == nullptr || _dx11Context == nullptr || slot >= _hdr10Targets.size() ||
         _hdr10Targets[slot] == nullptr)
@@ -1700,24 +1804,51 @@ bool Dx11wDx12SC::_EncodeHdr10(ID3D11Texture2D* source, UINT slot)
         return false;
     }
 
-    if (_hdr10Shader == nullptr)
+    // A float target (FP16 kept and stretched) takes the float variant, every other FG format the unorm one
+    const bool floatTarget = _fgBufferFormat == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    ID3D11ComputeShader*& shader = floatTarget ? _floatShader : _hdr10Shader;
+
+    if (shader == nullptr || _convertConstants == nullptr || _convertSampler == nullptr)
     {
         // A failed compile would fail every frame the same way
         if (_hdr10ShaderFailed)
             return false;
 
+        const std::string code = std::string(floatTarget ? kFloatTarget : kUnormTarget) + kConvertShader;
         ComPtr<ID3DBlob> blob;
-        blob.Attach(CompileShader(kHdr10EncodeShader, "CSMain", "cs_5_0"));
+        if (shader == nullptr)
+            blob.Attach(CompileShader(code.c_str(), "CSMain", "cs_5_0"));
 
-        auto result = blob != nullptr ? _dx11Device->CreateComputeShader(blob->GetBufferPointer(),
-                                                                         blob->GetBufferSize(), nullptr, &_hdr10Shader)
-                                      : E_FAIL;
+        auto result = shader != nullptr ? S_OK
+                      : blob != nullptr ? _dx11Device->CreateComputeShader(blob->GetBufferPointer(),
+                                                                           blob->GetBufferSize(), nullptr, &shader)
+                                        : E_FAIL;
 
-        if (FAILED(result) || _hdr10Shader == nullptr)
+        if (SUCCEEDED(result) && _convertConstants == nullptr)
         {
-            LOG_ERROR("HDR10 encode shader failed: {:X}", (UINT) result);
+            D3D11_BUFFER_DESC constantsDesc = {};
+            constantsDesc.ByteWidth = sizeof(ConvertConstants);
+            constantsDesc.Usage = D3D11_USAGE_DEFAULT;
+            constantsDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            result = _dx11Device->CreateBuffer(&constantsDesc, nullptr, &_convertConstants);
+        }
+
+        if (SUCCEEDED(result) && _convertSampler == nullptr)
+        {
+            D3D11_SAMPLER_DESC samplerDesc = {};
+            samplerDesc.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+            samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+            samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+            samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+            samplerDesc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+            samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
+            result = _dx11Device->CreateSamplerState(&samplerDesc, &_convertSampler);
+        }
+
+        if (FAILED(result) || shader == nullptr || _convertConstants == nullptr || _convertSampler == nullptr)
+        {
+            LOG_ERROR("Convert pass ({} target) failed: {:X}", floatTarget ? "float" : "unorm", (UINT) result);
             _hdr10ShaderFailed = true;
-            _hdr10Shader = nullptr;
             return false;
         }
     }
@@ -1725,13 +1856,23 @@ bool Dx11wDx12SC::_EncodeHdr10(ID3D11Texture2D* source, UINT slot)
     D3D11_TEXTURE2D_DESC sourceDesc = {};
     source->GetDesc(&sourceDesc);
 
+    if (sourceDesc.SampleDesc.Count > 1)
+    {
+        if (!_hdr10Refused)
+            LOG_ERROR("Convert pass: the game's backbuffer is multisampled ({}x), the frame isn't converted",
+                      sourceDesc.SampleDesc.Count);
+
+        _hdr10Refused = true;
+        return false;
+    }
+
     if (_hdr10Source != nullptr)
     {
         D3D11_TEXTURE2D_DESC copyDesc = {};
         _hdr10Source->GetDesc(&copyDesc);
 
         if (copyDesc.Width != sourceDesc.Width || copyDesc.Height != sourceDesc.Height ||
-            copyDesc.Format != sourceDesc.Format)
+            copyDesc.Format != TypelessOf(sourceDesc.Format))
         {
             SafeRelease(_hdr10SourceView);
             SafeRelease(_hdr10Source);
@@ -1742,6 +1883,7 @@ bool Dx11wDx12SC::_EncodeHdr10(ID3D11Texture2D* source, UINT slot)
     if (_hdr10Source == nullptr)
     {
         D3D11_TEXTURE2D_DESC copyDesc = sourceDesc;
+        copyDesc.Format = TypelessOf(sourceDesc.Format);
         copyDesc.MipLevels = 1;
         copyDesc.ArraySize = 1;
         copyDesc.Usage = D3D11_USAGE_DEFAULT;
@@ -1751,8 +1893,13 @@ bool Dx11wDx12SC::_EncodeHdr10(ID3D11Texture2D* source, UINT slot)
 
         auto result = _dx11Device->CreateTexture2D(&copyDesc, nullptr, &_hdr10Source);
 
+        D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc = {};
+        viewDesc.Format = ReadViewOf(sourceDesc.Format);
+        viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        viewDesc.Texture2D.MipLevels = 1;
+
         if (SUCCEEDED(result))
-            result = _dx11Device->CreateShaderResourceView(_hdr10Source, nullptr, &_hdr10SourceView);
+            result = _dx11Device->CreateShaderResourceView(_hdr10Source, &viewDesc, &_hdr10SourceView);
 
         if (FAILED(result) || _hdr10Source == nullptr || _hdr10SourceView == nullptr)
         {
@@ -1766,27 +1913,45 @@ bool Dx11wDx12SC::_EncodeHdr10(ID3D11Texture2D* source, UINT slot)
 
     _dx11Context->CopyResource(_hdr10Source, source);
 
+    // The target is the slot's shared copy: the FG swapchain's size
+    const bool stretch = _Scaled();
+    const UINT targetWidth = stretch ? _fgWidth : sourceDesc.Width;
+    const UINT targetHeight = stretch ? _fgHeight : sourceDesc.Height;
+    const ConvertConstants constants { 1.0f / static_cast<float>(targetWidth), 1.0f / static_cast<float>(targetHeight),
+                                       _ConvertsToHdr10() ? 1u : 0u, stretch ? 1u : 0u };
+    _dx11Context->UpdateSubresource(_convertConstants, 0, nullptr, &constants, 0, 0);
+
     // The game's compute bindings are put back after the pass
     ID3D11ComputeShader* previousShader = nullptr;
     ID3D11ClassInstance* previousInstances[D3D11_SHADER_MAX_INTERFACES] = {};
     UINT previousInstanceCount = D3D11_SHADER_MAX_INTERFACES;
     ID3D11ShaderResourceView* previousView = nullptr;
     ID3D11UnorderedAccessView* previousTarget = nullptr;
+    ID3D11Buffer* previousConstants = nullptr;
+    ID3D11SamplerState* previousSampler = nullptr;
 
     _dx11Context->CSGetShader(&previousShader, previousInstances, &previousInstanceCount);
     _dx11Context->CSGetShaderResources(0, 1, &previousView);
     _dx11Context->CSGetUnorderedAccessViews(0, 1, &previousTarget);
+    _dx11Context->CSGetConstantBuffers(0, 1, &previousConstants);
+    _dx11Context->CSGetSamplers(0, 1, &previousSampler);
 
-    _dx11Context->CSSetShader(_hdr10Shader, nullptr, 0);
+    _dx11Context->CSSetShader(shader, nullptr, 0);
     _dx11Context->CSSetShaderResources(0, 1, &_hdr10SourceView);
     _dx11Context->CSSetUnorderedAccessViews(0, 1, &_hdr10Targets[slot], nullptr);
-    _dx11Context->Dispatch((sourceDesc.Width + 7) / 8, (sourceDesc.Height + 7) / 8, 1);
+    _dx11Context->CSSetConstantBuffers(0, 1, &_convertConstants);
+    _dx11Context->CSSetSamplers(0, 1, &_convertSampler);
+    _dx11Context->Dispatch((targetWidth + 7) / 8, (targetHeight + 7) / 8, 1);
 
     const UINT keepCounter = static_cast<UINT>(-1);
+    _dx11Context->CSSetSamplers(0, 1, &previousSampler);
+    _dx11Context->CSSetConstantBuffers(0, 1, &previousConstants);
     _dx11Context->CSSetUnorderedAccessViews(0, 1, &previousTarget, &keepCounter);
     _dx11Context->CSSetShaderResources(0, 1, &previousView);
     _dx11Context->CSSetShader(previousShader, previousInstances, previousInstanceCount);
 
+    SafeRelease(previousSampler);
+    SafeRelease(previousConstants);
     SafeRelease(previousTarget);
     SafeRelease(previousView);
     SafeRelease(previousShader);
@@ -1794,11 +1959,18 @@ bool Dx11wDx12SC::_EncodeHdr10(ID3D11Texture2D* source, UINT slot)
     for (UINT i = 0; i < previousInstanceCount && i < D3D11_SHADER_MAX_INTERFACES; ++i)
         SafeRelease(previousInstances[i]);
 
-    if (!_hdr10Announced)
+    if (_ConvertsToHdr10() && !_hdr10Announced)
     {
         _hdr10Announced = true;
         LOG_INFO("Dx11wDx12SC {} encodes the game's scRGB frames as HDR10, {}x{}", _id, sourceDesc.Width,
                  sourceDesc.Height);
+    }
+
+    if (stretch && !_scaledAnnounced)
+    {
+        _scaledAnnounced = true;
+        LOG_INFO("Dx11wDx12SC {} stretches the game's {}x{} frames over {}x{}", _id, sourceDesc.Width,
+                 sourceDesc.Height, targetWidth, targetHeight);
     }
 
     return true;

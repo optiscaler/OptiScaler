@@ -5104,7 +5104,9 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
     // Unsupported FG output selected
     const auto currentOutputIndex = (uint32_t) state.activeFgOutput;
-    if (config->FGOutput != FGOutput::NoFG && outputOptions[currentOutputIndex].disabled &&
+    // The plugin input without an FG output, XeFG's swapchain only presents
+    const bool presentOnly = state.pluginWithoutFg && state.activeFgOutput == FGOutput::XeFG;
+    if (!presentOnly && config->FGOutput != FGOutput::NoFG && outputOptions[currentOutputIndex].disabled &&
         state.activeFgOutput == config->FGOutput)
     {
         LOG_WARN("Resetting FGOutput to NoFG: {}", outputOptions[currentOutputIndex].label);
@@ -5426,8 +5428,10 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
     if (config->FGInput.value_or_default() == FGInput::XeFG && configFgOutput == FGOutput::XeFG)
         configFgOutput = FGOutput::NoFG;
 
+    const auto activeFgOutput = presentOnly ? FGOutput::NoFG : state.activeFgOutput;
+
     state.fgSettingsChanged =
-        state.activeFgOutput != configFgOutput || state.activeFgInput != config->FGInput.value_or_default() ||
+        activeFgOutput != configFgOutput || state.activeFgInput != config->FGInput.value_or_default() ||
         nvngxFgChanged || _stricmp(state.activeFsrFgProvider.c_str(), config->FSRFGProvider.value_or("").c_str()) != 0;
 
     if (state.fgSettingsChanged)
@@ -5448,8 +5452,12 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
     }
 
     // One FG status for every input and output pair, Reprojection shows its own
-    if ((state.activeFgOutput != FGOutput::NoFG && state.activeFgOutput != FGOutput::Reprojection) ||
-        state.activeFgInput == FGInput::NvngxFG)
+    if (presentOnly)
+    {
+        ImGui::TextDisabled("Plugin input without an FG Output, no frames are generated");
+    }
+    else if ((state.activeFgOutput != FGOutput::NoFG && state.activeFgOutput != FGOutput::Reprojection) ||
+             state.activeFgInput == FGInput::NvngxFG)
     {
         RenderFGStatus(state, config);
     }
@@ -5526,7 +5534,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         ImGui::EndDisabled();
     }
 
-    auto fgOutput = state.CurrentFG();
+    auto fgOutput = presentOnly ? nullptr : state.CurrentFG();
     if (state.activeFgOutput != FGOutput::NoFG && state.activeFgInput != FGInput::NoFG &&
         state.activeFgInput != FGInput::NvngxFG && fgOutput)
     {
@@ -5578,7 +5586,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
     const bool showHudCutoff =
         nvngxInput || state.activeFgNvngx != FGNvngxReplacement::None || state.activeFgOutput == FGOutput::FSRFG;
 
-    if (outputSettings || nvngxInput || showHudCutoff)
+    if (!presentOnly && (outputSettings || nvngxInput || showHudCutoff))
     {
         if (auto ch = ScopedCollapsingHeader("Advanced FG Settings"); ch.IsHeaderOpen())
         {
@@ -6154,7 +6162,7 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
     }
 
     // XeFG controls
-    if (ScopedCard::Shows("fg_xefg") && state.activeFgOutput == FGOutput::XeFG &&
+    if (ScopedCard::Shows("fg_xefg") && state.activeFgOutput == FGOutput::XeFG && !state.pluginWithoutFg &&
         state.activeFgInput != FGInput::NoFG && state.currentFGSwapchain != nullptr && XeFGProxy::InitXeFG() &&
         fgOutput)
     {

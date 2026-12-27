@@ -233,6 +233,8 @@ class State
     // Frame Generation
     FGInput activeFgInput = FGInput::NoFG;
     FGOutput activeFgOutput = FGOutput::NoFG;
+    // No FG output with the plugin FG input: XeFG's swapchain presents the plugin's frames with generation held off
+    bool pluginWithoutFg = false;
     FGNvngxReplacement activeFgNvngx = FGNvngxReplacement::None;
     std::string fgNvngxCustom;
     // The custom FG Nvngx provider the session started with, a live switch doesn't change it: with Nvngx_FG managed

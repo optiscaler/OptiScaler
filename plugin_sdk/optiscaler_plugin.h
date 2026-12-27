@@ -213,12 +213,20 @@ extern "C"
 #define OPTI_FGINPUT_PRESENTED "OptiFgInput_Presented"
 #define OPTI_FGINPUT_RESIZE "OptiFgInput_Resize"
 #define OPTI_FGINPUT_DETACH "OptiFgInput_Detach"
+#define OPTI_FGINPUT_OPTIONS "OptiFgInput_Options"
 
     typedef enum OptiFgApi
     {
         OptiFgApi_Dx12 = 0,
         OptiFgApi_Dx11 = 1, // FG runs on OptiScaler's D3D12 device, the game's frames are copied to it
     } OptiFgApi;
+
+    // The input's upscaler, see "Upscaling" below
+    typedef struct OptiUpscale OptiUpscale;
+    typedef struct OptiUpscaleInfo OptiUpscaleInfo;
+    typedef uint32_t (*PFN_OptiFgUpscale)(void* context, const OptiUpscale* upscale, OptiUpscaleInfo* info);
+    typedef void (*PFN_OptiFgUpscaleRelease)(void* context);
+    typedef float (*PFN_OptiFgUpscaleRatio)(void* context, uint32_t quality);
 
     typedef struct OptiFgAttach
     {
@@ -234,12 +242,28 @@ extern "C"
         uint32_t height;
         uint32_t format; // DXGI_FORMAT of the back buffer
         uint32_t output; // the FG output: 1 FSR FG, 2 DLSSG, 3 XeFG, 4 Reprojection, 5 Flip Meter, for logs
+        // Upscaling, only there when size covers them
+        void* upscaleContext;                    // the first argument of upscale and upscaleRelease
+        PFN_OptiFgUpscale upscale;               // NULL: no upscaling for this swapchain
+        PFN_OptiFgUpscaleRelease upscaleRelease; // NULL with upscale
+        PFN_OptiFgUpscaleRatio upscaleRatio;     // NULL with upscale
+        uint32_t features;                       // OptiFgFeature_*
     } OptiFgAttach;
 
     enum
     {
-        OptiFgPresent_Generating = 1u << 0, // the previous present had generated frames
-        OptiFgPresent_MenuOpen = 1u << 1,   // OptiScaler's menu is drawn into backBuffer
+        OptiFgFeature_GameUpscales = 1u << 0,   // OptiFgPresent_GameUpscales is reported
+        OptiFgFeature_OutputAtWindow = 1u << 1, // OptiFgOption_OutputAtWindow is honoured for D3D11 games
+        OptiFgFeature_WithoutFg = 1u << 2,      // the input attaches with FGOutput none too (OptiFgPresent_WithoutFg)
+        OptiFgFeature_Options = 1u << 3,        // OptiFgInput_Options is asked
+    };
+
+    enum
+    {
+        OptiFgPresent_Generating = 1u << 0,   // the previous present had generated frames
+        OptiFgPresent_MenuOpen = 1u << 1,     // OptiScaler's menu is drawn into backBuffer
+        OptiFgPresent_GameUpscales = 1u << 2, // the game's own upscaler input ran within the last second
+        OptiFgPresent_WithoutFg = 1u << 3,    // FGOutput is none: frames are presented, none are generated
     };
 
     typedef struct OptiFgPresent
@@ -317,6 +341,90 @@ extern "C"
                                            int32_t result);
     // OptiFgDetach_*. Nothing of the swapchain or its devices may be used after it.
     typedef void (*PFN_OptiFgInput_Detach)(void* userData, uint32_t reason);
+
+    enum
+    {
+        OptiFgOption_KeepFp16 = 1u << 0, // a D3D11 game's FP16 (scRGB) frames are presented as FP16, not HDR10
+        // A D3D11 game set below its window's size: the FG swapchain keeps the window's size and the frame is
+        // stretched over it, the plugin may write its own upscale over that in Frame
+        OptiFgOption_OutputAtWindow = 1u << 1,
+    };
+    // Optional: OptiFgOption_* bits, asked when a swapchain is made or resized
+    typedef uint32_t (*PFN_OptiFgInput_Options)(void* userData);
+
+    // Upscaling (OptiFgAttach::upscale) ----------------------------------------------------------------------------
+    //
+    // The FG input can be the upscaler input too: OptiScaler runs the D3D12 upscaler picked in its menu or ini
+    // (Dx12Upscaler) on the plugin's own colour, depth and motion vectors, for games without an upscaler. The plugin
+    // decides the render size, OptiScaler what upscales it; the menu changes the upscaler as for a game's own input.
+    // upscaleRatio gives the ratio the menu asks for (its upscale ratio override and quality ratios), for a plugin that
+    // has no quality setting of its own to follow.
+    // upscale records the work on the plugin's command list, which the plugin executes on d3d12Queue. Call it between
+    // Attach and Detach, from one thread at a time, on the thread that presents or the game's render thread; it never
+    // calls the plugin. All textures are on OptiFgAttach::d3d12Device.
+
+    enum
+    {
+        OptiUpscale_Reset = 1u << 0,         // history starts again
+        OptiUpscale_InvertedDepth = 1u << 1, // 1 is near
+        OptiUpscale_JitteredMV = 1u << 2,    // the motion vectors include the jitter
+        OptiUpscale_Hdr = 1u << 3,           // colour holds linear, scene-referred values
+        OptiUpscale_AutoExposure = 1u << 4,  // no exposure texture, the upscaler measures it
+    };
+
+    typedef enum OptiUpscaleQuality
+    {
+        OptiUpscaleQuality_Native = 0, // render size is the output size (DLAA)
+        OptiUpscaleQuality_UltraQuality = 1,
+        OptiUpscaleQuality_Quality = 2,
+        OptiUpscaleQuality_Balanced = 3,
+        OptiUpscaleQuality_Performance = 4,
+        OptiUpscaleQuality_UltraPerformance = 5,
+    } OptiUpscaleQuality;
+
+    // Each texture's state is the one it's in on commandList, it's left in it
+    struct OptiUpscale
+    {
+        uint32_t size;          // sizeof(OptiUpscale) of the plugin
+        uint32_t flags;         // OptiUpscale_*
+        void* commandList;      // ID3D12GraphicsCommandList*, open, recorded on and left open
+        OptiFgTexture color;    // the picture in its top left renderWidth x renderHeight
+        OptiFgTexture depth;    // render size or larger, the same top left part
+        OptiFgTexture motion;   // two channels, current to previous, the depth's size
+        OptiFgTexture exposure; // 1x1, resource NULL with OptiUpscale_AutoExposure
+        OptiFgTexture output;   // output size, allows unordered access
+        uint32_t renderWidth, renderHeight;
+        uint32_t quality;                 // OptiUpscaleQuality the render size was picked for
+        float motionScaleX, motionScaleY; // pixels at render size = stored value * scale
+        float jitterX, jitterY;           // pixels at render size
+        float preExposure;                // 1 when unknown
+        float cameraNear, cameraFar;      // positive, near < far
+        float cameraVerticalFov;          // radians
+        float frameTimeMs;
+    };
+
+    enum
+    {
+        OptiUpscaleResult_Evaluated = 0, // the output holds the frame once commandList ran
+        OptiUpscaleResult_Skipped = 1,   // not this frame (the upscaler is being made or changed), output untouched
+        OptiUpscaleResult_Failed = 2,    // these inputs can't be upscaled, output untouched
+    };
+
+    struct OptiUpscaleInfo
+    {
+        uint32_t size;     // sizeof(OptiUpscaleInfo) of the plugin
+        char upscaler[64]; // the upscaler that ran or would run, "XeSS 2.1.0" for example
+        char why[128];     // for Skipped and Failed
+    };
+
+    // OptiUpscaleResult_*. info can be NULL.
+    // uint32_t upscale(void* context, const OptiUpscale* upscale, OptiUpscaleInfo* info)
+    // Frees the upscaler, the next upscale makes a new one. Only once the GPU finished every list it was recorded on.
+    // void upscaleRelease(void* context)
+    // Output size / render size, per axis, for an OptiUpscaleQuality: the menu's upscale ratio override when it's on,
+    // else its ratio for that quality (the quality's usual one unless overridden). 1 for Native unless overridden, 0
+    // for an unknown quality. Reads settings only, any thread, also before the first upscale.
+    // float upscaleRatio(void* context, uint32_t quality)
 
 #ifdef __cplusplus
 }

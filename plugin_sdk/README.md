@@ -95,10 +95,25 @@ For games without an upscaler or frame generation of their own. The plugin finds
 | `OptiFgInput_Presented` | After each present, with its result | optional |
 | `OptiFgInput_Resize` | Before and after the swapchain's buffers change | optional |
 | `OptiFgInput_Detach` | The swapchain goes, let go of everything that belongs to it | required |
+| `OptiFgInput_Options` | When the swapchain is made or resized, returns `OptiFgOption_*` | optional |
 
 - FG always runs on DX12. DX11 games go through OptiScaler's DX11 with DX12 swapchain, the plugin's textures have to be on the DX12 device it gets in `OptiFgInput_Attach`. Vulkan games aren't supported.
 - OptiScaler copies the textures, they only have to stay unchanged until the next `OptiFgInput_Frame`.
 - If one of the functions crashes, OptiScaler turns the input off and logs it, instead of crashing the game.
+
+### Upscaling
+
+The plugin can also have its frames upscaled. `OptiFgAttach` has the functions for it:
+
+- `upscale` runs the DX12 upscaler picked in OptiScaler on the plugin's color, depth and motion vectors. It records on the plugin's command list, the upscaler can be changed in the menu as usual.
+- `upscaleRatio` returns the ratio the menu asks for at a quality, with the ratio overrides applied.
+- `upscaleRelease` frees the upscaler, once the GPU is done with it.
+
+Check that `size` covers a field before using it, and `features` for what the running OptiScaler supports.
+
+- With `FGOutput=nofg` the plugin still gets its calls, so it can upscale without frame generation. The frames are then presented by XeFG's swapchain, which needs `libxess_fg.dll`.
+- `OptiFgPresent_GameUpscales` is set while the game's own upscaler runs through OptiScaler, leave the upscaling to it then.
+- With `OptiFgOption_OutputAtWindow`, a DX11 game that is resized below its window keeps an FG swapchain of the window's size. OptiScaler stretches the frame over it, the plugin can write its upscaled one over that in `OptiFgInput_Frame`.
 
 ## Sample
 

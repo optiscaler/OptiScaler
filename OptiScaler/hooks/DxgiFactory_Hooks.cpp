@@ -139,6 +139,37 @@ void DxgiFactoryHooks::ResolveInteropSize(HWND hWnd, UINT& width, UINT& height)
         height = static_cast<UINT>(rect.bottom - rect.top);
 }
 
+bool DxgiFactoryHooks::OutputAtWindow(ID3D11Device* device, HWND hWnd, DXGI_FORMAT fgFormat, UINT& width, UINT& height)
+{
+    // The convert pass writes the FG swapchain's format through a typed UAV: those always allowed at feature level
+    // 11_0, B8G8R8A8 where the device says so
+    bool writable = fgFormat == DXGI_FORMAT_R8G8B8A8_UNORM || fgFormat == DXGI_FORMAT_R10G10B10A2_UNORM ||
+                    fgFormat == DXGI_FORMAT_R16G16B16A16_FLOAT;
+
+    if (!writable && fgFormat == DXGI_FORMAT_B8G8R8A8_UNORM && device != nullptr)
+    {
+        D3D11_FEATURE_DATA_FORMAT_SUPPORT2 support { fgFormat, 0 };
+        writable = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &support, sizeof(support))) &&
+                   (support.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE) != 0;
+    }
+
+    UINT wanted = width, wantedHeight = height;
+
+    if (!PluginInputs::OutputAtWindow(hWnd, wanted, wantedHeight))
+        return false;
+
+    if (!writable)
+    {
+        LOG_WARN("Dx11wDx12 FG swapchain stays at the game's {}x{}: its format {} can't be written by the stretch",
+                 width, height, (UINT) fgFormat);
+        return false;
+    }
+
+    width = wanted;
+    height = wantedHeight;
+    return true;
+}
+
 bool DxgiFactoryHooks::PrepareDx12FlipFormat(DXGI_FORMAT& format)
 {
     switch (format)
@@ -157,8 +188,10 @@ bool DxgiFactoryHooks::PrepareDx12FlipFormat(DXGI_FORMAT& format)
 
     case DXGI_FORMAT_R16G16B16A16_FLOAT:
         // XeFG and DLSSG reject FP16 swapchains, the others present scRGB as it is.
-        // The game keeps its scRGB buffers, Dx11wDx12SC encodes each frame as HDR10
-        if (State::Instance().activeFgOutput == FGOutput::XeFG || State::Instance().activeFgOutput == FGOutput::DLSSG)
+        // The game keeps its scRGB buffers, Dx11wDx12SC encodes each frame as HDR10. The plugin FG input can keep FP16.
+        if ((State::Instance().activeFgOutput == FGOutput::XeFG ||
+             State::Instance().activeFgOutput == FGOutput::DLSSG) &&
+            (PluginInputs::Options() & OptiFgOption_KeepFp16) == 0)
         {
             LOG_INFO("Dx11wDx12 presenting the game's R16G16B16A16_FLOAT (scRGB) as R10G10B10A2_UNORM HDR10");
             format = DXGI_FORMAT_R10G10B10A2_UNORM;

@@ -2,6 +2,7 @@
 #include "SysUtils.h"
 #include "FG_Hooks.h"
 #include <dxgi1_6.h>
+#include <d3d11.h>
 
 #include "Hook_Utils.h"
 
@@ -20,6 +21,11 @@ class DxgiFactoryHooks
 
     // Real Dx11 swapchain is on a hidden window, 0 must mean the game window's client size
     static void ResolveInteropSize(HWND hWnd, UINT& width, UINT& height);
+
+    // The plugin FG input keeps a D3D11 game's FG swapchain at the window's size while the game asks for a smaller one
+    // (PluginInputs::OutputAtWindow), where the convert pass can write the FG swapchain's format: width and height are
+    // raised to the window's client size then
+    static bool OutputAtWindow(ID3D11Device* device, HWND hWnd, DXGI_FORMAT fgFormat, UINT& width, UINT& height);
 
   private:
     using PFN_EnumAdapterByGpuPreference =

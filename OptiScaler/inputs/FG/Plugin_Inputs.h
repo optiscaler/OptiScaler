@@ -41,6 +41,21 @@ class PluginInputs
     // The FG swapchain goes, nothing of it may be used afterwards
     static void Detach(uint32_t reason);
 
+    // The D3D12 queue the plugin runs its upscaler on (OptiFgAttach::d3d12Queue), null while not attached. Not owned,
+    // it lives as long as the FG output.
+    static ID3D12CommandQueue* Queue();
+
     // Why the plugin input doesn't run, for the menu. Empty when it runs or wasn't asked yet.
     static std::string Why();
+
+    // The selected plugin's OptiFgOption_* bits (OptiFgInput_Options), 0 while another input is selected or the
+    // plugin has no such entry
+    static uint32_t Options();
+    // A D3D11 game's FG swapchain keeps the window's client size when the game asks for a smaller one
+    // (OptiFgOption_OutputAtWindow): width and height are raised to it then. False: they stay as asked.
+    static bool OutputAtWindow(HWND hwnd, UINT& width, UINT& height);
+
+    // An upscaler input of the game's evaluated through OptiScaler's NGX, called by the NGX evaluate entry points. The
+    // plugin's own upscaler calls (inside UpscaleCall) don't count.
+    static void NoteGameUpscale();
 };
