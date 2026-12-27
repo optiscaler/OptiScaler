@@ -165,11 +165,11 @@ class StreamlineHooks
     static inline std::mutex mutexHookDlss;
     static inline HMODULE hookedDlssModule = nullptr; // most recently hooked live copy
 
-    static void hookDlssg(HMODULE slDlssg);
+    // DLSS-G is shared by the two roles. This entry takes both mutexes itself,
+    // after resolving the mapped path. Passive scans must not wait under the loader.
+    static void hookDlssg(HMODULE slDlssg, bool scan = true);
     static inline std::mutex mutexHookDlssg;
     static inline HMODULE hookedDlssgModule = nullptr;
-
-    static void hookLocalDlssg(HMODULE slDlssg);
     static inline std::mutex mutexHookLocalDlssg;
     static inline HMODULE hookedLocalDlssgModule = nullptr;
 
@@ -195,8 +195,7 @@ class StreamlineHooks
 
     static bool isInterposerHooked();
     static bool isDlssHooked();
-    static bool isDlssgHooked();
-    static bool isLocalDlssgHooked();
+    static bool needsDlssgScan();
     static bool isCommonHooked();
     static bool isPclHooked();
     static bool isReflexHooked();

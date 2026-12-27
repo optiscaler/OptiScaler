@@ -278,18 +278,8 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     {
         auto dlssgModule = NtdllProxy::LoadLibraryExW_Ldr(lpLibFullPath, NULL, 0);
 
-        std::scoped_lock lock1(StreamlineHooks::mutexHookDlssg);
-        std::scoped_lock lock2(StreamlineHooks::mutexHookLocalDlssg);
-
         if (dlssgModule != nullptr)
-        {
-            const bool localDlssg = pathInsideLocalSlPath && State::Instance().activeFgOutput == FGOutput::DLSSG;
-
-            if (!localDlssg && dlssgModule != State::Instance().optiSlDLSSG)
-                StreamlineHooks::hookDlssg(dlssgModule);
-            else
-                StreamlineHooks::hookLocalDlssg(dlssgModule);
-        }
+            StreamlineHooks::hookDlssg(dlssgModule, false);
         else
         {
             LOG_ERROR("Trying to load dll as sl.dlss_g: {}", libNameA);
@@ -1061,33 +1051,12 @@ void LibraryLoadHooks::CheckModulesInMemory()
     }
 
     // DLSS-G
-    if (!StreamlineHooks::isDlssgHooked() || !StreamlineHooks::isLocalDlssgHooked())
+    if (StreamlineHooks::needsDlssgScan())
     {
         HMODULE slDlssg = GetDllNameWModule(&slDlssgNamesW);
 
-        if (slDlssg != nullptr && slDlssg != State::Instance().optiSlDLSSG)
-        {
-            const bool localDlssg = isLocalStreamlineModule(slDlssg);
-
-            std::unique_lock lock1(StreamlineHooks::mutexHookDlssg, std::try_to_lock);
-            std::unique_lock lock2(StreamlineHooks::mutexHookLocalDlssg, std::try_to_lock);
-            if (lock1.owns_lock() && lock2.owns_lock())
-            {
-                if (localDlssg && State::Instance().activeFgOutput == FGOutput::DLSSG)
-                {
-                    if (!StreamlineHooks::isLocalDlssgHooked())
-                    {
-                        LOG_DEBUG("local sl.dlss_g.dll already in memory");
-                        StreamlineHooks::hookLocalDlssg(slDlssg);
-                    }
-                }
-                else if (!localDlssg && !StreamlineHooks::isDlssgHooked())
-                {
-                    LOG_DEBUG("sl.dlss_g.dll already in memory");
-                    StreamlineHooks::hookDlssg(slDlssg);
-                }
-            }
-        }
+        if (slDlssg != nullptr)
+            StreamlineHooks::hookDlssg(slDlssg, true);
     }
 
     // Reflex

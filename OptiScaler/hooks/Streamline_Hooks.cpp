@@ -2,6 +2,7 @@
 
 #include "Streamline_Hooks.h"
 #include "Vulkan_Hooks.h"
+#include "DlssgOwnership.h"
 
 #include <Util.h>
 #include <Config.h>
@@ -26,6 +27,8 @@
 #include <framegen/overlap/FGOverlapPacer.h>
 #include <framegen/overlap/FGOverlapStreamlineHost_Dx12.h>
 
+#include <filesystem>
+#include <mutex>
 #include <intrin.h>
 #include <psapi.h>
 #pragma intrinsic(_ReturnAddress)
@@ -3125,18 +3128,53 @@ void StreamlineHooks::hookDlssd(HMODULE slDlssd)
 
 // SL DLSSG
 
-void StreamlineHooks::hookDlssg(HMODULE slDlssg)
+void StreamlineHooks::hookDlssg(HMODULE module, bool scan)
 {
-    LOG_FUNC();
-    hookPlugin(SlPlugin::Dlssg, slDlssg);
-}
+    if (!module)
+        return;
 
-// Local SL DLSSG
+    // A bare load can return the already mapped private copy. Resolve the
+    // actual image before taking either mutex, even on a full-path request.
+    const auto mapped = GetMappedPath(module);
+    const auto file = GetModulePath(module);
+    if (mapped.empty() || mapped.size() >= MAX_PATH * 2 || file.empty() || file.size() >= MAX_PATH * 2)
+        return;
 
-void StreamlineHooks::hookLocalDlssg(HMODULE slDlssg)
-{
-    LOG_FUNC();
-    hookPlugin(SlPlugin::LocalDlssg, slDlssg);
+    const auto root = Config::Instance()->MainDllPath.value_or(L"");
+    if (root.empty() || !std::filesystem::path(root).is_absolute() || !std::filesystem::path(file).is_absolute())
+        return;
+    const bool local = Util::IsSubpath(file, std::filesystem::path(root) / L"streamline");
+
+    std::unique_lock gameLock(mutexHookDlssg, std::defer_lock);
+    std::unique_lock localLock(mutexHookLocalDlssg, std::defer_lock);
+    if (scan)
+    {
+        if (std::try_lock(gameLock, localLock) != -1)
+            return;
+    }
+    else
+        std::lock(gameLock, localLock);
+
+    // GetMappedPath does not take the loader lock. Inspect both live slot
+    // arrays together. The two roles may coexist on distinct mappings only.
+    releaseDeadSlots(SlPlugin::Dlssg);
+    releaseDeadSlots(SlPlugin::LocalDlssg);
+    const auto owns = [module](SlPlugin plugin)
+    {
+        for (const auto& slot : pluginSlots[(size_t) plugin])
+            if (slot.module == module)
+                return true;
+        return false;
+    };
+    const auto& state = State::Instance();
+    const auto role =
+        DlssgOwnership::Select(mapped == GetMappedPath(module), owns(SlPlugin::Dlssg), owns(SlPlugin::LocalDlssg),
+                               local, state.activeFgOutput == FGOutput::DLSSG, module == state.optiSlDLSSG, scan);
+    if (role == DlssgOwnership::Role::Skip)
+        return;
+    const auto plugin = role == DlssgOwnership::Role::Local ? SlPlugin::LocalDlssg : SlPlugin::Dlssg;
+    if (!scan || !isPluginHooked(plugin))
+        hookPlugin(plugin, module);
 }
 
 // SL REFLEX
@@ -3169,9 +3207,13 @@ bool StreamlineHooks::isDlssHooked() { return isPluginHooked(SlPlugin::Dlss); }
 
 bool StreamlineHooks::isDlssdHooked() { return isPluginHooked(SlPlugin::Dlssd); }
 
-bool StreamlineHooks::isDlssgHooked() { return isPluginHooked(SlPlugin::Dlssg); }
-
-bool StreamlineHooks::isLocalDlssgHooked() { return isPluginHooked(SlPlugin::LocalDlssg); }
+bool StreamlineHooks::needsDlssgScan()
+{
+    std::unique_lock gameLock(mutexHookDlssg, std::defer_lock);
+    std::unique_lock localLock(mutexHookLocalDlssg, std::defer_lock);
+    return std::try_lock(gameLock, localLock) == -1 &&
+           (!isPluginHooked(SlPlugin::Dlssg) || !isPluginHooked(SlPlugin::LocalDlssg));
+}
 
 bool StreamlineHooks::isCommonHooked() { return isPluginHooked(SlPlugin::Common); }
 
