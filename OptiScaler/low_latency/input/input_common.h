@@ -170,6 +170,8 @@ class InputCommon
 
     // Vulkan outputs work on the game's device, they go before it
     static void vk_device_destroyed(void* device);
+    // A D3D device's last reference was released
+    static void d3d_device_destroyed(IUnknown* device);
     static bool can_limit_fps() { return limits_fps; }
 
     // OptiScaler's own frame generation presenter (FSR-FG, XeFG) gives the Reflex output the async calls DLSSG makes,

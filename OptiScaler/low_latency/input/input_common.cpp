@@ -1777,6 +1777,20 @@ void InputCommon::vk_device_destroyed(void* device)
     activeOutput = LowLatencyMode::None;
 }
 
+void InputCommon::d3d_device_destroyed(IUnknown* device)
+{
+    // The other outputs hold a reference or don't use the device
+    auto reflex = std::dynamic_pointer_cast<Reflex>(currently_active_tech.load());
+
+    if (reflex == nullptr || !reflex->forget_device(device))
+        return;
+
+    LOG_INFO("Low latency output's D3D device is destroyed, the output restarts on the next device");
+
+    // The next call replaces it, no waiting for the output's users inside a device's Release
+    activeOutput = LowLatencyMode::None;
+}
+
 void InputCommon::release_xefg_xell()
 {
     xefg_uses_output_xell = false;

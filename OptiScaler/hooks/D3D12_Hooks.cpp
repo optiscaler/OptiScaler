@@ -17,6 +17,7 @@
 #include <proxies/Streamline_Proxy.h>
 #include <proxies/KernelBase_Proxy.h>
 #include <hooks/Reflex_Hooks.h>
+#include <low_latency/input/input_common.h>
 #include <inputs/FSR2_Dx12.h>
 #include <inputs/FSR3_Dx12.h>
 #include <inputs/NVNGX_DLSS.h>
@@ -1721,6 +1722,7 @@ static ULONG D3D12DeviceRelease(IUnknown* device, PFN_Release original)
     {
         State::Instance().RemoveD3D12Device(device);
         ReflexHooks::deviceDestroyed(device);
+        InputCommon::d3d_device_destroyed(device);
         FSR2Dx12DeviceDestroyed(device);
         FSR3Dx12DeviceDestroyed(device);
         NVNGXDx12DeviceDestroyed(device);

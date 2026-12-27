@@ -17,7 +17,7 @@ inline ForceReflex RealReflexForceState()
 // Reflex timings work as they do for games with Reflex.
 class Reflex : public LowLatencyTech
 {
-    IUnknown* device = nullptr;
+    std::atomic<IUnknown*> device = nullptr; // Not referenced, the game's
     SleepMode sleep_mode {};
     bool sleep_mode_known = false;
     bool applied_enabled = false;
@@ -55,6 +55,9 @@ class Reflex : public LowLatencyTech
     void sleep(std::optional<uint32_t> frame_id) override;
     void set_marker(IUnknown* pDevice, const MarkerParams& marker_params) override;
     void set_async_marker(IUnknown* pCommandQueue, const MarkerParams& marker_params) override;
+
+    // The game's device is gone, true when it was this one. The driver must not get it any more.
+    bool forget_device(IUnknown* destroyed) { return device.compare_exchange_strong(destroyed, nullptr); }
 
     // For passthrough
     NvAPI_Status get_latency(NV_LATENCY_RESULT_PARAMS* latency_params) const;

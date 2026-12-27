@@ -139,7 +139,7 @@ void Reflex::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
     params.frameID = marker_params.frame_id;
     params.markerType = (NV_LATENCY_MARKER_TYPE) marker_params.marker_type; // Enums match
 
-    if (auto target = pDevice != nullptr ? pDevice : device)
+    if (auto target = pDevice != nullptr ? pDevice : device.load())
         o_SetLatencyMarker(target, &params);
 }
 

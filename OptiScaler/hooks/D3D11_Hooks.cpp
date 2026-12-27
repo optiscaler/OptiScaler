@@ -9,6 +9,8 @@
 #include <wrapped/wrapped_swapchain.h>
 #include <with_dx12/dx11_with_dx12_sc.h>
 
+#include <low_latency/input/input_common.h>
+
 #include <resource_tracking/ResTrack_dx11.h>
 
 #include <inputs/FSR2_Dx11.h>
@@ -69,6 +71,7 @@ static ULONG D3D11DeviceRelease(IUnknown* device, PFN_Release original)
     {
         State::Instance().RemoveD3D11Device(device);
         ReflexHooks::deviceDestroyed(device);
+        InputCommon::d3d_device_destroyed(device);
         FSR2Dx11DeviceDestroyed(device);
         XeSSDx11DeviceDestroyed(device);
         NVNGXDx11DeviceDestroyed(device);
