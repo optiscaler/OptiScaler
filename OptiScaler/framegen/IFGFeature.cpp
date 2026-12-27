@@ -32,6 +32,8 @@ UINT64 IFGFeature::StartNewFrame()
     _noUi[fIndex] = true;
     _noDistortionField[fIndex] = true;
     _noHudless[fIndex] = true;
+    _cameraMotionKnown[fIndex] = false;
+    _projectionKnown[fIndex] = false;
 
     NewFrame();
 
@@ -275,6 +277,26 @@ uint32_t IFGFeature::PublishRenderedCamera(const float cameraPosition[3], const 
         std::memcpy(warpPosition, position, sizeof(position));
 
     return seq;
+}
+
+void IFGFeature::SetCameraMotion(const float clipToPrevClip[16], const float prevClipToClip[16], int index)
+{
+    if (index < 0)
+        index = GetIndex();
+
+    std::memcpy(_clipToPrevClip[index], clipToPrevClip, 16 * sizeof(float));
+    std::memcpy(_prevClipToClip[index], prevClipToClip, 16 * sizeof(float));
+    _cameraMotionKnown[index] = true;
+}
+
+void IFGFeature::SetProjection(const float viewToClip[16], const float clipToView[16], int index)
+{
+    if (index < 0)
+        index = GetIndex();
+
+    std::memcpy(_viewToClip[index], viewToClip, 16 * sizeof(float));
+    std::memcpy(_clipToView[index], clipToView, 16 * sizeof(float));
+    _projectionKnown[index] = true;
 }
 
 void IFGFeature::SetFrameTimeDelta(double delta, int index)

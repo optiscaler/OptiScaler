@@ -14,6 +14,7 @@
 #include <with_dx12/with_dx12.h>
 #include <wrapped/wrapped_swapchain.h>
 #include <with_dx12/dx11_with_dx12_sc.h>
+#include <inputs/FG/Plugin_Inputs.h>
 
 #include <d3d11.h>
 #include <magic_enum.hpp>
@@ -721,9 +722,11 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
             D3D11Hooks::HookToDevice(device);
             State::Instance().currentD3D11Device = device;
 
-            if (!_skipFGSwapChainCreation && State::Instance().activeFgInput == FGInput::Upscaler &&
-                State::Instance().activeFgOutput != FGOutput::NoFG &&
-                State::Instance().activeFgInput != FGInput::NvngxFG &&
+            if (!_skipFGSwapChainCreation &&
+                ((State::Instance().activeFgInput == FGInput::Upscaler &&
+                  State::Instance().activeFgOutput != FGOutput::NoFG &&
+                  State::Instance().activeFgInput != FGInput::NvngxFG) ||
+                 PluginInputs::InteropWanted()) &&
                 !FGHooks::IsOtherWindowThanFG(localDesc.OutputWindow))
             {
                 auto hiddenHwnd = CreateHiddenSwapchainWindow();
@@ -762,6 +765,7 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
                     {
                         {
                             ScopedSkipFGSCCreation skipFGSCCreation {};
+                            PluginInputs::Dx11Scope dx11Scope {};
                             fgScResult = FGHooks::CreateSwapChain(realFactory, dx12Queue, &fgDesc, &fgSwapChain);
                             fgSwapChainIsRealFG = SUCCEEDED(fgScResult) && fgSwapChain != nullptr;
                         }
@@ -1189,9 +1193,12 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
             D3D11Hooks::HookToDevice(device);
             State::Instance().currentD3D11Device = device;
 
-            if (!_skipFGSwapChainCreation && State::Instance().activeFgInput == FGInput::Upscaler &&
-                State::Instance().activeFgOutput != FGOutput::NoFG &&
-                State::Instance().activeFgInput != FGInput::NvngxFG && !FGHooks::IsOtherWindowThanFG(hWnd))
+            if (!_skipFGSwapChainCreation &&
+                ((State::Instance().activeFgInput == FGInput::Upscaler &&
+                  State::Instance().activeFgOutput != FGOutput::NoFG &&
+                  State::Instance().activeFgInput != FGInput::NvngxFG) ||
+                 PluginInputs::InteropWanted()) &&
+                !FGHooks::IsOtherWindowThanFG(hWnd))
             {
                 // For dx11 swapchain
                 auto hiddenHwnd = CreateHiddenSwapchainWindow();
@@ -1228,6 +1235,7 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
                     {
                         {
                             ScopedSkipFGSCCreation skipFGSCCreation {};
+                            PluginInputs::Dx11Scope dx11Scope {};
                             fgScResult = FGHooks::CreateSwapChainForHwnd(
                                 realFactory, dx12Queue, hWnd, &fgDesc,
                                 pFullscreenDesc != nullptr ? &localFullscreenDesc : nullptr, pRestrictToOutput,

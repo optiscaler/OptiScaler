@@ -2,6 +2,7 @@
 #include "menu_common.h"
 #include "PresentRateMeter.h"
 #include <inputs/FG/XeFG_Inputs_Dx12.h>
+#include <inputs/FG/Plugin_Inputs.h>
 
 #include "input/input_system.h"
 
@@ -4979,12 +4980,25 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         { FGInput::FSRFG30, "FSR 3.0 FG",
             "Can be used with any FG Output\n\nRequires enabling FSR-FG in game settings\nSupports HUDless out of the box" },
         { FGInput::XeFG, "XeFG",
-            "Can be used with any FG Output\n\nRequires enabling XeSS-FG in game settings\nSupports HUDless out of the box" }
+            "Can be used with any FG Output\n\nRequires enabling XeSS-FG in game settings\nSupports HUDless out of the box" },
+        { FGInput::Plugin, "Plugin",
+            "Depth and motion vectors from a plugin, for games without an upscaler\n\nCan be used with any FG Output except Reprojection\nNo HUDless" }
     };
 
     // clang-format on
 
     auto constexpr nvngxInputIndex = (uint32_t) FGInput::NvngxFG;
+
+    // Plugin input requirements. A plugin that can't serve this game only says why, the selection stays.
+    auto constexpr pluginInputIndex = (uint32_t) FGInput::Plugin;
+    const auto pluginInputs = CustomProviders::List(CustomProviders::Kind::FgInput);
+    if (!pluginInputs.empty())
+        inputOptions[pluginInputIndex].label =
+            std::format("Plugin ({})", config->CustomFGInput.value_or(pluginInputs[0]));
+    if (const auto why = PluginInputs::Why(); !why.empty() && state.activeFgInput == FGInput::Plugin)
+        inputOptions[pluginInputIndex].tooltip += "\n\n" + why;
+    inputOptions[pluginInputIndex].set_disabled(pluginInputs.empty(), "No plugin FG input is registered");
+    inputOptions[pluginInputIndex].set_disabled(state.swapchainApi == API::Vulkan, "Unsupported API");
 
     // XeFG input requirements
     auto constexpr xefgInputIndex = (uint32_t) FGInput::XeFG;

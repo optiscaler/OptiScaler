@@ -608,6 +608,9 @@
     <ClInclude Include="inputs\FG\XeFG_Inputs_Dx12.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="inputs\FG\Plugin_Inputs.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="fsr4\FSR4DriverProviderDx12.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1653,6 +1656,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="inputs\FG\XeFG_Inputs_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="inputs\FG\Plugin_Inputs.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="fsr4\FSR4DriverProviderDx12.cpp">

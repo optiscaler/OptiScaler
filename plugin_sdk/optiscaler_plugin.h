@@ -75,6 +75,7 @@ extern "C"
         OptiProvider_Dlssg = 5,   // nvngx_dlssg replacement (NVSDK_NGX_D3D12_* and NVSDK_NGX_VULKAN_*)
         OptiProvider_Dlssd =
             6, // nvngx_dlssd replacement, ray reconstruction (NVSDK_NGX_D3D12_* and NVSDK_NGX_VULKAN_*)
+        OptiProvider_FgInput = 7, // frame generation input: depth, motion vectors and camera, see "FG input" below
     } OptiProviderKind;
 
     // Returns the function a dll of that kind exports under exportName (ffxCreateContext,
@@ -191,6 +192,131 @@ extern "C"
     typedef bool (*PFN_OptiPluginInit)(const OptiPluginApi* api, OptiPlugin* plugin);
 
 #define OPTI_PLUGIN_INIT_NAME "OptiPluginInit"
+
+    // FG input (OptiProvider_FgInput) ----------------------------------------------------------------------------
+    //
+    // For games without an upscaler or frame generation of their own: the plugin finds the frame's depth and motion
+    // vectors itself and every FG output runs on them. Register with RegisterProvider(plugin, name,
+    // OptiProvider_FgInput, getProc, userData), select with [FrameGen] FGInput=Plugin and CustomFGInput=<name> (empty
+    // or auto: the first one registered). FG always runs on D3D12, a D3D11 game's frames go through OptiScaler's
+    // D3D11 with D3D12 swapchain.
+    //
+    // OptiScaler gets the functions below from getProc. Attach, Frame and Detach are required, the others optional.
+    // Each struct starts with its size, fields are only ever appended. Every call is on the thread that presents
+    // (Available: the thread creating the swapchain), never under the loader lock and never while OptiScaler holds its
+    // FG mutex. Don't present, resize or release the swapchain from them.
+
+#define OPTI_FGINPUT_AVAILABLE "OptiFgInput_Available"
+#define OPTI_FGINPUT_ATTACH "OptiFgInput_Attach"
+#define OPTI_FGINPUT_FRAME_END "OptiFgInput_FrameEnd"
+#define OPTI_FGINPUT_FRAME "OptiFgInput_Frame"
+#define OPTI_FGINPUT_PRESENTED "OptiFgInput_Presented"
+#define OPTI_FGINPUT_RESIZE "OptiFgInput_Resize"
+#define OPTI_FGINPUT_DETACH "OptiFgInput_Detach"
+
+    typedef enum OptiFgApi
+    {
+        OptiFgApi_Dx12 = 0,
+        OptiFgApi_Dx11 = 1, // FG runs on OptiScaler's D3D12 device, the game's frames are copied to it
+    } OptiFgApi;
+
+    typedef struct OptiFgAttach
+    {
+        uint32_t size;      // sizeof(OptiFgAttach) of the running OptiScaler
+        uint32_t api;       // OptiFgApi, what the game renders with
+        void* d3d12Device;  // ID3D12Device*, the device FG runs on
+        void* d3d12Queue;   // ID3D12CommandQueue*, the queue FG reads its inputs on
+        void* d3d11Device;  // ID3D11Device*, D3D11 games only
+        void* d3d11Context; // ID3D11DeviceContext*, its immediate context, D3D11 games only
+        void* swapChain;    // IDXGISwapChain*, the one the game presents with
+        void* window;       // HWND
+        uint32_t width;     // back buffer
+        uint32_t height;
+        uint32_t format; // DXGI_FORMAT of the back buffer
+        uint32_t output; // the FG output: 1 FSR FG, 2 DLSSG, 3 XeFG, 4 Reprojection, 5 Flip Meter, for logs
+    } OptiFgAttach;
+
+    enum
+    {
+        OptiFgPresent_Generating = 1u << 0, // the previous present had generated frames
+        OptiFgPresent_MenuOpen = 1u << 1,   // OptiScaler's menu is drawn into backBuffer
+    };
+
+    typedef struct OptiFgPresent
+    {
+        uint32_t size;
+        uint32_t flags;            // OptiFgPresent_*
+        uint64_t presentId;        // counts the game's presents
+        void* d3d12Queue;          // ID3D12CommandQueue* for this present's work
+        void* backBuffer;          // ID3D12Resource*, the image this present shows, NULL in FrameEnd
+        uint32_t backBufferState;  // D3D12_RESOURCE_STATES it's in, leave it in that state
+        uint32_t framesPerPresent; // frames shown per real frame right now, 1 without FG
+        double frameTimeMs;        // since the previous present
+    } OptiFgPresent;
+
+    typedef struct OptiFgTexture
+    {
+        void* resource; // ID3D12Resource* on d3d12Device, NULL for none
+        uint32_t state; // D3D12_RESOURCE_STATES it's in when d3d12Queue gets to OptiScaler's work
+        uint32_t width;
+        uint32_t height;
+    } OptiFgTexture;
+
+    enum
+    {
+        OptiFgFrame_Generate = 1u << 0,      // generate frames for this present, without it FG is held off
+        OptiFgFrame_Reset = 1u << 1,         // temporal history starts again
+        OptiFgFrame_InvertedDepth = 1u << 2, // 1 is near
+        OptiFgFrame_JitteredMV = 1u << 3,    // the motion vectors include the jitter
+        OptiFgFrame_CameraMotion = 1u << 4,  // clipToPrevClip and prevClipToClip are set
+        OptiFgFrame_Projection = 1u << 5,    // viewToClip and clipToView are set
+    };
+
+    typedef struct OptiFgFrame
+    {
+        uint32_t size;                    // set by OptiScaler, the rest is zero when Frame is called
+        uint32_t flags;                   // OptiFgFrame_*
+        OptiFgTexture depth;              // one depth value per pixel
+        OptiFgTexture motion;             // two channels, current to previous
+        float motionScaleX, motionScaleY; // pixels at the motion texture's size = stored value * scale
+        float jitterX, jitterY;           // pixels, 0 when the frame isn't jittered
+        float cameraNear, cameraFar;      // positive, near < far
+        float cameraVerticalFov;          // radians
+        float cameraAspect;
+        // Row major for row vectors (p' = p * M). Clip space: x right, y up, z the value the depth texture stores, w
+        float clipToPrevClip[16];
+        float prevClipToClip[16];
+        float viewToClip[16];
+        float clipToView[16];
+    } OptiFgFrame;
+
+    enum
+    {
+        OptiFgDetach_SwapchainReleased = 0,
+        OptiFgDetach_OutputGone = 1,
+        OptiFgDetach_Shutdown = 2,
+    };
+
+    // Before OptiScaler makes its FG swapchain. False: a plain swapchain, why (UTF-8) is logged and shown in the menu
+    typedef bool (*PFN_OptiFgInput_Available)(void* userData, uint32_t api, char* why, size_t whySize);
+    // At the FG swapchain's first present. False: the input stays off for this swapchain
+    typedef bool (*PFN_OptiFgInput_Attach)(void* userData, const OptiFgAttach* attach);
+    // D3D11 games, at the start of the game's present, before OptiScaler copies the back buffer to D3D12. Work recorded
+    // on the immediate context here runs before that copy.
+    typedef void (*PFN_OptiFgInput_FrameEnd)(void* userData, const OptiFgPresent* present);
+    // Every present, before FG dispatches it. Submit your own work to present->d3d12Queue before returning. True: frame
+    // holds this present's inputs, without OptiFgFrame_Generate (or without textures) FG is held off. False: nothing
+    // for this present, FG stays as it is. OptiScaler copies depth and motion on its own command list, which runs on
+    // the same queue after your work, so they only have to stay unchanged until your next Frame call.
+    typedef bool (*PFN_OptiFgInput_Frame)(void* userData, const OptiFgPresent* present, OptiFgFrame* frame);
+    // After the present, with its result (an HRESULT)
+    typedef void (*PFN_OptiFgInput_Presented)(void* userData, const OptiFgPresent* present, int32_t result);
+    // done false: the buffers are about to change, let go of anything of the swapchain's. done true: they changed,
+    // result is the resize's HRESULT.
+    typedef void (*PFN_OptiFgInput_Resize)(void* userData, uint32_t width, uint32_t height, uint32_t format, bool done,
+                                           int32_t result);
+    // OptiFgDetach_*. Nothing of the swapchain or its devices may be used after it.
+    typedef void (*PFN_OptiFgInput_Detach)(void* userData, uint32_t reason);
 
 #ifdef __cplusplus
 }

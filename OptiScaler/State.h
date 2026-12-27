@@ -42,6 +42,7 @@ enum class FGInput : uint32_t
     FSRFG,
     FSRFG30,
     XeFG,
+    Plugin, // A plugin's FG input (CustomFGInput), inputs/FG/Plugin_Inputs.h
 };
 
 template <> struct EnumConfig<FGInput>
@@ -51,7 +52,7 @@ template <> struct EnumConfig<FGInput>
     static constexpr std::pair<FGInput, std::string_view> mapping[] = {
         { FGInput::NoFG, "NoFG" },       { FGInput::Upscaler, "Upscaler" }, { FGInput::DLSSG, "DLSSG" },
         { FGInput::NvngxFG, "NvngxFG" }, { FGInput::FSRFG, "FSRFG" },       { FGInput::FSRFG30, "FSRFG30" },
-        { FGInput::XeFG, "XeFG" },
+        { FGInput::XeFG, "XeFG" },       { FGInput::Plugin, "Plugin" },
     };
 };
 

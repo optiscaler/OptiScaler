@@ -10,6 +10,7 @@
 #include <wrapped/wrapped_factory.h>
 
 #include <hudfix/Hudfix_Dx11.h>
+#include <inputs/FG/Plugin_Inputs.h>
 #include <upscalers/UpscalerInstances.h>
 #include <resource_tracking/ResTrack_dx11.h>
 
@@ -424,6 +425,10 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
     // Occlusion test belongs to the game window's swapchain, the real one is on a hidden window
     if ((Flags & DXGI_PRESENT_TEST) != 0)
         return _fgSwapChain->Present(SyncInterval, ValidPresentFlags(_fgSwapChain, SyncInterval, Flags));
+
+    // The plugin FG input finishes its D3D11 work for the frame, before the copy below
+    if (State::Instance().currentSwapchain == this)
+        PluginInputs::FrameEnd();
 
     if (_fgColorSpaceDirty && _gameColorSpace.has_value())
     {
