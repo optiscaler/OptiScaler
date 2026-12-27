@@ -85,6 +85,9 @@ struct ProviderEntry
     bool initedWithProcs[2] {};
     void* initedDevice[2] {};
 
+    // Base frame it was last seen in use or inited on, see ShutdownUnused
+    std::atomic_uint64_t lastUsed = 0;
+
     bool IsNative() const { return type == FGNvngxReplacement::None; }
 
     std::string Name() const { return type == FGNvngxReplacement::Custom ? customName : ProviderName(type); }
@@ -555,6 +558,8 @@ InitState EnsureInited(ProviderEntry* entry, API api)
     if (entry->IsNative())
         return Available(entry, api) ? InitState::Ready : InitState::Failed;
 
+    entry->lastUsed = baseFrames.load();
+
     const auto args = GetInitArgs(api);
 
     if (args == nullptr)
@@ -643,6 +648,38 @@ InitState EnsureInited(ProviderEntry* entry, API api)
     return success ? InitState::Ready : InitState::Failed;
 }
 
+// Shuts the provider down when it's inited on device, or on any device when anyDevice
+void ShutdownProvider(ProviderEntry* entry, API api, bool anyDevice, void* device)
+{
+    // Its runtime's lifetime stays with the NGX entry points
+    if (entry->IsNative())
+        return;
+
+    const int slot = ApiSlot(api);
+
+    {
+        std::scoped_lock lock(entry->initMutex);
+
+        if (!entry->inited[slot] || (!anyDevice && entry->initedDevice[slot] != device))
+            return;
+
+        entry->inited[slot] = false;
+        entry->initedWithProcs[slot] = false;
+        entry->initedDevice[slot] = nullptr;
+        managedState--;
+    }
+
+    NVSDK_NGX_Result result;
+
+    if (api == API::DX12)
+        result =
+            anyDevice ? entry->provider->D3D12_Shutdown() : entry->provider->D3D12_Shutdown1((ID3D12Device*) device);
+    else
+        result = anyDevice ? entry->provider->VULKAN_Shutdown() : entry->provider->VULKAN_Shutdown1((VkDevice) device);
+
+    LOG_INFO("{} shut down: {:X}", entry->Name(), (UINT) result);
+}
+
 // Shuts down the providers inited on device, or on any device when anyDevice
 void ShutdownProviders(API api, bool anyDevice, void* device)
 {
@@ -656,33 +693,7 @@ void ShutdownProviders(API api, bool anyDevice, void* device)
     const int slot = ApiSlot(api);
 
     for (auto* entry : entries)
-    {
-        if (entry->IsNative())
-            continue;
-
-        {
-            std::scoped_lock lock(entry->initMutex);
-
-            if (!entry->inited[slot] || (!anyDevice && entry->initedDevice[slot] != device))
-                continue;
-
-            entry->inited[slot] = false;
-            entry->initedWithProcs[slot] = false;
-            entry->initedDevice[slot] = nullptr;
-            managedState--;
-        }
-
-        NVSDK_NGX_Result result;
-
-        if (api == API::DX12)
-            result = anyDevice ? entry->provider->D3D12_Shutdown()
-                               : entry->provider->D3D12_Shutdown1((ID3D12Device*) device);
-        else
-            result =
-                anyDevice ? entry->provider->VULKAN_Shutdown() : entry->provider->VULKAN_Shutdown1((VkDevice) device);
-
-        LOG_INFO("{} shut down: {:X}", entry->Name(), (UINT) result);
-    }
+        ShutdownProvider(entry, api, anyDevice, device);
 
     std::scoped_lock lock(initArgsMutex);
 
@@ -1083,6 +1094,63 @@ ProviderEntry* UpdateActive(API api)
     return entry;
 }
 
+// switchMutex held. Shuts down the providers nothing used for RetireDelayBaseFrames base frames. Releasing a feature
+// isn't enough: a provider can put off destroying it to its next evaluate, which doesn't come after a switch, and keep
+// its device level objects until its shutdown. It's inited again when it's picked again.
+void ShutdownUnused()
+{
+    std::vector<ProviderEntry*> entries;
+
+    {
+        std::scoped_lock lock(registryMutex);
+        entries = Registry();
+    }
+
+    const uint64_t now = baseFrames.load();
+
+    for (auto* entry : entries)
+    {
+        if (entry->IsNative())
+            continue;
+
+        void* devices[2];
+
+        {
+            std::scoped_lock lock(entry->initMutex);
+
+            if (!entry->inited[0] && !entry->inited[1])
+                continue;
+
+            devices[0] = entry->initedDevice[0];
+            devices[1] = entry->initedDevice[1];
+        }
+
+        // Of either API, a provider's shutdown can take what its features on the other one use
+        bool used = entry == activeEntry.load() || entry == pendingTarget.load() || HasRetiredFeatures(entry);
+
+        if (!used)
+        {
+            std::scoped_lock lock(handlesMutex);
+            used = std::ranges::any_of(liveHandles, [&](const ProxyHandle* handle) { return handle->entry == entry; });
+        }
+
+        if (used)
+        {
+            entry->lastUsed = now;
+            continue;
+        }
+
+        if (now - entry->lastUsed.load() < Nvngx_FG::RetireDelayBaseFrames)
+            continue;
+
+        for (const auto api : { API::DX12, API::Vulkan })
+        {
+            if (auto device = devices[ApiSlot(api)]; device != nullptr)
+                ShutdownProvider(entry, api, false, device);
+        }
+    }
+}
+
 struct CommandContext
 {
     API api;
@@ -1130,6 +1198,8 @@ bool SwitchHandle(const CommandContext& context, ProxyHandle* handle, uint32_t f
 
     if (active == nullptr)
         return false;
+
+    ShutdownUnused();
 
     ProviderEntry* current;
 
