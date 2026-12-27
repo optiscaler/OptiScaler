@@ -156,6 +156,15 @@ bool DxgiFactoryHooks::PrepareDx12FlipFormat(DXGI_FORMAT& format)
         return true;
 
     case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        // XeFG and DLSSG reject FP16 swapchains, the others present scRGB as it is.
+        // The game keeps its scRGB buffers, Dx11wDx12SC encodes each frame as HDR10
+        if (State::Instance().activeFgOutput == FGOutput::XeFG || State::Instance().activeFgOutput == FGOutput::DLSSG)
+        {
+            LOG_INFO("Dx11wDx12 presenting the game's R16G16B16A16_FLOAT (scRGB) as R10G10B10A2_UNORM HDR10");
+            format = DXGI_FORMAT_R10G10B10A2_UNORM;
+        }
+        return true;
+
     case DXGI_FORMAT_B8G8R8A8_UNORM:
     case DXGI_FORMAT_R8G8B8A8_UNORM:
     case DXGI_FORMAT_R10G10B10A2_UNORM:

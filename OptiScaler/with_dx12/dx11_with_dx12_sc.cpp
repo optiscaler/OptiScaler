@@ -13,6 +13,7 @@
 #include <inputs/FG/Plugin_Inputs.h>
 #include <upscalers/UpscalerInstances.h>
 #include <resource_tracking/ResTrack_dx11.h>
+#include <shaders/Shader_Common.h>
 
 #include <Util.h>
 #include <Config.h>
@@ -46,6 +47,38 @@ void SafeCloseHandle(HANDLE& value)
         value = nullptr;
     }
 }
+
+// The game's scRGB (linear, BT.709 primaries, 1.0 = 80 nits) as HDR10 (BT.2020 primaries, ST.2084 curve over
+// 0 to 10000 nits), for the FG swapchain's R10G10B10A2 buffers in DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+constexpr char kHdr10EncodeShader[] = R"(
+Texture2D<float4> scene : register(t0);
+RWTexture2D<unorm float4> target : register(u0);
+
+[numthreads(8, 8, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    uint width, height;
+    target.GetDimensions(width, height);
+
+    if (id.x >= width || id.y >= height)
+        return;
+
+    const float3 bt709 = scene.Load(int3(id.xy, 0)).rgb;
+    const float3x3 toBt2020 = { 0.6274040, 0.3292820, 0.0433136,
+                                0.0690970, 0.9195400, 0.0113612,
+                                0.0163916, 0.0880132, 0.8955950 };
+    const float3 nits = max(mul(toBt2020, bt709) * 80.0, 0.0);
+
+    const float m1 = 2610.0 / 16384.0;
+    const float m2 = 2523.0 / 4096.0 * 128.0;
+    const float c1 = 3424.0 / 4096.0;
+    const float c2 = 2413.0 / 4096.0 * 32.0;
+    const float c3 = 2392.0 / 4096.0 * 32.0;
+    const float3 y = pow(saturate(nits / 10000.0), m1);
+
+    target[id.xy] = float4(pow((c1 + c2 * y) / (1.0 + c3 * y), m2), 1.0);
+}
+)";
 
 bool WaitForQueueIdle(ID3D12CommandQueue* queue, ID3D12Fence* fence, HANDLE fenceEvent, UINT64& fenceValue)
 {
@@ -238,14 +271,20 @@ Dx11wDx12SC::Dx11wDx12SC(IDXGISwapChain* real, IDXGISwapChain4* fgSC, ID3D11Devi
 
     _RefreshCachedSwapchainDesc();
 
-    LOG_INFO("Dx11wDx12SC {} created, real: {:X}, fg: {:X}, dx11: {:X}, dx12: {:X}, queue: {:X}", _id, (UINT64) _real,
-             (UINT64) _fgSwapChain, (UINT64) _dx11Device, (UINT64) _dx12Device, (UINT64) _dx12CommandQueue);
+    // HDR10 from the first frame, the game sets its colour space later
+    if (_ConvertsToHdr10())
+        _fgColorSpaceDirty = true;
+
+    LOG_INFO("Dx11wDx12SC {} created, real: {:X}, fg: {:X}, dx11: {:X}, dx12: {:X}, queue: {:X}, formats: {} -> {}",
+             _id, (UINT64) _real, (UINT64) _fgSwapChain, (UINT64) _dx11Device, (UINT64) _dx12Device,
+             (UINT64) _dx12CommandQueue, (UINT) _bufferFormat, (UINT) _fgBufferFormat);
 }
 
 Dx11wDx12SC::~Dx11wDx12SC()
 {
     MenuOverlayDx::CleanupRenderTarget(true, _handle);
     _ReleaseInteropObjects();
+    SafeRelease(_hdr10Shader);
 
     SafeRelease(_real4);
     SafeRelease(_real3);
@@ -430,12 +469,15 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
     if (State::Instance().currentSwapchain == this)
         PluginInputs::FrameEnd();
 
-    if (_fgColorSpaceDirty && _gameColorSpace.has_value())
+    if (_fgColorSpaceDirty)
     {
         _fgColorSpaceDirty = false;
 
-        auto csResult = _fgSwapChain->SetColorSpace1(_gameColorSpace.value());
-        LOG_DEBUG("Re-applied {} to FG swapchain: {:X}", (UINT) _gameColorSpace.value(), (UINT) csResult);
+        if (const auto fgColorSpace = _FgColorSpace(); fgColorSpace.has_value())
+        {
+            auto csResult = _fgSwapChain->SetColorSpace1(fgColorSpace.value());
+            LOG_DEBUG("Re-applied {} to FG swapchain: {:X}", (UINT) fgColorSpace.value(), (UINT) csResult);
+        }
     }
 
     // The FG library's swapchain isn't the current one, game's frames are counted here
@@ -807,6 +849,10 @@ UINT STDMETHODCALLTYPE Dx11wDx12SC::GetCurrentBackBufferIndex(void)
 HRESULT STDMETHODCALLTYPE Dx11wDx12SC::CheckColorSpaceSupport(DXGI_COLOR_SPACE_TYPE ColorSpace,
                                                               UINT* pColorSpaceSupport)
 {
+    // The game asks for its own FP16 buffers, the FG swapchain's are HDR10
+    if (_ConvertsToHdr10() && _real3 != nullptr)
+        return _real3->CheckColorSpaceSupport(ColorSpace, pColorSpaceSupport);
+
     if (_fgSwapChain != nullptr)
         return _fgSwapChain->CheckColorSpaceSupport(ColorSpace, pColorSpaceSupport);
 
@@ -817,6 +863,21 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::CheckColorSpaceSupport(DXGI_COLOR_SPACE_T
 HRESULT STDMETHODCALLTYPE Dx11wDx12SC::SetColorSpace1(DXGI_COLOR_SPACE_TYPE ColorSpace)
 {
     LOG_DEBUG("Dx11wDx12SC SetColorSpace1: {}", (UINT) ColorSpace);
+
+    if (_fgSwapChain != nullptr && _ConvertsToHdr10())
+    {
+        // Its scRGB frames reach the FG swapchain encoded as HDR10
+        auto result = _fgSwapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+        LOG_INFO("Dx11wDx12SC {} game colour space {} presented as HDR10: {:X}", _id, (UINT) ColorSpace, (UINT) result);
+
+        if (SUCCEEDED(result))
+        {
+            _gameColorSpace = ColorSpace;
+            _fgColorSpaceDirty = true;
+        }
+
+        return result;
+    }
 
     if (_fgSwapChain != nullptr)
     {
@@ -971,6 +1032,9 @@ bool Dx11wDx12SC::_InitInteropObjects()
         if (_openedDx11BackBufferStates.size() != _bufferCount)
             _openedDx11BackBufferStates.resize(_bufferCount, D3D12_RESOURCE_STATE_COMMON);
 
+        if (_hdr10Targets.size() != _bufferCount)
+            _hdr10Targets.resize(_bufferCount, nullptr);
+
         return true;
     }
 
@@ -1099,6 +1163,8 @@ bool Dx11wDx12SC::_InitInteropObjects()
     _openedDx11BackBuffers.assign(_bufferCount, nullptr);
     _sharedBackBufferHandles.assign(_bufferCount, nullptr);
     _openedDx11BackBufferStates.assign(_bufferCount, D3D12_RESOURCE_STATE_COMMON);
+    _ReleaseHdr10Targets();
+    _hdr10Targets.assign(_bufferCount, nullptr);
 
     _interopInitialized = true;
     return true;
@@ -1130,6 +1196,9 @@ bool Dx11wDx12SC::_RequestSharedBackBuffer(UINT index)
     if (_openedDx11BackBufferStates.size() <= index)
         _openedDx11BackBufferStates.resize(_bufferCount, D3D12_RESOURCE_STATE_COMMON);
 
+    if (_hdr10Targets.size() < _bufferCount)
+        _hdr10Targets.resize(_bufferCount, nullptr);
+
     if (_openedDx11BackBuffers[_currentFakeIndex] != nullptr)
         return true;
 
@@ -1152,6 +1221,14 @@ bool Dx11wDx12SC::_RequestSharedBackBuffer(UINT index)
         desc.CPUAccessFlags = 0;
         desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
+        // Written by the HDR10 pass in the FG swapchain's format, the DX12 copy takes it as is
+        const bool hdr10 = _ConvertsToHdr10();
+        if (hdr10)
+        {
+            desc.Format = _fgBufferFormat;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
+        }
+
         result = _dx11Device->CreateTexture2D(&desc, nullptr, &_sharedDx11BackBufferCopies[_currentFakeIndex]);
         if (FAILED(result) || _sharedDx11BackBufferCopies[_currentFakeIndex] == nullptr)
         {
@@ -1160,10 +1237,18 @@ bool Dx11wDx12SC::_RequestSharedBackBuffer(UINT index)
             return false;
         }
 
+        if (hdr10 && !_CreateHdr10Target(_currentFakeIndex))
+        {
+            SafeRelease(_sharedDx11BackBufferCopies[_currentFakeIndex]);
+            sourceTexture->Release();
+            return false;
+        }
+
         result = _sharedDx11BackBufferCopies[_currentFakeIndex]->QueryInterface(IID_PPV_ARGS(&dxgiResource));
         if (FAILED(result) || dxgiResource == nullptr)
         {
             LOG_ERROR("shadow IDXGIResource1 query {} failed: {:X}", _currentFakeIndex, (UINT) result);
+            SafeRelease(_hdr10Targets[_currentFakeIndex]);
             SafeRelease(_sharedDx11BackBufferCopies[_currentFakeIndex]);
             sourceTexture->Release();
             return false;
@@ -1176,6 +1261,7 @@ bool Dx11wDx12SC::_RequestSharedBackBuffer(UINT index)
         if (FAILED(result) || _sharedBackBufferHandles[_currentFakeIndex] == nullptr)
         {
             LOG_ERROR("shadow CreateSharedHandle {} failed: {:X}", _currentFakeIndex, (UINT) result);
+            SafeRelease(_hdr10Targets[_currentFakeIndex]);
             SafeRelease(_sharedDx11BackBufferCopies[_currentFakeIndex]);
             _sharedBackBufferHandles[_currentFakeIndex] = nullptr;
             sourceTexture->Release();
@@ -1220,9 +1306,29 @@ bool Dx11wDx12SC::_CopyDx11BackBufferToShared(UINT index)
     LOG_DEBUG("Copying DX11 backbuffer {} sourceTexture: {:X} to shadow copy {:X}", index, (size_t) sourceTexture,
               (size_t) _sharedDx11BackBufferCopies[_currentFakeIndex]);
 
-    _dx11Context->CopyResource(_sharedDx11BackBufferCopies[_currentFakeIndex], sourceTexture);
+    // A shadow copy is made for one of the two ways, its format follows it
+    const bool hdr10Copy = _currentFakeIndex < _hdr10Targets.size() && _hdr10Targets[_currentFakeIndex] != nullptr;
+    bool copied = false;
+
+    if (hdr10Copy != _ConvertsToHdr10())
+    {
+        // The DX12 copy needs the FG swapchain's format, a frame copied the other way would be invalid
+        if (!_hdr10Refused)
+            LOG_ERROR("shadow copy {} was made {}", _currentFakeIndex,
+                      hdr10Copy ? "for HDR10 encoding" : "for a plain copy");
+
+        _hdr10Refused = true;
+    }
+    else if (hdr10Copy)
+        copied = _EncodeHdr10(sourceTexture, _currentFakeIndex);
+    else
+    {
+        _dx11Context->CopyResource(_sharedDx11BackBufferCopies[_currentFakeIndex], sourceTexture);
+        copied = true;
+    }
+
     sourceTexture->Release();
-    return true;
+    return copied;
 }
 
 bool Dx11wDx12SC::_WaitDx11ThenDx12()
@@ -1465,6 +1571,12 @@ void Dx11wDx12SC::_ReleaseInteropBackBuffers()
     for (auto& handle : _sharedBackBufferHandles)
         SafeCloseHandle(handle);
 
+    _ReleaseHdr10Targets();
+    _hdr10Targets.clear();
+    SafeRelease(_hdr10SourceView);
+    SafeRelease(_hdr10Source);
+    _hdr10Refused = false;
+
     _openedDx11BackBufferStates.clear();
     _openedDx11BackBuffers.clear();
     _sharedDx11BackBufferCopies.clear();
@@ -1505,6 +1617,7 @@ void Dx11wDx12SC::_RefreshCachedSwapchainDesc()
 {
     _bufferCount = ResolveBufferCount(_real, _real1);
     _bufferFormat = ResolveBufferFormat(_real, _real1);
+    _fgBufferFormat = ResolveBufferFormat(_fgSwapChain, nullptr);
     _currentFakeIndex = _bufferCount > 0 ? _currentFakeIndex % _bufferCount : 0;
 }
 
@@ -1531,3 +1644,162 @@ void Dx11wDx12SC::_RefreshGlobalSwapchainDesc()
 UINT Dx11wDx12SC::_GetDx11BackBufferIndexForPresent() const { return 0; }
 
 void Dx11wDx12SC::_AdvanceFakeBackBufferIndex() { _currentFakeIndex = (_currentFakeIndex + 1) % _bufferCount; }
+
+bool Dx11wDx12SC::_ConvertsToHdr10() const
+{
+    return _bufferFormat == DXGI_FORMAT_R16G16B16A16_FLOAT && _fgBufferFormat == DXGI_FORMAT_R10G10B10A2_UNORM;
+}
+
+std::optional<DXGI_COLOR_SPACE_TYPE> Dx11wDx12SC::_FgColorSpace() const
+{
+    if (_ConvertsToHdr10())
+        return DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+
+    return _gameColorSpace;
+}
+
+bool Dx11wDx12SC::_CreateHdr10Target(UINT slot)
+{
+    if (_dx11Device == nullptr || slot >= _hdr10Targets.size() || slot >= _sharedDx11BackBufferCopies.size() ||
+        _sharedDx11BackBufferCopies[slot] == nullptr)
+    {
+        return false;
+    }
+
+    SafeRelease(_hdr10Targets[slot]);
+
+    D3D11_UNORDERED_ACCESS_VIEW_DESC viewDesc = {};
+    viewDesc.Format = _fgBufferFormat;
+    viewDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+    viewDesc.Texture2D.MipSlice = 0;
+
+    auto result =
+        _dx11Device->CreateUnorderedAccessView(_sharedDx11BackBufferCopies[slot], &viewDesc, &_hdr10Targets[slot]);
+
+    if (FAILED(result) || _hdr10Targets[slot] == nullptr)
+    {
+        LOG_ERROR("HDR10 target view {} failed: {:X}", slot, (UINT) result);
+        _hdr10Targets[slot] = nullptr;
+        return false;
+    }
+
+    return true;
+}
+
+void Dx11wDx12SC::_ReleaseHdr10Targets()
+{
+    for (auto& view : _hdr10Targets)
+        SafeRelease(view);
+}
+
+bool Dx11wDx12SC::_EncodeHdr10(ID3D11Texture2D* source, UINT slot)
+{
+    if (source == nullptr || _dx11Device == nullptr || _dx11Context == nullptr || slot >= _hdr10Targets.size() ||
+        _hdr10Targets[slot] == nullptr)
+    {
+        return false;
+    }
+
+    if (_hdr10Shader == nullptr)
+    {
+        // A failed compile would fail every frame the same way
+        if (_hdr10ShaderFailed)
+            return false;
+
+        ComPtr<ID3DBlob> blob;
+        blob.Attach(CompileShader(kHdr10EncodeShader, "CSMain", "cs_5_0"));
+
+        auto result = blob != nullptr ? _dx11Device->CreateComputeShader(blob->GetBufferPointer(),
+                                                                         blob->GetBufferSize(), nullptr, &_hdr10Shader)
+                                      : E_FAIL;
+
+        if (FAILED(result) || _hdr10Shader == nullptr)
+        {
+            LOG_ERROR("HDR10 encode shader failed: {:X}", (UINT) result);
+            _hdr10ShaderFailed = true;
+            _hdr10Shader = nullptr;
+            return false;
+        }
+    }
+
+    D3D11_TEXTURE2D_DESC sourceDesc = {};
+    source->GetDesc(&sourceDesc);
+
+    if (_hdr10Source != nullptr)
+    {
+        D3D11_TEXTURE2D_DESC copyDesc = {};
+        _hdr10Source->GetDesc(&copyDesc);
+
+        if (copyDesc.Width != sourceDesc.Width || copyDesc.Height != sourceDesc.Height ||
+            copyDesc.Format != sourceDesc.Format)
+        {
+            SafeRelease(_hdr10SourceView);
+            SafeRelease(_hdr10Source);
+        }
+    }
+
+    // Shaders can't read the game's backbuffer, the pass reads a copy of it
+    if (_hdr10Source == nullptr)
+    {
+        D3D11_TEXTURE2D_DESC copyDesc = sourceDesc;
+        copyDesc.MipLevels = 1;
+        copyDesc.ArraySize = 1;
+        copyDesc.Usage = D3D11_USAGE_DEFAULT;
+        copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        copyDesc.CPUAccessFlags = 0;
+        copyDesc.MiscFlags = 0;
+
+        auto result = _dx11Device->CreateTexture2D(&copyDesc, nullptr, &_hdr10Source);
+
+        if (SUCCEEDED(result))
+            result = _dx11Device->CreateShaderResourceView(_hdr10Source, nullptr, &_hdr10SourceView);
+
+        if (FAILED(result) || _hdr10Source == nullptr || _hdr10SourceView == nullptr)
+        {
+            LOG_ERROR("HDR10 source copy {}x{} format {} failed: {:X}", sourceDesc.Width, sourceDesc.Height,
+                      (UINT) sourceDesc.Format, (UINT) result);
+            SafeRelease(_hdr10SourceView);
+            SafeRelease(_hdr10Source);
+            return false;
+        }
+    }
+
+    _dx11Context->CopyResource(_hdr10Source, source);
+
+    // The game's compute bindings are put back after the pass
+    ID3D11ComputeShader* previousShader = nullptr;
+    ID3D11ClassInstance* previousInstances[D3D11_SHADER_MAX_INTERFACES] = {};
+    UINT previousInstanceCount = D3D11_SHADER_MAX_INTERFACES;
+    ID3D11ShaderResourceView* previousView = nullptr;
+    ID3D11UnorderedAccessView* previousTarget = nullptr;
+
+    _dx11Context->CSGetShader(&previousShader, previousInstances, &previousInstanceCount);
+    _dx11Context->CSGetShaderResources(0, 1, &previousView);
+    _dx11Context->CSGetUnorderedAccessViews(0, 1, &previousTarget);
+
+    _dx11Context->CSSetShader(_hdr10Shader, nullptr, 0);
+    _dx11Context->CSSetShaderResources(0, 1, &_hdr10SourceView);
+    _dx11Context->CSSetUnorderedAccessViews(0, 1, &_hdr10Targets[slot], nullptr);
+    _dx11Context->Dispatch((sourceDesc.Width + 7) / 8, (sourceDesc.Height + 7) / 8, 1);
+
+    const UINT keepCounter = static_cast<UINT>(-1);
+    _dx11Context->CSSetUnorderedAccessViews(0, 1, &previousTarget, &keepCounter);
+    _dx11Context->CSSetShaderResources(0, 1, &previousView);
+    _dx11Context->CSSetShader(previousShader, previousInstances, previousInstanceCount);
+
+    SafeRelease(previousTarget);
+    SafeRelease(previousView);
+    SafeRelease(previousShader);
+
+    for (UINT i = 0; i < previousInstanceCount && i < D3D11_SHADER_MAX_INTERFACES; ++i)
+        SafeRelease(previousInstances[i]);
+
+    if (!_hdr10Announced)
+    {
+        _hdr10Announced = true;
+        LOG_INFO("Dx11wDx12SC {} encodes the game's scRGB frames as HDR10, {}x{}", _id, sourceDesc.Width,
+                 sourceDesc.Height);
+    }
+
+    return true;
+}

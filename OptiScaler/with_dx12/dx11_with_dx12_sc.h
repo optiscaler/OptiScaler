@@ -87,6 +87,13 @@ class DECLSPEC_UUID("23b064bb-482d-416c-93b1-829acedfb3d0") Dx11wDx12SC final : 
     void _AdvanceFakeBackBufferIndex();
     bool _WaitForInteropCopyOnPresentQueue();
 
+    // The game's FP16 scRGB buffers are presented by an R10G10B10A2 FG swapchain as HDR10
+    bool _ConvertsToHdr10() const;
+    std::optional<DXGI_COLOR_SPACE_TYPE> _FgColorSpace() const;
+    bool _CreateHdr10Target(UINT slot);
+    bool _EncodeHdr10(ID3D11Texture2D* source, UINT slot);
+    void _ReleaseHdr10Targets();
+
     IDXGISwapChain* _real = nullptr;
     IDXGISwapChain1* _real1 = nullptr;
     IDXGISwapChain2* _real2 = nullptr;
@@ -134,9 +141,19 @@ class DECLSPEC_UUID("23b064bb-482d-416c-93b1-829acedfb3d0") Dx11wDx12SC final : 
     std::vector<HANDLE> _sharedBackBufferHandles;
     std::vector<D3D12_RESOURCE_STATES> _openedDx11BackBufferStates;
 
+    // HDR10 encoding: the pass reads a copy of the game's backbuffer and writes the shared copy of the slot
+    std::vector<ID3D11UnorderedAccessView*> _hdr10Targets;
+    ID3D11ComputeShader* _hdr10Shader = nullptr;
+    ID3D11Texture2D* _hdr10Source = nullptr;
+    ID3D11ShaderResourceView* _hdr10SourceView = nullptr;
+    bool _hdr10ShaderFailed = false;
+    bool _hdr10Announced = false;
+    bool _hdr10Refused = false;
+
     UINT _bufferCount = 0;
     UINT _currentFakeIndex = 0;
     DXGI_FORMAT _bufferFormat = DXGI_FORMAT_UNKNOWN;
+    DXGI_FORMAT _fgBufferFormat = DXGI_FORMAT_UNKNOWN;
     bool _interopInitialized = false;
     BOOL _fgResizedFullscreen = FALSE;
 
