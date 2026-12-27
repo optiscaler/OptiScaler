@@ -380,6 +380,9 @@
     <ClInclude Include="misc\DeferredRelease.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="misc\FeatureInUse.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="misc\VkQueueLock.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -924,6 +927,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="framegen\nvngx\NvngxReprojection_Dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\live\LiveSwapChain.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\live\LiveSwitch.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="framegen\nvngx\Nvngx_Native.h">
@@ -1866,6 +1875,12 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="framegen\nvngx\NvngxReprojection_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\live\LiveSwapChain.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\live\LiveSwitch.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="framegen\nvngx\Nvngx_Native.cpp">

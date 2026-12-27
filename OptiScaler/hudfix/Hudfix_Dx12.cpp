@@ -506,13 +506,18 @@ bool Hudfix_Dx12::IsResourceCheckActive()
         return false;
     }
 
-    if (State::Instance().currentFeature == nullptr || State::Instance().currentFG == nullptr)
+    if (State::Instance().activeFgInput != FGInput::Upscaler)
+        return false;
+
+    auto fg = State::Instance().currentFG;
+
+    if (State::Instance().currentFeature == nullptr || fg == nullptr)
     {
         // LOG_TRACK("State::Instance().currentFeature == nullptr || State::Instance().currentFG == nullptr");
         return false;
     }
 
-    if (!State::Instance().currentFG->IsActive() || State::Instance().fgChanged)
+    if (!fg->IsActive() || State::Instance().fgChanged)
     {
         // LOG_TRACK("!State::Instance().currentFG->IsActive() || State::Instance().fgChanged");
         return false;
@@ -841,7 +846,7 @@ bool Hudfix_Dx12::CheckForHudless(ID3D12GraphicsCommandList* cmdList, ResourceIn
                 if (buffer != _formatTransfer[fIndex]->Buffer())
                     break;
 
-                auto fgCmdList = s.currentFG->GetUICommandList();
+                auto fgCmdList = fg != nullptr ? fg->GetUICommandList() : nullptr;
 
                 if (fgCmdList == nullptr)
                     break;

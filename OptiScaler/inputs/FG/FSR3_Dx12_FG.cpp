@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "FSR3_Dx12_FG.h"
+#include <framegen/live/LiveSwitch.h>
 #include "Upscaler_Inputs.h"
 
 #include "Config.h"
@@ -372,6 +373,10 @@ static void ResourceBarrier(ID3D12GraphicsCommandList* InCommandList, ID3D12Reso
 static Fsr3::FfxErrorCode hkffxReplaceSwapchainForFrameinterpolationDX12(Fsr3::FfxCommandQueue gameQueue,
                                                                          Fsr3::FfxSwapchain& gameSwapChain)
 {
+    // It's the game's already
+    if (LiveSwitch::Owns((IUnknown*) gameSwapChain))
+        return Fsr3::FFX_OK;
+
     if (State::Instance().currentFG != nullptr && State::Instance().currentFGSwapchain != nullptr)
     {
         gameSwapChain = State::Instance().currentFGSwapchain;
@@ -391,7 +396,8 @@ static Fsr3::FfxErrorCode hkffxCreateFrameinterpolationSwapchainDX12(DXGI_SWAP_C
                                                                      IDXGIFactory* dxgiFactory,
                                                                      Fsr3::FfxSwapchain& outGameSwapChain)
 {
-    if (State::Instance().currentWrappedSwapchain != nullptr &&
+    // The live swapchain makes room for its successor on its own
+    if (!LiveSwitch::Owns(desc->OutputWindow) && State::Instance().currentWrappedSwapchain != nullptr &&
         State::Instance().currentSwapchainDesc.OutputWindow == desc->OutputWindow)
     {
         auto refCount = State::Instance().currentWrappedSwapchain->Release();
@@ -420,7 +426,7 @@ static Fsr3::FfxErrorCode hkffxCreateFrameinterpolationSwapchainForHwndDX12(
     {
         df->Release();
 
-        if (State::Instance().currentWrappedSwapchain != nullptr &&
+        if (!LiveSwitch::Owns(hWnd) && State::Instance().currentWrappedSwapchain != nullptr &&
             State::Instance().currentSwapchainDesc.OutputWindow == hWnd)
         {
             auto refCount = State::Instance().currentWrappedSwapchain->Release();

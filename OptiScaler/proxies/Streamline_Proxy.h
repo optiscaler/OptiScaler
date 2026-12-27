@@ -1,5 +1,6 @@
 #pragma once
 
+#include <framegen/live/LiveSwitch.h>
 #include "SysUtils.h"
 #include "Util.h"
 #include "Config.h"
@@ -459,6 +460,14 @@ class StreamlineProxy
         sl::AdapterInfo adapterInfo {};
         if (StreamlineProxy::IsFeatureSupported()(sl::kFeatureDLSS_G, adapterInfo) != sl::Result::eOk)
         {
+            // The game keeps running, the switch goes back to the output it came from
+            if (LiveSwitch::Enabled())
+            {
+                LOG_ERROR("Streamline doesn't support DLSSG here, init result: {}", (int) initResult);
+                State::EnableChecks(owner);
+                return false;
+            }
+
             if (State::Instance().activeFgNvngx == FGNvngxReplacement::None)
             {
                 Config::Instance()->FGNvngxReplacement = FGNvngxReplacement::Nukems;

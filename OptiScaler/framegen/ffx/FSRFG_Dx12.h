@@ -96,6 +96,7 @@ class FSRFG_Dx12 : public virtual IFGFeature_Dx12
                                   DXGI_SWAP_CHAIN_DESC1* desc, DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc,
                                   IDXGISwapChain1** swapChain) override final;
     bool ReleaseSwapchain(HWND hwnd) override final;
+    void WaitForPresents() override final;
 
     void CreateContext(ID3D12Device* device, FG_Constants& fgConstants) override final;
     void Activate() override final;

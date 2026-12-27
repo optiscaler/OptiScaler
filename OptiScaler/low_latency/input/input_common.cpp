@@ -3,6 +3,7 @@
 #include <misc/IdentifyGpu.h>
 
 #include "input_common.h"
+#include <framegen/live/LiveSwitch.h>
 #include "input_xell.h"
 #include <low_latency/low_latency_tech/ll_xell.h>
 #include <low_latency/low_latency_tech/ll_antilag2.h>
@@ -1685,6 +1686,13 @@ xell_context_handle_t InputCommon::acquire_xefg_xell(IUnknown* pDevice)
         if (set_low_latency_tech(pDevice, LowLatencyMode::XeLL) != InputResult::Ok)
             return nullptr;
 
+        // An AntiLag 2 output only leaves after a number of calls (delay_deinit), a live switch needs XeLL now
+        for (int i = 0; i < 60 && LiveSwitch::Enabled() && xell_output_context() == nullptr; i++)
+        {
+            if (set_low_latency_tech(pDevice, LowLatencyMode::XeLL) != InputResult::Ok)
+                return nullptr;
+        }
+
         auto context = xell_output_context();
         xefg_uses_output_xell = context != nullptr;
 
@@ -1788,6 +1796,16 @@ void InputCommon::release_xefg_xell()
 
     if (auto queue = xefg_present_queue.exchange(nullptr))
         queue->Release();
+}
+
+void InputCommon::fg_output_changed()
+{
+    // The output itself is picked again with the game's next call. One that stays was forced on for XeFG, or has to be.
+    if (auto current_tech = currently_active_tech.load())
+    {
+        current_tech->set_forced_mode(xefg_paced());
+        apply_sleep_mode(current_tech.get());
+    }
 }
 
 bool InputCommon::xefg_output_change_pending()

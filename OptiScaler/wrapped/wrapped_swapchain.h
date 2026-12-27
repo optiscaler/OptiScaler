@@ -7,6 +7,10 @@
 #include "dxgi1_6.h"
 #include "d3d12.h"
 
+#include <array>
+#include <atomic>
+#include <string>
+
 using Microsoft::WRL::ComPtr;
 
 #define USE_LOCAL_MUTEX
@@ -22,6 +26,11 @@ class DECLSPEC_UUID("3af622a3-82d0-49cd-994f-cce05122c222") WrappedIDXGISwapChai
 
     // Queue the real swapchain was created with or rebound to by ResizeBuffers1
     IUnknown* PresentQueue() const { return _device; }
+
+    // Frees the window's real swapchains although something else still holds our wrappers of them, like an overlay that
+    // only lets go when the next one is made. The wrappers stay for their holders, every call to them fails from then
+    // on. Gives the number of wrappers that were still held.
+    static int RetireAll(HWND hwnd);
 
     // implement IUnknown
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override;
@@ -86,9 +95,22 @@ class DECLSPEC_UUID("3af622a3-82d0-49cd-994f-cce05122c222") WrappedIDXGISwapChai
     HRESULT STDMETHODCALLTYPE SetHDRMetaData(DXGI_HDR_METADATA_TYPE Type, UINT Size, void* pMetaData) override;
 
   private:
+    void FreeReal();
+    void CountReference(void* caller, LONG change);
+    std::string DescribeHolders() const;
+
+    // Who took and gave back references, for the log when a wrapper is retired
+    struct Caller
+    {
+        std::atomic<void*> address = nullptr;
+        std::atomic<LONG> references = 0;
+    };
+
+    std::array<Caller, 48> _callers {};
+
     IDXGISwapChain* _real = nullptr;
 
-    // Object the game got from creation, a Streamline proxy owns the real swapchain
+    // Object the game got from creation, a Streamline proxy owns the real swapchain. None once it was freed.
     IUnknown* _owner = nullptr;
     IDXGISwapChain1* _real1 = nullptr;
     IDXGISwapChain2* _real2 = nullptr;

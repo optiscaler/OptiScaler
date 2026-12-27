@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "D3D12_Hooks.h"
+#include <framegen/live/LiveSwitch.h>
 #include "Sampler_Overrides.h"
 
 #include <Util.h>
@@ -991,8 +992,8 @@ struct CmdListHookConfig
         c.restoreCompute = config->RestoreComputeSignature.value_or_default();
         c.restoreGraphics = config->RestoreGraphicSignature.value_or_default();
         c.extended = config->ExtendedStateRestore.value_or_default();
-        c.hookDescriptorHeaps = c.extended || (config->FGHudfixPersistentBindings.value_or_default() &&
-                                               State::Instance().activeFgInput == FGInput::Upscaler);
+        c.hookDescriptorHeaps =
+            c.extended || (config->FGHudfixPersistentBindings.value_or_default() && LiveSwitch::TracksHudless());
         return c;
     }
 };
@@ -2112,8 +2113,7 @@ static HRESULT hkCreateRootSignature(ID3D12Device* device, UINT nodeMask, const 
     const bool samplerOverride = config->MipmapBiasOverride.has_value() || config->AnisotropyOverride.has_value();
     const bool trackRootLayout = extendedStateRestore || samplerOverride;
     const bool trackHudfixRootSignature = config->FGHudfixPersistentBindings.value_or_default() &&
-                                          State::Instance().activeFgInput == FGInput::Upscaler &&
-                                          !config->FGDisableHUDFix.value_or_default();
+                                          LiveSwitch::TracksHudless() && !config->FGDisableHUDFix.value_or_default();
 
     if (!samplerOverride && !extendedStateRestore && !trackHudfixRootSignature)
     {
@@ -2448,8 +2448,7 @@ static void HookToDevice(ID3D12Device* InDevice)
 
     HookToCommandList(InDevice);
 
-    if (State::Instance().activeFgInput == FGInput::Upscaler &&
-        !Config::Instance()->FGDisableHUDFix.value_or_default() &&
+    if (LiveSwitch::TracksHudless() && !Config::Instance()->FGDisableHUDFix.value_or_default() &&
         State::Instance().swapchainInteropApi == SwapchainInteropApi::None)
     {
         ResTrack_Dx12::HookDevice(InDevice);

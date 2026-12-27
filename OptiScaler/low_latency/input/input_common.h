@@ -232,6 +232,9 @@ class InputCommon
 
     // The XeLL context OptiScaler's XeFG paces with (see xefg_xell), released after XeFG's context is destroyed
     static xell_context_handle_t acquire_xefg_xell(IUnknown* pDevice);
+
+    // The FG output changed while the game runs: the output in use follows the new one's rules
+    static void fg_output_changed();
     static void release_xefg_xell();
 
     // A changed output that waits for XeFG to start again

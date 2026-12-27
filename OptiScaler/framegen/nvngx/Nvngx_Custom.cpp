@@ -48,6 +48,9 @@ NVSDK_NGX_Result Nvngx_Custom::D3D12_CreateFeature(ID3D12GraphicsCommandList* In
     const auto isLoaded = [](const std::filesystem::path& dll)
     { return KernelBaseProxy::GetModuleHandleW_()(dll.c_str()) != nullptr; };
 
+    if (!_path.empty())
+        _ranFromFolder = true;
+
     const bool loadedBefore = isLoaded(AnrVulkanLoader);
     const auto result = Nvngx_DllProxy::D3D12_CreateFeature(InCmdList, InFeatureID, InParameters, OutHandle);
 

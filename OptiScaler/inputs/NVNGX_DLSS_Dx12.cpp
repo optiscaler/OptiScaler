@@ -6,6 +6,7 @@
 #include "NVNGX_Parameter.h"
 #include "proxies/Nvngx_Proxy.h"
 #include "upscalers/UpscalerInstances.h"
+#include <framegen/live/LiveSwitch.h>
 
 #include <upscalers/FeatureProvider_Dx12.h>
 #include "upscalers/dlss/DLSSFeature_Dx12.h"
@@ -24,6 +25,7 @@
 #include <shared_mutex>
 #include "detours/detours.h"
 #include <ankerl/unordered_dense.h>
+#include <misc/FeatureInUse.h>
 #include <misc/IdentifyGpu.h>
 
 static ankerl::unordered_dense::map<unsigned int, ContextData<IFeature_Dx12>> Dx12Contexts;
@@ -127,6 +129,12 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_Init_Ext(unsigned long long InApp
     if (State::Instance().nvngxDx12Inited && InDevice == D3D12Device && !_d3d12DeviceDestroyed)
     {
         LOG_WARN("NVNGX already inited");
+
+        // A live switch to DLSSG comes after the game's own init, its provider needs one too
+        if (LiveSwitch::Enabled() && Nvngx_FG::Managed())
+            Nvngx_FG::D3D12_Init_Ext(InApplicationId, InApplicationDataPath, NVNGXProxy::NgxDevice(InDevice),
+                                     InSDKVersion, &localFeatureInfo);
+
         return NVSDK_NGX_Result_Success;
     }
 
@@ -370,12 +378,12 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_Shutdown(void)
     }
 
     // Disabled to prevent crash
-    if (State::Instance().currentFG != nullptr && State::Instance().activeFgInput == FGInput::Upscaler)
+    if (auto fg = State::Instance().currentFG; fg != nullptr && State::Instance().activeFgInput == FGInput::Upscaler)
     {
         if (State::Instance().isShuttingDown)
-            State::Instance().currentFG->Shutdown();
+            fg->Shutdown();
         else
-            State::Instance().currentFG->DestroyFGContext();
+            fg->DestroyFGContext();
 
         State::Instance().clearCapturedHudlesses = true;
     }
@@ -822,10 +830,10 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_ReleaseFeature(NVSDK_NGX_Handle* 
     auto handleId = InHandle->Id;
 
     // Clean up framegen
-    if (State::Instance().currentFG != nullptr && State::Instance().activeFgInput == FGInput::Upscaler)
+    if (auto fg = State::Instance().currentFG; fg != nullptr && State::Instance().activeFgInput == FGInput::Upscaler)
     {
         State::Instance().fgChanged = true;
-        State::Instance().currentFG->DestroyFGContext();
+        fg->DestroyFGContext();
         State::Instance().clearCapturedHudlesses = true;
         UpscalerInputsDx12::Reset();
     }
@@ -876,6 +884,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_ReleaseFeature(NVSDK_NGX_Handle* 
             // Clear global reference if it matches
             if (deviceContext == State::Instance().currentFeature)
                 State::Instance().currentFeature = nullptr;
+
+            FeatureInUse::WaitUntilUnused();
 
             // Erase from map (smart pointer reset is implicit on erase)
             Dx12Contexts.erase(it);
@@ -930,7 +940,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_GetFeatureRequirements(
     const bool isFG = FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_FrameGeneration;
     // NVIDIA's DLSSG answers for itself below
     const bool dlssgAdjacent = (Nvngx_FG::isDx12Available() && Nvngx_FG::ActiveType() != FGNvngxReplacement::None) ||
-                               State::Instance().activeFgInput == FGInput::DLSSG;
+                               LiveSwitch::Offers(FGInput::DLSSG);
 
     if (isUpscaling || (isFG && dlssgAdjacent))
     {

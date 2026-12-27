@@ -1,5 +1,6 @@
 #pragma once
 #include "SysUtils.h"
+#include <State.h>
 #include <dxgi1_6.h>
 #include <d3d12.h>
 
@@ -37,6 +38,31 @@ class FGHooks
     // Force V-Sync's sync interval and tearing flag for a present. Not on dxvk/vkd3d-proton while V-Sync goes through
     // their Vulkan swapchain's present mode
     static void ApplyForcedVsync(IDXGISwapChain* pSwapChain, UINT& SyncInterval, UINT& Flags);
+
+    // Live switching: LiveSwapChain holds the FG output's swapchain and calls these for it. Its library's class isn't
+    // detoured then, the next output's swapchain is of another one.
+
+    // Loads what the output needs. False: it can't run
+    static bool OutputReady(FGOutput output);
+
+    // The output's swapchain on the window, a plain one for output None. State's active output has to be this one.
+    static IDXGISwapChain1* CreateLiveInner(FGOutput output, IDXGIFactory* factory, ID3D12CommandQueue* queue,
+                                            HWND hwnd, DXGI_SWAP_CHAIN_DESC1 desc,
+                                            const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreenDesc);
+
+    // Takes the caller's only reference and frees the window. False: the FG library kept the swapchain, it's still
+    // State's current one and the caller still has its reference.
+    static bool ReleaseLiveInner(IDXGISwapChain4* swapchain, HWND hwnd);
+
+    static HRESULT LivePresent(IDXGISwapChain4* swapchain, UINT SyncInterval, UINT Flags,
+                               const DXGI_PRESENT_PARAMETERS* pPresentParameters);
+    static HRESULT LiveResizeBuffers(IDXGISwapChain4* swapchain, UINT BufferCount, UINT Width, UINT Height,
+                                     DXGI_FORMAT Format, UINT SwapChainFlags, const UINT* pCreationNodeMask,
+                                     IUnknown* const* ppPresentQueue);
+    static HRESULT LiveResizeTarget(IDXGISwapChain4* swapchain, const DXGI_MODE_DESC* pNewTargetParameters);
+    static HRESULT LiveSetFullscreenState(IDXGISwapChain4* swapchain, BOOL Fullscreen, IDXGIOutput* pTarget);
+    static HRESULT LiveGetFullscreenState(IDXGISwapChain4* swapchain, BOOL* pFullscreen, IDXGIOutput** ppTarget);
+    static HRESULT LiveGetFullscreenDesc(IDXGISwapChain4* swapchain, DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pDesc);
 
   private:
     using PFN_Present = rewrite_signature<decltype(&IDXGISwapChain::Present)>::type;
@@ -87,6 +113,10 @@ class FGHooks
     inline static IUnknown* _failedDiscardFGSwapchain = nullptr;
 
     static void HookFGSwapchain(IDXGISwapChain* pSwapChain);
+
+    // Live switching: the functions of the current output's swapchain class, taken again for each one
+    static void BindFGSwapchain(IDXGISwapChain* pSwapChain);
+    inline static bool _boundLive = false;
     static bool UseBorderless();
     static void ApplyBorderless(IDXGIOutput* target);
     static void RestoreWindow(UINT width, UINT height);

@@ -129,9 +129,12 @@ NvAPI_Status ReflexHooks::processGameMarker(IUnknown* pDev, NV_LATENCY_MARKER_PA
 
     static bool skip[20] = {};
 
+    // Read once, a live switch can clear it on the presenting thread
+    auto fg = State::Instance().currentFG;
+
     if (State::Instance().activeFgOutput == FGOutput::DLSSG && StreamlineProxy::IsD3D12Inited() &&
-        Config::Instance()->FGDLSSGUseGamesReflexMarkers.value_or_default() && State::Instance().currentFG &&
-        State::Instance().currentFG->IsActive() && !State::Instance().currentFG->IsPaused())
+        Config::Instance()->FGDLSSGUseGamesReflexMarkers.value_or_default() && fg != nullptr && fg->IsActive() &&
+        !fg->IsPaused())
     {
         sl::PCLMarker marker {};
         bool noMarker = false;
@@ -198,14 +201,14 @@ NvAPI_Status ReflexHooks::processGameMarker(IUnknown* pDev, NV_LATENCY_MARKER_PA
 
         if (!noMarker && !skip[index])
         {
-            if (pSetLatencyMarkerParams->markerType == PRESENT_START && State::Instance().currentFG != nullptr)
+            if (pSetLatencyMarkerParams->markerType == PRESENT_START)
             {
-                auto frameCount = State::Instance().currentFG->FrameCount();
+                auto frameCount = fg->FrameCount();
                 if (pSetLatencyMarkerParams->frameID - frameCount > 1)
                     LOG_WARN("FrameId Moved too much??? {} -> {}", frameCount, pSetLatencyMarkerParams->frameID);
 
                 if (pSetLatencyMarkerParams->frameID != frameCount)
-                    State::Instance().currentFG->SetFrameCount(pSetLatencyMarkerParams->frameID);
+                    fg->SetFrameCount(pSetLatencyMarkerParams->frameID);
 
                 State::Instance().reflexFrameId = pSetLatencyMarkerParams->frameID;
             }
@@ -262,11 +265,12 @@ NvAPI_Status ReflexHooks::processGameMarker(IUnknown* pDev, NV_LATENCY_MARKER_PA
 bool ReflexHooks::streamlineSleep()
 {
     auto& state = State::Instance();
+    auto fg = state.currentFG;
 
     // With OptiScaler's DLSSG output the game's markers go to its Streamline, which then sleeps for the game
     if (state.activeFgOutput != FGOutput::DLSSG ||
-        !Config::Instance()->FGDLSSGUseGamesReflexMarkers.value_or_default() || state.currentFG == nullptr ||
-        !state.currentFG->IsActive() || state.currentFG->IsPaused())
+        !Config::Instance()->FGDLSSGUseGamesReflexMarkers.value_or_default() || fg == nullptr || !fg->IsActive() ||
+        fg->IsPaused())
     {
         return false;
     }

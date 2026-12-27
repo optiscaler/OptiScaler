@@ -25,6 +25,9 @@ class DxgiFactoryWrappedCalls
                                               DXGI_GPU_PREFERENCE GpuPreference, REFIID riid, void** ppvAdapter);
 
   private:
+    // Makes the swapchains behind the game's (CreateLiveInner)
+    friend class FGHooks;
+
     // To prevent recursive FG swapchain creation
     inline static bool _skipFGSwapChainCreation = false;
 
