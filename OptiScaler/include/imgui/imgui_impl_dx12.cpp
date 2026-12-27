@@ -391,6 +391,9 @@ void ImGui_ImplDX12_RenderDrawData(ImDrawData* draw_data, ID3D12GraphicsCommandL
                 // Bind texture, Draw
                 D3D12_GPU_DESCRIPTOR_HANDLE texture_handle = {};
                 texture_handle.ptr = (UINT64)pcmd->GetTexID();
+                // A texture whose creation failed (UpdateTexture retries it) has no descriptor: skip, never bind 0.
+                if (texture_handle.ptr == 0)
+                    continue;
                 command_list->SetGraphicsRootDescriptorTable(1, texture_handle);
                 command_list->DrawIndexedInstanced(pcmd->ElemCount, 1, pcmd->IdxOffset + global_idx_offset, pcmd->VtxOffset + global_vtx_offset, 0);
             }
@@ -425,6 +428,23 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
     ImGui_ImplDX12_Data* bd = ImGui_ImplDX12_GetBackendData();
     bool need_barrier_before_copy = true; // Do we need a resource barrier before we copy new data in?
 
+    // Any of the objects below can fail to be made (a removed device, no memory, an empty update rectangle), and release
+    // builds compile the IM_ASSERTs out: a null upload buffer was mapped (an access violation reading address 0 with the
+    // menu open in a DirectX 11 game on a DirectX 12 frame generation swapchain). On a failure this frame's upload is
+    // given up and the texture's request stands, so the next frame tries again; a texture this call made goes with it.
+    const bool creating = tex->Status == ImTextureStatus_WantCreate;
+    const auto abandon = [&]()
+    {
+        ImGui_ImplDX12_Texture* made = creating ? (ImGui_ImplDX12_Texture*)tex->BackendUserData : nullptr;
+        if (made == nullptr)
+            return;
+        bd->InitInfo.SrvDescriptorFreeFn(&bd->InitInfo, made->hFontSrvCpuDescHandle, made->hFontSrvGpuDescHandle);
+        SafeRelease(made->pTextureResource);
+        IM_DELETE(made);
+        tex->SetTexID(ImTextureID_Invalid);
+        tex->BackendUserData = nullptr;
+    };
+
     if (tex->Status == ImTextureStatus_WantCreate)
     {
         // Create and upload new texture to graphics system
@@ -454,8 +474,14 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
         desc.Flags = D3D12_RESOURCE_FLAG_NONE;
 
         ID3D12Resource* pTexture = nullptr;
-        bd->pd3dDevice->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc,
-            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&pTexture));
+        if (FAILED(bd->pd3dDevice->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&pTexture))) || pTexture == nullptr)
+        {
+            SafeRelease(pTexture);
+            bd->InitInfo.SrvDescriptorFreeFn(&bd->InitInfo, backend_tex->hFontSrvCpuDescHandle, backend_tex->hFontSrvGpuDescHandle);
+            IM_DELETE(backend_tex);
+            return; // still WantCreate: tried again next frame
+        }
 
         // Create SRV
         D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc;
@@ -492,6 +518,15 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
 
         // Update full texture or selected blocks. We only ever write to textures regions which have never been used before!
         // This backend choose to use tex->UpdateRect but you can use tex->Updates[] to upload individual regions.
+        if (upload_w <= 0 || upload_h <= 0 || backend_tex == nullptr || backend_tex->pTextureResource == nullptr)
+        {
+            // Nothing to copy (an empty update rectangle), or no texture to copy into.
+            if (upload_w <= 0 || upload_h <= 0)
+                tex->SetStatus(ImTextureStatus_OK);
+            else
+                abandon();
+            return;
+        }
         UINT upload_pitch_src = upload_w * tex->BytesPerPixel;
         UINT upload_pitch_dst = (upload_pitch_src + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u);
         UINT upload_size = upload_pitch_dst * upload_h;
@@ -518,33 +553,43 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
 
         // FIXME-OPT: Can upload buffer be reused?
         ID3D12Resource* uploadBuffer = nullptr;
-        HRESULT hr = bd->pd3dDevice->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc,
-            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&uploadBuffer));
-        IM_ASSERT(SUCCEEDED(hr));
-
-        // Create temporary command list and execute immediately
         ID3D12Fence* fence = nullptr;
-        hr = bd->pd3dDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
-        IM_ASSERT(SUCCEEDED(hr));
-
-        HANDLE event = ::CreateEvent(0, 0, 0, 0);
-        IM_ASSERT(event != nullptr);
-
-        // FIXME-OPT: Create once and reuse?
+        HANDLE event = nullptr;
         ID3D12CommandAllocator* cmdAlloc = nullptr;
-        hr = bd->pd3dDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&cmdAlloc));
-        IM_ASSERT(SUCCEEDED(hr));
-
-        // FIXME-OPT: Can be use the one from user? (pass ID3D12GraphicsCommandList* to ImGui_ImplDX12_UpdateTextures)
         ID3D12GraphicsCommandList* cmdList = nullptr;
-        hr = bd->pd3dDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmdAlloc, nullptr, IID_PPV_ARGS(&cmdList));
-        IM_ASSERT(SUCCEEDED(hr));
-
-        // Copy to upload buffer
         void* mapped = nullptr;
         D3D12_RANGE range = { 0, upload_size };
-        hr = uploadBuffer->Map(0, &range, &mapped);
-        IM_ASSERT(SUCCEEDED(hr));
+        const auto release = [&]()
+        {
+            SafeRelease(cmdList);
+            SafeRelease(cmdAlloc);
+            if (event != nullptr)
+                ::CloseHandle(event);
+            SafeRelease(fence);
+            SafeRelease(uploadBuffer);
+        };
+        HRESULT hr = bd->pd3dDevice->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&uploadBuffer));
+        // Create temporary command list and execute immediately
+        if (SUCCEEDED(hr) && uploadBuffer != nullptr)
+            hr = bd->pd3dDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+        if (SUCCEEDED(hr) && fence != nullptr)
+            event = ::CreateEvent(0, 0, 0, 0);
+        // FIXME-OPT: Create once and reuse?
+        if (event != nullptr)
+            hr = bd->pd3dDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&cmdAlloc));
+        // FIXME-OPT: Can be use the one from user? (pass ID3D12GraphicsCommandList* to ImGui_ImplDX12_UpdateTextures)
+        if (event != nullptr && SUCCEEDED(hr) && cmdAlloc != nullptr)
+            hr = bd->pd3dDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmdAlloc, nullptr, IID_PPV_ARGS(&cmdList));
+        // Copy to upload buffer
+        if (event != nullptr && SUCCEEDED(hr) && cmdList != nullptr)
+            hr = uploadBuffer->Map(0, &range, &mapped);
+        if (event == nullptr || FAILED(hr) || cmdList == nullptr || mapped == nullptr)
+        {
+            release();
+            abandon();
+            return;
+        }
         for (int y = 0; y < upload_h; y++)
             memcpy((void*)((uintptr_t)mapped + y * upload_pitch_dst), tex->GetPixelsAt(upload_x, upload_y + y), upload_pitch_src);
         uploadBuffer->Unmap(0, &range);
@@ -589,25 +634,31 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
         }
 
         hr = cmdList->Close();
-        IM_ASSERT(SUCCEEDED(hr));
+        if (FAILED(hr))
+        {
+            release();
+            abandon();
+            return;
+        }
 
         ID3D12CommandQueue* cmdQueue = bd->pCommandQueue;
         cmdQueue->ExecuteCommandLists(1, (ID3D12CommandList* const*)&cmdList);
         hr = cmdQueue->Signal(fence, 1);
-        IM_ASSERT(SUCCEEDED(hr));
 
         // FIXME-OPT: Suboptimal?
         // - To remove this may need to create NumFramesInFlight x ImGui_ImplDX12_FrameContext in backend data (mimick docking version)
         // - Store per-frame in flight: upload buffer?
         // - Where do cmdList and cmdAlloc fit?
-        fence->SetEventOnCompletion(1, event);
-        ::WaitForSingleObject(event, INFINITE);
+        // A failed Signal (a removed device) never completes the fence: waiting on it would hang the present.
+        if (SUCCEEDED(hr) && SUCCEEDED(fence->SetEventOnCompletion(1, event)))
+            ::WaitForSingleObject(event, INFINITE);
 
-        cmdList->Release();
-        cmdAlloc->Release();
-        ::CloseHandle(event);
-        fence->Release();
-        uploadBuffer->Release();
+        release();
+        if (FAILED(hr))
+        {
+            abandon();
+            return;
+        }
         tex->SetStatus(ImTextureStatus_OK);
     }
 
