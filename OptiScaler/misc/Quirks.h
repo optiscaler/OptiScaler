@@ -38,6 +38,8 @@ enum class GameQuirk : uint64_t
     ExactSwapchainImageCount, // Vulkan: game breaks with more swapchain images than it asked for, like Mailbox has them
     NvngxSwapchainUpgrade,    // FG Input Nvngx: DLSS-G only sees swapchains that are created through Streamline
     ReleaseDlssMemoryWithFeature, // Ask DLSS to free its cached resources with the feature (Dead Space)
+    // XeFG passthrough off on AMD once RTSS has hooked the game (Crimson Desert)
+    SuspendAmdXeFGWithRtss,
     // Don't forget to add the new entry to printQuirks
     _
 };
