@@ -2,6 +2,7 @@
 #include <Config.h>
 #include <Util.h>
 #include <proxies/FfxApi_Proxy.h>
+#include <hooks/Vulkan_Hooks.h>
 #include "FFXFeature_Vk.h"
 #include "nvsdk_ngx_vk.h"
 #include "MathUtils.h"
@@ -152,7 +153,13 @@ static PFN_vkVoidFunction VKAPI_CALL FfxGetDeviceProcAddr(VkDevice device, const
 {
     auto function = o_FfxGetDeviceProcAddr(device, pName);
 
-    if (function == nullptr || pName == nullptr || std::strcmp(pName, "vkCreatePipelineLayout") != 0)
+    if (function == nullptr || pName == nullptr)
+        return function;
+
+    if (std::strcmp(pName, "vkCreateDescriptorPool") == 0)
+        return VulkanHooks::GetFfxDeviceProcAddr(device, pName);
+
+    if (std::strcmp(pName, "vkCreatePipelineLayout") != 0)
         return function;
 
     o_FfxCreatePipelineLayout = (PFN_vkCreatePipelineLayout) function;

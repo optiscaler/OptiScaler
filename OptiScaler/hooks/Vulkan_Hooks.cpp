@@ -2470,6 +2470,43 @@ PFN_vkVoidFunction VulkanHooks::GetDeviceProcAddr(VkDevice device, const char* p
     return nullptr;
 }
 
+// FFX asks for 512 descriptors of each type per set. Intel's driver allocates 3 GB for SDK 2.x's pool and fails to
+// create FSR-FG's second one, which is twice as large. Its shaders use 17 of a type at most and nearly all of them
+// under 10.
+static VkResult VKAPI_CALL FfxCreateDescriptorPool(VkDevice device, const VkDescriptorPoolCreateInfo* pCreateInfo,
+                                                   const VkAllocationCallbacks* pAllocator,
+                                                   VkDescriptorPool* pDescriptorPool)
+{
+    auto createPool = (PFN_vkCreateDescriptorPool) VulkanHooks::GetDeviceProcAddr(device, "vkCreateDescriptorPool");
+
+    // The bindless pools don't have the flag, their few sets are large
+    if ((pCreateInfo->flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT) == 0)
+        return createPool(device, pCreateInfo, pAllocator, pDescriptorPool);
+
+    std::vector<VkDescriptorPoolSize> sizes(pCreateInfo->pPoolSizes,
+                                            pCreateInfo->pPoolSizes + pCreateInfo->poolSizeCount);
+
+    for (auto& size : sizes)
+        size.descriptorCount = std::min(size.descriptorCount, pCreateInfo->maxSets * 16);
+
+    auto createInfo = *pCreateInfo;
+    createInfo.pPoolSizes = sizes.data();
+
+    auto result = createPool(device, &createInfo, pAllocator, pDescriptorPool);
+    LOG_DEBUG("FFX descriptor pool, sets: {}, result: {}", createInfo.maxSets, (int) result);
+    return result;
+}
+
+PFN_vkVoidFunction VulkanHooks::GetFfxDeviceProcAddr(VkDevice device, const char* pName)
+{
+    auto function = GetDeviceProcAddr(device, pName);
+
+    if (function != nullptr && pName != nullptr && std::strcmp(pName, "vkCreateDescriptorPool") == 0)
+        return (PFN_vkVoidFunction) &FfxCreateDescriptorPool;
+
+    return function;
+}
+
 // vulkan-1's exported vkSignalSemaphore dispatches through the device's core 1.2 entry, which a device with only
 // VK_KHR_timeline_semaphore (RDR2) doesn't have
 VkResult VulkanHooks::SignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo* pSignalInfo)

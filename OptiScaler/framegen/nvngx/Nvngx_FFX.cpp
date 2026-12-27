@@ -1325,7 +1325,7 @@ NVSDK_NGX_Result Nvngx_FFX::VULKAN_EvaluateFeature(VkCommandBuffer InCmdList, co
     backendDesc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
     backendDesc.vkDevice = InOurHandle->vkDevice;
     backendDesc.vkPhysicalDevice = vkPhysicalDevice;
-    backendDesc.vkDeviceProcAddr = &VulkanHooks::GetDeviceProcAddr;
+    backendDesc.vkDeviceProcAddr = &VulkanHooks::GetFfxDeviceProcAddr;
 
     // Version queries take a VkDeviceContext, which is what follows the header
     return Evaluate(ApiVk, &backendDesc.header, &backendDesc.vkDevice, InCmdList, InOurHandle, InParameters);

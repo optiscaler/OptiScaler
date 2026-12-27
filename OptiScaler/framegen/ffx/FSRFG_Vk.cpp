@@ -782,7 +782,7 @@ void FSRFG_Vk::CreateContext()
     backendDesc.header.type = FfxApiProxy::VkBackendType(_ffx);
     backendDesc.vkDevice = _device;
     backendDesc.vkPhysicalDevice = _physicalDevice;
-    backendDesc.vkDeviceProcAddr = &VulkanHooks::GetDeviceProcAddr;
+    backendDesc.vkDeviceProcAddr = &VulkanHooks::GetFfxDeviceProcAddr;
 
     ffxCreateContextDescFrameGeneration createFg {};
     createFg.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;

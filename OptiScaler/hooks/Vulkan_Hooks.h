@@ -68,6 +68,9 @@ class VulkanHooks
     // vkGetDeviceProcAddr without OptiScaler's hooks
     static PFN_vkVoidFunction GetDeviceProcAddr(VkDevice device, const char* pName);
 
+    // The same for FFX contexts, with smaller descriptor pools
+    static PFN_vkVoidFunction GetFfxDeviceProcAddr(VkDevice device, const char* pName);
+
     // A device the game created through the hooks (not dxvk/vkd3d-proton's), with what LatencyFleX 2 needs to know
     struct GameDevice
     {
