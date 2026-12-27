@@ -1,5 +1,6 @@
 #include "pch.h"
 
+#include <span>
 #include <misc/IdentifyGpu.h>
 
 #include "input_common.h"
@@ -966,17 +967,95 @@ InputResult InputCommon::get_frame_reports(const InputContext& inputContext, IUn
     return copy_frame_reports(reports) ? InputResult::Ok : InputResult::NotEnoughReports;
 }
 
-#define UPDATE_TIMING_ENTRY(name, type)                                                                                \
-    if (frameReport.name##StartTime != 0 && frameReport.name##EndTime >= frameReport.name##StartTime)                  \
-    {                                                                                                                  \
-        double name##Pos = (double) (frameReport.name##StartTime - start) / rangeNs;                                   \
-        double name##Length = (double) (frameReport.name##EndTime - frameReport.name##StartTime) / rangeNs;            \
-        timingDataOut.type = TimingEntry { .position = name##Pos, .length = name##Length };                            \
-    }                                                                                                                  \
-    else                                                                                                               \
-    {                                                                                                                  \
-        timingDataOut.type.reset();                                                                                    \
+namespace
+{
+// Single frames differ too much to read, most of all with frame generation. The overlay shows their average.
+constexpr size_t TIMING_FRAMES = 32;
+
+// Reports newest last, unused ones are zero
+bool average_timings(std::span<const FrameReport> reports, TimingData& out)
+{
+    struct Segment
+    {
+        uint64_t FrameReport::* start;
+        uint64_t FrameReport::* end;
+        std::optional<TimingEntry> TimingData::* entry;
+        double position = 0.0;
+        double length = 0.0;
+        size_t count = 0;
+    };
+
+    Segment segments[] = {
+        { &FrameReport::simStartTime, &FrameReport::simEndTime, &TimingData::simulation },
+        { &FrameReport::renderSubmitStartTime, &FrameReport::renderSubmitEndTime, &TimingData::renderSubmit },
+        { &FrameReport::presentStartTime, &FrameReport::presentEndTime, &TimingData::present },
+        { &FrameReport::driverStartTime, &FrameReport::driverEndTime, &TimingData::driver },
+        { &FrameReport::osRenderQueueStartTime, &FrameReport::osRenderQueueEndTime, &TimingData::osRenderQueue },
+        { &FrameReport::gpuRenderStartTime, &FrameReport::gpuRenderEndTime, &TimingData::gpuRender },
+    };
+
+    out = {};
+    double range = 0.0;
+    size_t frames = 0;
+
+    for (const auto& report : reports.last(std::min(reports.size(), TIMING_FRAMES)))
+    {
+        uint64_t start = UINT64_MAX;
+        uint64_t end = 0;
+
+        for (const auto& segment : segments)
+        {
+            for (auto time : { report.*segment.start, report.*segment.end })
+            {
+                if (time != 0)
+                {
+                    start = std::min(start, time);
+                    end = std::max(end, time);
+                }
+            }
+        }
+
+        // No report or just one marker
+        if (end <= start)
+            continue;
+
+        frames++;
+        range += (double) (end - start);
+
+        for (auto& segment : segments)
+        {
+            auto from = report.*segment.start;
+            auto to = report.*segment.end;
+
+            if (from == 0 || to < from)
+                continue;
+
+            segment.position += (double) (from - start);
+            segment.length += (double) (to - from);
+            segment.count++;
+        }
     }
+
+    if (frames == 0)
+        return false;
+
+    range /= (double) frames;
+    out.timeRange = TimingEntry { .position = 0, .length = range };
+
+    // A segment most frames don't have (an input with fewer markers) isn't shown
+    for (const auto& segment : segments)
+    {
+        if (segment.count * 2 <= frames)
+            continue;
+
+        auto position = std::min(segment.position / (double) segment.count / range, 1.0);
+        auto length = std::min(segment.length / (double) segment.count / range, 1.0 - position);
+        out.*segment.entry = TimingEntry { .position = position, .length = length };
+    }
+
+    return true;
+}
+} // namespace
 
 bool InputCommon::output_latency(NV_LATENCY_RESULT_PARAMS* latency_params)
 {
@@ -994,47 +1073,6 @@ bool InputCommon::output_latency(NV_LATENCY_RESULT_PARAMS* latency_params)
 
 bool InputCommon::get_timing_data(TimingData& timingDataOut)
 {
-    auto processFrameReport = [&](const FrameReport& frameReport) -> bool
-    {
-        uint64_t start = UINT64_MAX;
-        uint64_t end = 0;
-
-        // Please don't look, just thought it would be least work
-        auto pTimes = (const uint64_t*) &frameReport.simStartTime;
-        const auto timeCount = (const uint64_t*) &frameReport.gpuRenderEndTime - pTimes + 1;
-        for (auto i = 0; i < timeCount; i++)
-        {
-            auto& time = pTimes[i];
-            if (time == 0)
-                continue;
-
-            if (time < start)
-                start = time;
-
-            if (time > end)
-                end = time;
-        }
-
-        // No reports (an input without frame ids, or one that just changed) or just one marker
-        if (end <= start)
-        {
-            timingDataOut = {};
-            return false;
-        }
-
-        double rangeNs = static_cast<double>(end - start);
-
-        timingDataOut.timeRange = TimingEntry { .position = 0, .length = rangeNs };
-        UPDATE_TIMING_ENTRY(sim, simulation)
-        UPDATE_TIMING_ENTRY(renderSubmit, renderSubmit)
-        UPDATE_TIMING_ENTRY(present, present)
-        UPDATE_TIMING_ENTRY(driver, driver)
-        UPDATE_TIMING_ENTRY(osRenderQueue, osRenderQueue)
-        UPDATE_TIMING_ENTRY(gpuRender, gpuRender)
-
-        return true;
-    };
-
     // The driver's own reports with the Reflex output, they have the real driver and GPU times
     if (activeOutput == LowLatencyMode::Reflex)
     {
@@ -1046,7 +1084,7 @@ bool InputCommon::get_timing_data(TimingData& timingDataOut)
             // Newest last
             static_assert(sizeof(results.frameReport[0]) == sizeof(FrameReport));
             if (reflex->get_latency(&results) == NVAPI_OK &&
-                processFrameReport(*(const FrameReport*) &results.frameReport[NVAPI_BUFFER_SIZE - 1]))
+                average_timings({ (const FrameReport*) results.frameReport, NVAPI_BUFFER_SIZE }, timingDataOut))
             {
                 return true;
             }
@@ -1066,25 +1104,30 @@ bool InputCommon::get_timing_data(TimingData& timingDataOut)
             // Oldest first, timingCount is set to the number written
             if (reflexVk->get_latency(&info) == VK_SUCCESS && info.timingCount > 0)
             {
-                const auto& in = timings[std::min<uint32_t>(info.timingCount, (uint32_t) timings.size()) - 1];
+                std::array<FrameReport, NVAPI_BUFFER_SIZE> reports {};
+                const auto count = std::min<size_t>(info.timingCount, timings.size());
 
-                FrameReport report {};
-                report.frameID = in.presentID;
-                report.inputSampleTime = in.inputSampleTimeUs;
-                report.simStartTime = in.simStartTimeUs;
-                report.simEndTime = in.simEndTimeUs;
-                report.renderSubmitStartTime = in.renderSubmitStartTimeUs;
-                report.renderSubmitEndTime = in.renderSubmitEndTimeUs;
-                report.presentStartTime = in.presentStartTimeUs;
-                report.presentEndTime = in.presentEndTimeUs;
-                report.driverStartTime = in.driverStartTimeUs;
-                report.driverEndTime = in.driverEndTimeUs;
-                report.osRenderQueueStartTime = in.osRenderQueueStartTimeUs;
-                report.osRenderQueueEndTime = in.osRenderQueueEndTimeUs;
-                report.gpuRenderStartTime = in.gpuRenderStartTimeUs;
-                report.gpuRenderEndTime = in.gpuRenderEndTimeUs;
+                for (size_t i = 0; i < count; i++)
+                {
+                    const auto& in = timings[i];
+                    auto& report = reports[i];
+                    report.frameID = in.presentID;
+                    report.inputSampleTime = in.inputSampleTimeUs;
+                    report.simStartTime = in.simStartTimeUs;
+                    report.simEndTime = in.simEndTimeUs;
+                    report.renderSubmitStartTime = in.renderSubmitStartTimeUs;
+                    report.renderSubmitEndTime = in.renderSubmitEndTimeUs;
+                    report.presentStartTime = in.presentStartTimeUs;
+                    report.presentEndTime = in.presentEndTimeUs;
+                    report.driverStartTime = in.driverStartTimeUs;
+                    report.driverEndTime = in.driverEndTimeUs;
+                    report.osRenderQueueStartTime = in.osRenderQueueStartTimeUs;
+                    report.osRenderQueueEndTime = in.osRenderQueueEndTimeUs;
+                    report.gpuRenderStartTime = in.gpuRenderStartTimeUs;
+                    report.gpuRenderEndTime = in.gpuRenderEndTimeUs;
+                }
 
-                if (processFrameReport(report))
+                if (average_timings({ reports.data(), count }, timingDataOut))
                     return true;
             }
         }
@@ -1098,25 +1141,22 @@ bool InputCommon::get_timing_data(TimingData& timingDataOut)
 
         // Newest last, all zero until the output has enough frames
         if (output_latency(&results) && results.frameReport[NVAPI_BUFFER_SIZE - 1].frameID != 0 &&
-            processFrameReport(*(const FrameReport*) &results.frameReport[NVAPI_BUFFER_SIZE - 1]))
+            average_timings({ (const FrameReport*) results.frameReport, NVAPI_BUFFER_SIZE }, timingDataOut))
         {
             return true;
         }
     }
 
-    size_t maxIdx = 0;
-    uint64_t maxID = frame_reports[0].frameID;
-    for (size_t i = 1; i < FRAME_REPORTS_BUFFER_SIZE; i++)
-    {
-        if (frame_reports[i].frameID > maxID)
-        {
-            maxID = frame_reports[i].frameID;
-            maxIdx = i;
-        }
-    }
+    // The newest frames aren't finished, their last markers would be missing
+    constexpr size_t UNFINISHED_FRAMES = 4;
 
-    auto highestValidId = (NVAPI_BUFFER_SIZE + maxIdx) % FRAME_REPORTS_BUFFER_SIZE;
-    return processFrameReport(frame_reports[highestValidId]); // grab last one
+    auto reports = std::to_array(frame_reports);
+    std::ranges::sort(reports, {}, &FrameReport::frameID);
+
+    auto shown = average_timings(std::span(reports).first(reports.size() - UNFINISHED_FRAMES), timingDataOut);
+    LOG_DEBUG("Overlay timings from OptiScaler's own reports, output: {}, data: {}, present: {}",
+              magic_enum::enum_name(activeOutput), shown, timingDataOut.present.has_value());
+    return shown;
 }
 
 // Frame ids OptiScaler gives game frames whose input gave none, far from any game's own

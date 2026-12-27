@@ -132,9 +132,16 @@ void ReportLog::record_retired(const RetiredFrame& frame)
 {
     std::scoped_lock lock(mutex);
 
-    // A restarted frame id sequence starts a new history
     if (!retired.empty() && retired.back().frame_id >= frame.frame_id)
+    {
+        // One frame that retires late isn't worth the history, it takes REPORT_FRAME_COUNT frames to come back
+        if (retired.back().frame_id - frame.frame_id < REPORT_FRAME_COUNT)
+            return;
+
+        // A restarted frame id sequence starts a new one
         retired.clear();
+        present.clear();
+    }
 
     if (retired.size() > REPORT_FRAME_COUNT)
         retired.pop_front();
@@ -169,14 +176,16 @@ void ReportLog::record_input_sample(uint64_t frame_id, Timestamp ts)
     update_present(frame_id, [ts](PresentTimings& p) { p.input_sample = ts; });
 }
 
+// Frame generation's own markers repeat a frame's id later, its first times are the game's present
 void ReportLog::record_present_start(uint64_t frame_id, Timestamp ts)
 {
-    update_present(frame_id, [ts](PresentTimings& p) { p.present_start = ts; });
+    update_present(frame_id,
+                   [ts](PresentTimings& p) { p.present_start = p.present_start == 0 ? ts : p.present_start; });
 }
 
 void ReportLog::record_present_end(uint64_t frame_id, Timestamp ts)
 {
-    update_present(frame_id, [ts](PresentTimings& p) { p.present_end = ts; });
+    update_present(frame_id, [ts](PresentTimings& p) { p.present_end = p.present_end == 0 ? ts : p.present_end; });
 }
 
 size_t ReportLog::reports(FrameReport* out, size_t count)
