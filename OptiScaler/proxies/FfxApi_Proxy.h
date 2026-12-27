@@ -11,6 +11,8 @@
 #include <inputs/FfxApi_Dx12.h>
 #include <inputs/FfxApi_Vk.h>
 
+#include <hooks/Vulkan_Hooks.h>
+
 #include <fsr4/FSR4DriverProviderDx12.h>
 #include <fsr4/FSR4DriverProviderVk.h>
 #include <misc/IdentifyGpu.h>
@@ -2630,12 +2632,25 @@ class FfxApiProxy
         return it != vkDriverContexts.end() ? it->second : nullptr;
     }
 
+    inline static std::atomic<PFN_vkGetDeviceProcAddr> vkCallerDeviceProcAddr = nullptr;
+    inline static thread_local bool vkCreatingContext = false;
+
+    // The caller's functions, only the descriptor pools are OptiScaler's smaller ones
+    static PFN_vkVoidFunction VKAPI_CALL VkBackendDeviceProcAddr(VkDevice device, const char* name)
+    {
+        if (name != nullptr && std::strcmp(name, "vkCreateDescriptorPool") == 0)
+            return VulkanHooks::GetFfxDeviceProcAddr(device, name);
+
+        return vkCallerDeviceProcAddr.load()(device, name);
+    }
+
     // Create descs of the game carry the backend type of the SDK it was built with, the layouts of both are the same
     static ffxReturnCode_t CreateContextVk(FfxModule* module, ffxContext* context, ffxCreateContextDescHeader* desc,
                                            const ffxAllocationCallbacks* memCb)
     {
         ffxApiHeader* backend = nullptr;
         ffxStructType_t originalType = 0;
+        PFN_vkGetDeviceProcAddr originalProcAddr = nullptr;
 
         for (ffxApiHeader* header = desc; header != nullptr; header = header->pNext)
         {
@@ -2645,14 +2660,31 @@ class FfxApiProxy
                 backend = header;
                 originalType = header->type;
                 header->type = VkBackendType(module);
+
+                auto backendDesc = (ffxCreateBackendVKDesc*) header;
+                originalProcAddr = backendDesc->vkDeviceProcAddr;
+
+                // The loader's nested calls and other threads using the same desc already have it
+                if (!vkCreatingContext && originalProcAddr != &VkBackendDeviceProcAddr)
+                {
+                    // FFX uses vulkan-1's without one
+                    vkCallerDeviceProcAddr = originalProcAddr != nullptr ? originalProcAddr : vkGetDeviceProcAddr;
+                    backendDesc->vkDeviceProcAddr = &VkBackendDeviceProcAddr;
+                }
+
                 break;
             }
         }
 
+        auto nested = std::exchange(vkCreatingContext, true);
         auto result = module->CreateContext(context, desc, memCb);
+        vkCreatingContext = nested;
 
         if (backend != nullptr)
+        {
             backend->type = originalType;
+            ((ffxCreateBackendVKDesc*) backend)->vkDeviceProcAddr = originalProcAddr;
+        }
 
         return result;
     }
