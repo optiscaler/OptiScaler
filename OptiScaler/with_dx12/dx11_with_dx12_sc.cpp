@@ -488,17 +488,8 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
               dx11Index, _real3 != nullptr ? _real3->GetCurrentBackBufferIndex() : 0xFFFFFFFF, _currentFakeIndex,
               _bufferCount);
 
-    // Some memes with Vk swapchains on Lunyx and overlays
-    if (_real != nullptr && !State::Instance().isRunningOnLinux)
-    {
-        UINT realFlags = Flags;
-
-        // Do not wait for it
-        auto realPresentResult = _real->Present(0, realFlags);
-
-        if (FAILED(realPresentResult))
-            LOG_WARN("hidden real DX11 Present failed: {:X}", (UINT) realPresentResult);
-    }
+    // The hidden DX11 swapchain isn't presented, its Present can block for several frames even with DO_NOT_WAIT and
+    // crashes with overlays on Linux. The game keeps drawing to buffer 0 and _WaitDx11ThenDx12 flushes its work.
 
     auto result = _fgSwapChain->Present(SyncInterval, ValidPresentFlags(_fgSwapChain, SyncInterval, Flags));
 
