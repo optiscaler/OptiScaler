@@ -52,6 +52,7 @@
 //  2018-02-22: Merged into master with all Win32 code synchronized to other examples.
 
 #include "imgui.h"
+#include "SysUtils.h"
 #ifndef IMGUI_DISABLE
 #include "imgui_impl_dx12.h"
 
@@ -389,11 +390,13 @@ void ImGui_ImplDX12_RenderDrawData(ImDrawData* draw_data, ID3D12GraphicsCommandL
                 command_list->RSSetScissorRects(1, &r);
 
                 // Bind texture, Draw
+                // A texture whose creation failed (UpdateTexture retries it) has no descriptor: skip, never bind 0.
+                // GetTexID() asserts on such a texture, so its ID is checked first.
+                const ImTextureData* tex_data = pcmd->TexRef._TexData;
+                if ((tex_data != nullptr ? tex_data->TexID : pcmd->TexRef._TexID) == ImTextureID_Invalid)
+                    continue;
                 D3D12_GPU_DESCRIPTOR_HANDLE texture_handle = {};
                 texture_handle.ptr = (UINT64)pcmd->GetTexID();
-                // A texture whose creation failed (UpdateTexture retries it) has no descriptor: skip, never bind 0.
-                if (texture_handle.ptr == 0)
-                    continue;
                 command_list->SetGraphicsRootDescriptorTable(1, texture_handle);
                 command_list->DrawIndexedInstanced(pcmd->ElemCount, 1, pcmd->IdxOffset + global_idx_offset, pcmd->VtxOffset + global_vtx_offset, 0);
             }
@@ -423,10 +426,80 @@ static void ImGui_ImplDX12_DestroyTexture(ImTextureData* tex)
     tex->BackendUserData = nullptr;
 }
 
+// A submitted upload the GPU was not seen to finish, because the Signal or the wait on its fence failed. What it uses
+// stays referenced here until the fence completes or the device is removed, which the next upload checks. Not in
+// ImGui_ImplDX12_Data, so that it outlives a backend shutdown.
+struct ImGui_ImplDX12_HeldUpload
+{
+    ID3D12Device*               Device;
+    ID3D12CommandQueue*         Queue;
+    ID3D12Fence*                Fence;
+    HANDLE                      Event;
+    ID3D12CommandAllocator*     CmdAlloc;
+    ID3D12GraphicsCommandList*  CmdList;
+    ID3D12Resource*             UploadBuffer;
+    ID3D12Resource*             Texture;
+    bool                        Signaled;
+    ImGui_ImplDX12_HeldUpload*  Next;
+};
+static ImGui_ImplDX12_HeldUpload* g_HeldUploads = nullptr;
+
+// Frees the held uploads that are over. Returns false while one on this queue isn't: no new upload starts until then,
+// so there is never more than one held per queue.
+static bool ImGui_ImplDX12_FreeHeldUploads(ID3D12CommandQueue* queue)
+{
+    bool queue_is_clear = true;
+    ImGui_ImplDX12_HeldUpload** link = &g_HeldUploads;
+    while (ImGui_ImplDX12_HeldUpload* held = *link)
+    {
+        // A queue runs its work in order, so a Signal that only works now still comes after the upload.
+        if (!held->Signaled)
+            held->Signaled = SUCCEEDED(held->Queue->Signal(held->Fence, 1));
+        if (held->Fence->GetCompletedValue() < 1 && SUCCEEDED(held->Device->GetDeviceRemovedReason()))
+        {
+            if (held->Queue == queue)
+                queue_is_clear = false;
+            link = &held->Next;
+            continue;
+        }
+        *link = held->Next;
+        SafeRelease(held->CmdList);
+        SafeRelease(held->CmdAlloc);
+        ::CloseHandle(held->Event);
+        SafeRelease(held->Fence);
+        SafeRelease(held->UploadBuffer);
+        SafeRelease(held->Texture);
+        SafeRelease(held->Queue);
+        SafeRelease(held->Device);
+        IM_DELETE(held);
+    }
+    return queue_is_clear;
+}
+
+// A failed upload is tried again every frame, so this logs at most once every 5 seconds.
+static void ImGui_ImplDX12_LogUploadFailure(ID3D12Device* device, const char* step, HRESULT hr)
+{
+    static ULONGLONG last_time = 0;
+    static UINT not_logged = 0;
+    const ULONGLONG now = ::GetTickCount64();
+    if (last_time != 0 && now - last_time < 5000)
+    {
+        not_logged++;
+        return;
+    }
+    LOG_ERROR("{} failed: {:X}, device removed reason: {:X}, {} more since the last report", step, (UINT)hr, (UINT)device->GetDeviceRemovedReason(), not_logged);
+    last_time = now;
+    not_logged = 0;
+}
+
 void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
 {
     ImGui_ImplDX12_Data* bd = ImGui_ImplDX12_GetBackendData();
     bool need_barrier_before_copy = true; // Do we need a resource barrier before we copy new data in?
+
+    if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates)
+        if (!ImGui_ImplDX12_FreeHeldUploads(bd->pCommandQueue))
+            return; // The request stands: tried again next frame
 
     // Any of the objects below can fail to be made (a removed device, no memory, an empty update rectangle), and release
     // builds compile the IM_ASSERTs out: a null upload buffer was mapped (an access violation reading address 0 with the
@@ -474,9 +547,11 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
         desc.Flags = D3D12_RESOURCE_FLAG_NONE;
 
         ID3D12Resource* pTexture = nullptr;
-        if (FAILED(bd->pd3dDevice->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc,
-            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&pTexture))) || pTexture == nullptr)
+        const HRESULT hr = bd->pd3dDevice->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&pTexture));
+        if (FAILED(hr) || pTexture == nullptr)
         {
+            ImGui_ImplDX12_LogUploadFailure(bd->pd3dDevice, "Creating the texture", hr);
             SafeRelease(pTexture);
             bd->InitInfo.SrvDescriptorFreeFn(&bd->InitInfo, backend_tex->hFontSrvCpuDescHandle, backend_tex->hFontSrvGpuDescHandle);
             IM_DELETE(backend_tex);
@@ -568,24 +643,46 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
             SafeRelease(fence);
             SafeRelease(uploadBuffer);
         };
+        const auto last_error = []() { const DWORD error = ::GetLastError(); return error != 0 ? HRESULT_FROM_WIN32(error) : E_FAIL; };
+
+        // Each step needs the object of the one before, so the first that fails ends the chain and is the one logged.
+        const char* step = "Creating the upload buffer";
         HRESULT hr = bd->pd3dDevice->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc,
             D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&uploadBuffer));
         // Create temporary command list and execute immediately
         if (SUCCEEDED(hr) && uploadBuffer != nullptr)
-            hr = bd->pd3dDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
-        if (SUCCEEDED(hr) && fence != nullptr)
-            event = ::CreateEvent(0, 0, 0, 0);
-        // FIXME-OPT: Create once and reuse?
-        if (event != nullptr)
-            hr = bd->pd3dDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&cmdAlloc));
-        // FIXME-OPT: Can be use the one from user? (pass ID3D12GraphicsCommandList* to ImGui_ImplDX12_UpdateTextures)
-        if (event != nullptr && SUCCEEDED(hr) && cmdAlloc != nullptr)
-            hr = bd->pd3dDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmdAlloc, nullptr, IID_PPV_ARGS(&cmdList));
-        // Copy to upload buffer
-        if (event != nullptr && SUCCEEDED(hr) && cmdList != nullptr)
-            hr = uploadBuffer->Map(0, &range, &mapped);
-        if (event == nullptr || FAILED(hr) || cmdList == nullptr || mapped == nullptr)
         {
+            step = "CreateFence";
+            hr = bd->pd3dDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+        }
+        if (SUCCEEDED(hr) && fence != nullptr)
+        {
+            step = "CreateEvent";
+            event = ::CreateEvent(0, 0, 0, 0);
+            if (event == nullptr)
+                hr = last_error();
+        }
+        // FIXME-OPT: Create once and reuse?
+        if (SUCCEEDED(hr) && event != nullptr)
+        {
+            step = "CreateCommandAllocator";
+            hr = bd->pd3dDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&cmdAlloc));
+        }
+        // FIXME-OPT: Can be use the one from user? (pass ID3D12GraphicsCommandList* to ImGui_ImplDX12_UpdateTextures)
+        if (SUCCEEDED(hr) && cmdAlloc != nullptr)
+        {
+            step = "CreateCommandList";
+            hr = bd->pd3dDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmdAlloc, nullptr, IID_PPV_ARGS(&cmdList));
+        }
+        // Copy to upload buffer
+        if (SUCCEEDED(hr) && cmdList != nullptr)
+        {
+            step = "Mapping the upload buffer";
+            hr = uploadBuffer->Map(0, &range, &mapped);
+        }
+        if (FAILED(hr) || mapped == nullptr)
+        {
+            ImGui_ImplDX12_LogUploadFailure(bd->pd3dDevice, step, hr);
             release();
             abandon();
             return;
@@ -636,6 +733,7 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
         hr = cmdList->Close();
         if (FAILED(hr))
         {
+            ImGui_ImplDX12_LogUploadFailure(bd->pd3dDevice, "Closing the command list", hr);
             release();
             abandon();
             return;
@@ -643,19 +741,52 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
 
         ID3D12CommandQueue* cmdQueue = bd->pCommandQueue;
         cmdQueue->ExecuteCommandLists(1, (ID3D12CommandList* const*)&cmdList);
+        step = "Signal";
         hr = cmdQueue->Signal(fence, 1);
+        const bool signaled = SUCCEEDED(hr);
 
         // FIXME-OPT: Suboptimal?
         // - To remove this may need to create NumFramesInFlight x ImGui_ImplDX12_FrameContext in backend data (mimick docking version)
         // - Store per-frame in flight: upload buffer?
         // - Where do cmdList and cmdAlloc fit?
-        // A failed Signal (a removed device) never completes the fence: waiting on it would hang the present.
-        if (SUCCEEDED(hr) && SUCCEEDED(fence->SetEventOnCompletion(1, event)))
-            ::WaitForSingleObject(event, INFINITE);
+        // Without its Signal the fence never completes: waiting on it would hang the present.
+        if (SUCCEEDED(hr))
+        {
+            step = "SetEventOnCompletion";
+            hr = fence->SetEventOnCompletion(1, event);
+        }
+        if (SUCCEEDED(hr))
+        {
+            step = "WaitForSingleObject";
+            if (::WaitForSingleObject(event, INFINITE) != WAIT_OBJECT_0)
+                hr = last_error();
+        }
 
-        release();
+        // A removed device completes its fences too, so a wait that worked doesn't mean the copy ran.
+        const HRESULT removed_reason = bd->pd3dDevice->GetDeviceRemovedReason();
+        const bool finished = fence->GetCompletedValue() >= 1 || FAILED(removed_reason);
+        if (SUCCEEDED(hr) && (FAILED(removed_reason) || !finished))
+        {
+            step = "The copy";
+            hr = FAILED(removed_reason) ? removed_reason : E_PENDING;
+        }
+
+        if (finished)
+        {
+            release();
+        }
+        else
+        {
+            // The GPU may still be reading these, so they move to the held uploads instead of being released.
+            bd->pd3dDevice->AddRef();
+            cmdQueue->AddRef();
+            backend_tex->pTextureResource->AddRef();
+            g_HeldUploads = IM_NEW(ImGui_ImplDX12_HeldUpload){ bd->pd3dDevice, cmdQueue, fence, event, cmdAlloc, cmdList,
+                uploadBuffer, backend_tex->pTextureResource, signaled, g_HeldUploads };
+        }
         if (FAILED(hr))
         {
+            ImGui_ImplDX12_LogUploadFailure(bd->pd3dDevice, step, hr);
             abandon();
             return;
         }
