@@ -760,7 +760,9 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
     const min16float e = (hi - lo) * (IsHdr != 0 ? (min16float) (1.0 / kTexE0) : (min16float) (1.0 / kTexE0Sdr));
     const min16float ee = min(e * e, (min16float) 200.0);
     // Divisions in float: with min16float ones the Intel driver (A750) returned NaN on ordinary pixels
-    float r = -1.5 * (float) mu * (0.01 / ((float) var3 + 0.01)) * ((float) var5 / ((float) var5 + kTexNoise2)) /
+    // busy texture eases off earlier at low strength, 0.01 at Strong (2.9)
+    const float ease = (0.01 / 2.9) * clamp(TextureStrength, 0.0, 4.0);
+    float r = -1.5 * (float) mu * (ease / ((float) var3 + ease)) * ((float) var5 / ((float) var5 + kTexNoise2)) /
               (1.0 + (float) ee * (float) ee);
     r *= rsqrt(1.0 + r * r * (1.0 / 0.0144));
     const float ic = 1.0 / c;

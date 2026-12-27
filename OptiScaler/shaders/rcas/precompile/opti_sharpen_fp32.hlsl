@@ -762,7 +762,9 @@ float TextureLite(float4 d0, float4 d1, float4 d2, float4 d3, float4 d4, float4 
     const float var5 = max(q5 / 25.0 - m5 * m5, 0.0);
     const float e = (hi - lo) * (IsHdr != 0 ? 1.0 / kTexE0 : 1.0 / kTexE0Sdr);
     const float ee = min(e * e, 200.0);
-    float r = -1.5 * mu * (0.01 / (var3 + 0.01)) * (var5 / (var5 + kTexNoise2)) / (1.0 + ee * ee);
+    // busy texture eases off earlier at low strength, 0.01 at Strong (2.9)
+    const float ease = (0.01 / 2.9) * clamp(TextureStrength, 0.0, 4.0);
+    float r = -1.5 * mu * (ease / (var3 + ease)) * (var5 / (var5 + kTexNoise2)) / (1.0 + ee * ee);
     r *= rsqrt(1.0 + r * r * (1.0 / 0.0144));
     const float ic = 1.0 / c;
     const float lamp = (hi + c) * ic * (1.0 / 16.0);
