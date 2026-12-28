@@ -210,6 +210,12 @@ inline void HookNgxApi(HMODULE nvngx)
 #pragma endregion
 
 typedef uint32_t (*PFN_NVSDK_NGX_GetSnippetVersion)(void);
+static feature_version DecodeSnippetVersion(uint32_t rawVersion)
+{
+    return { (rawVersion & 0xFFFF0000) / 0x00010000, (rawVersion & 0x0000FF00) / 0x00000100,
+             (rawVersion & 0x000000FF) / 0x00000001 };
+}
+
 static feature_version GetVersionUsingNGXSnippet(const std::vector<std::string>& dlls)
 {
     uint32_t highestVersion = 0;
@@ -225,13 +231,7 @@ static feature_version GetVersionUsingNGXSnippet(const std::vector<std::string>&
         }
     }
 
-    feature_version version;
-
-    version.major = (highestVersion & 0xFFFF0000) / 0x00010000;
-    version.minor = (highestVersion & 0x0000FF00) / 0x00000100;
-    version.patch = (highestVersion & 0x000000FF) / 0x00000001;
-
-    return version;
+    return DecodeSnippetVersion(highestVersion);
 }
 
 typedef NVSDK_NGX_Result (*PFN_D3D11_Init)(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,
@@ -528,6 +528,7 @@ struct NvngxModule : NgxExports
     PFN_VULKAN_GetFeatureDeviceExtensionRequirements VULKAN_GetFeatureDeviceExtensionRequirements = nullptr;
 
     PFN_UpdateFeature UpdateFeature = nullptr;
+    PFN_NVSDK_NGX_GetSnippetVersion GetSnippetVersion = nullptr;
 
     void LoadExports()
     {
@@ -577,6 +578,7 @@ struct NvngxModule : NgxExports
             prefix, "VULKAN_GetFeatureDeviceExtensionRequirements");
 
         UpdateFeature = (PFN_UpdateFeature) Export(prefix, "UpdateFeature");
+        GetSnippetVersion = (PFN_NVSDK_NGX_GetSnippetVersion) Export(prefix, "GetSnippetVersion");
     }
 };
 

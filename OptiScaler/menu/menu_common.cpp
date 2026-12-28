@@ -4604,8 +4604,8 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
     }
 
     // DLSS -----------------
-    if ((config->DLSSEnabled.value_or_default() &&
-         (currentBackend == Upscaler::DLSS || currentBackend == Upscaler::DLSS_on12) &&
+    const bool hasDlss = config->DLSSEnabled.value_or_default() || !currentFeature->CustomName().empty();
+    if ((hasDlss && (currentBackend == Upscaler::DLSS || currentBackend == Upscaler::DLSS_on12) &&
          currentFeature->Version().major > 2) ||
         usesDlssd)
     {
