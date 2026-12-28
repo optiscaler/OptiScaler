@@ -90,19 +90,12 @@ void DLSSFeature::ProcessInitParams(NVSDK_NGX_Parameter* InParameters)
         _targetHeight = DisplayHeight();
     }
 
-    if (Config::Instance()->ExtendedLimits.value_or_default() && RenderWidth() > DisplayWidth())
+    if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
     {
-        LOG_DEBUG("Extended limits is active and render size is bigger than display size");
+        LOG_DEBUG("Render size is bigger than display size");
 
-        _targetWidth = RenderWidth();
-        _targetHeight = RenderHeight();
-
-        // enable output scaling to restore image
-        if (LowResMV())
-        {
-            Config::Instance()->OutputScalingMultiplier.set_volatile_value(1.0f);
-            Config::Instance()->OutputScalingEnabled.set_volatile_value(true);
-        }
+        _targetWidth = std::max(TargetWidth(), RenderWidth());
+        _targetHeight = std::max(TargetHeight(), RenderHeight());
     }
 
     InParameters->Set(NVSDK_NGX_Parameter_Width, RenderWidth());

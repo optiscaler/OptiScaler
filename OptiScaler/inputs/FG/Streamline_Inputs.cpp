@@ -178,6 +178,9 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
         }
 
         // Frame data part
+        // Before the camera values below are recalculated
+        fgOutput->SetGameConstants(data);
+
         // Nukem's function, licensed under GPLv3
         auto loadCameraMatrix = [&]()
         {

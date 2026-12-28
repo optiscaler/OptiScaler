@@ -87,14 +87,38 @@ struct DescriptorBinding
     uint32_t BindCallIndex = 0;                        // Index into DescriptorBindCalls that established this set
 };
 
+// Games bind descriptor sets thousands of times per frame, only unusually large calls allocate
+template <typename T, size_t InlineCount> class SmallArray
+{
+    std::array<T, InlineCount> _small;
+    std::vector<T> _large;
+    size_t _size = 0;
+
+  public:
+    void assign(const T* values, size_t count)
+    {
+        if (count <= InlineCount)
+            std::copy_n(values, count, _small.data());
+        else
+            _large.assign(values, values + count);
+
+        _size = count;
+    }
+
+    const T* data() const { return _size <= InlineCount ? _small.data() : _large.data(); }
+    const T& operator[](size_t index) const { return data()[index]; }
+    size_t size() const { return _size; }
+    bool empty() const { return _size == 0; }
+};
+
 // NEW: Verbatim recording of vkCmdBindDescriptorSets calls
 struct DescriptorBindCall
 {
     VkPipelineLayout Layout = VK_NULL_HANDLE;
     uint32_t FirstSet = 0;
     uint32_t DescriptorSetCount = 0;
-    std::vector<VkDescriptorSet> Sets;    // Store sets dynamically to handle any valid count
-    std::vector<uint32_t> DynamicOffsets; // All dynamic offsets for this call
+    SmallArray<VkDescriptorSet, 8> Sets;
+    SmallArray<uint32_t, 16> DynamicOffsets; // All dynamic offsets for this call
 };
 
 struct PushConstantEntry
@@ -121,32 +145,40 @@ struct BindPointState
     // Drops calls whose sets were all bound again later, replay only uses the rest
     void CompactBindCalls()
     {
-        std::vector<uint32_t> newIndex(DescriptorBindCalls.size(), UINT32_MAX);
+        // Called when the history is full, it never gets longer
+        std::array<uint32_t, kMaxBindCallHistory> newIndex;
+        newIndex.fill(UINT32_MAX);
+
+        const size_t callCount = std::min(DescriptorBindCalls.size(), newIndex.size());
 
         for (const auto& binding : Sets)
         {
-            if (binding.Bound && binding.BindCallIndex < newIndex.size())
+            if (binding.Bound && binding.BindCallIndex < callCount)
                 newIndex[binding.BindCallIndex] = 0;
         }
 
-        std::vector<DescriptorBindCall> kept;
+        uint32_t kept = 0;
 
-        for (size_t i = 0; i < DescriptorBindCalls.size(); i++)
+        for (size_t i = 0; i < callCount; i++)
         {
             if (newIndex[i] == UINT32_MAX)
                 continue;
 
-            newIndex[i] = static_cast<uint32_t>(kept.size());
-            kept.push_back(std::move(DescriptorBindCalls[i]));
+            newIndex[i] = kept;
+
+            if (kept != i)
+                DescriptorBindCalls[kept] = std::move(DescriptorBindCalls[i]);
+
+            kept++;
         }
 
         for (auto& binding : Sets)
         {
-            if (binding.Bound && binding.BindCallIndex < newIndex.size())
+            if (binding.Bound && binding.BindCallIndex < callCount)
                 binding.BindCallIndex = newIndex[binding.BindCallIndex];
         }
 
-        DescriptorBindCalls = std::move(kept);
+        DescriptorBindCalls.resize(kept);
     }
 };
 
@@ -235,14 +267,33 @@ struct CommandBufferState
 
     void ResetForNewRecording(uint32_t flags, uint64_t epoch)
     {
-        *this = CommandBufferState {};
+        ResetAll();
         Recording = true;
         HasBegun = true;
         BeginFlags = flags;
         BeginEpoch = epoch;
     }
 
-    void ResetAll() { *this = CommandBufferState {}; }
+    void ResetAll()
+    {
+        // Memory of the history is used again by the next recording
+        std::array<std::vector<DescriptorBindCall>, static_cast<uint32_t>(BindPointIndex::Count)> bindCalls;
+        for (size_t i = 0; i < bindCalls.size(); i++)
+        {
+            bindCalls[i] = std::move(BP[i].DescriptorBindCalls);
+            bindCalls[i].clear();
+        }
+
+        auto pushConstants = std::move(PushConstantHistory);
+        pushConstants.clear();
+
+        *this = CommandBufferState {};
+
+        for (size_t i = 0; i < bindCalls.size(); i++)
+            BP[i].DescriptorBindCalls = std::move(bindCalls[i]);
+
+        PushConstantHistory = std::move(pushConstants);
+    }
 };
 
 struct ReplayParams
@@ -264,10 +315,10 @@ struct ReplayParams
     bool ReplayComputeToo = false;
 };
 
+// Has no lock, Vulkan allows only one thread at a time to use a command buffer
 struct CommandBufferStateEntry
 {
     std::shared_ptr<CommandBufferState> State;
-    std::mutex Mutex; // Fine-grained lock per command buffer
     std::atomic<VkCommandBuffer> VirtualCommandBuffer { VK_NULL_HANDLE };
 };
 
@@ -347,15 +398,7 @@ class CommandBufferStateTracker
         if (cmd == VK_NULL_HANDLE || _virtualCommandBufferCount.load(std::memory_order_acquire) == 0)
             return VK_NULL_HANDLE;
 
-        std::shared_ptr<CommandBufferStateEntry> entry;
-        {
-            std::shared_lock mapLock(_statesMapMutex);
-            auto it = _states.find(cmd);
-            if (it == _states.end())
-                return VK_NULL_HANDLE;
-            entry = it->second;
-        }
-
+        const auto* entry = FindEntry(cmd);
         return entry ? entry->VirtualCommandBuffer.load(std::memory_order_acquire) : VK_NULL_HANDLE;
     }
 
@@ -448,8 +491,6 @@ class CommandBufferStateTracker
             }
         }
 
-        // Now lock only THIS command buffer's state
-        std::scoped_lock stateLock(entry->Mutex);
         if (!entry->State)
             entry->State = std::make_shared<CommandBufferState>();
 
@@ -473,8 +514,6 @@ class CommandBufferStateTracker
         if (!entry)
             return;
 
-        // Lock only this command buffer's state
-        std::scoped_lock stateLock(entry->Mutex);
         if (entry->State)
             entry->State->Recording = false;
     }
@@ -496,8 +535,6 @@ class CommandBufferStateTracker
         if (!entry)
             return;
 
-        // Lock only this command buffer's state
-        std::scoped_lock stateLock(entry->Mutex);
         if (entry->State)
             entry->State->ResetAll();
     }
@@ -529,29 +566,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        // Fast path: Try to get existing entry with read lock
-        std::shared_ptr<CommandBufferStateEntry> entry;
-        {
-            std::shared_lock mapLock(_statesMapMutex);
-            auto it = _states.find(cmd);
-            if (it != _states.end())
-                entry = it->second;
-        }
-
-        // Slow path: Create new entry if needed
-        if (!entry)
-        {
-            std::unique_lock mapLock(_statesMapMutex);
-            auto& entryRef = _states[cmd];
-            if (!entryRef)
-                entryRef = std::make_shared<CommandBufferStateEntry>();
-            entry = entryRef;
-        }
-
-        // Now lock only THIS command buffer's state
-        std::scoped_lock stateLock(entry->Mutex);
-        if (!entry->State)
-            entry->State = std::make_shared<CommandBufferState>();
+        auto* entry = GetTrackedEntry(cmd);
 
         auto idx = ToIndex(bindPoint);
         if (!idx.has_value())
@@ -567,29 +582,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        // Fast path: Try to get existing entry with read lock
-        std::shared_ptr<CommandBufferStateEntry> entry;
-        {
-            std::shared_lock mapLock(_statesMapMutex);
-            auto it = _states.find(cmd);
-            if (it != _states.end())
-                entry = it->second;
-        }
-
-        // Slow path: Create new entry if needed
-        if (!entry)
-        {
-            std::unique_lock mapLock(_statesMapMutex);
-            auto& entryRef = _states[cmd];
-            if (!entryRef)
-                entryRef = std::make_shared<CommandBufferStateEntry>();
-            entry = entryRef;
-        }
-
-        // Now lock only THIS command buffer's state
-        std::scoped_lock stateLock(entry->Mutex);
-        if (!entry->State)
-            entry->State = std::make_shared<CommandBufferState>();
+        auto* entry = GetTrackedEntry(cmd);
 
         auto idx = ToIndex(bindPoint);
         if (!idx.has_value())
@@ -598,51 +591,43 @@ class CommandBufferStateTracker
         auto& bp = entry->State->BP[static_cast<uint32_t>(*idx)];
         bp.CurrentPipelineLayout = layout;
 
+        if (descriptorSetCount > 0 && !pDescriptorSets)
+        {
+            LOG_ERROR("vkCmdBindDescriptorSets called with descriptorSetCount={} but pDescriptorSets=nullptr",
+                      descriptorSetCount);
+            return;
+        }
+
+        if (dynamicOffsetCount > 0 && !pDynamicOffsets)
+        {
+            LOG_ERROR("vkCmdBindDescriptorSets called with dynamicOffsetCount={} but pDynamicOffsets=nullptr",
+                      dynamicOffsetCount);
+            return;
+        }
+
+        auto& bindCalls = bp.DescriptorBindCalls;
+
+        // The last call isn't needed anymore when all of its sets are bound again
+        const bool replacesLast = !bindCalls.empty() && bindCalls.back().FirstSet == firstSet &&
+                                  bindCalls.back().DescriptorSetCount == descriptorSetCount;
+
+        if (!replacesLast)
+        {
+            if (bindCalls.size() >= kMaxBindCallHistory)
+                bp.CompactBindCalls();
+
+            bindCalls.emplace_back();
+        }
+
         // Record the bind call verbatim
-        DescriptorBindCall bindCall;
+        auto& bindCall = bindCalls.back();
         bindCall.Layout = layout;
         bindCall.FirstSet = firstSet;
         bindCall.DescriptorSetCount = descriptorSetCount;
+        bindCall.Sets.assign(pDescriptorSets, descriptorSetCount);
+        bindCall.DynamicOffsets.assign(pDynamicOffsets, dynamicOffsetCount);
 
-        // Copy descriptor sets into vector - validate pointer is non-null when count > 0
-        if (descriptorSetCount > 0)
-        {
-            if (pDescriptorSets)
-            {
-                bindCall.Sets.assign(pDescriptorSets, pDescriptorSets + descriptorSetCount);
-            }
-            else
-            {
-                LOG_ERROR("vkCmdBindDescriptorSets called with descriptorSetCount={} but pDescriptorSets=nullptr",
-                          descriptorSetCount);
-                return;
-            }
-        }
-        else
-        {
-            bindCall.Sets.resize(descriptorSetCount, VK_NULL_HANDLE);
-        }
-
-        // Copy dynamic offsets - validate pointer is non-null when count > 0
-        if (dynamicOffsetCount > 0)
-        {
-            if (pDynamicOffsets)
-            {
-                bindCall.DynamicOffsets.assign(pDynamicOffsets, pDynamicOffsets + dynamicOffsetCount);
-            }
-            else
-            {
-                LOG_ERROR("vkCmdBindDescriptorSets called with dynamicOffsetCount={} but pDynamicOffsets=nullptr",
-                          dynamicOffsetCount);
-                return;
-            }
-        }
-
-        if (bp.DescriptorBindCalls.size() >= kMaxBindCallHistory)
-            bp.CompactBindCalls();
-
-        uint32_t bindCallIndex = static_cast<uint32_t>(bp.DescriptorBindCalls.size());
-        bp.DescriptorBindCalls.push_back(std::move(bindCall));
+        uint32_t bindCallIndex = static_cast<uint32_t>(bindCalls.size() - 1);
 
         // Update per-set tracking for quick queries
         for (uint32_t i = 0; i < descriptorSetCount; ++i)
@@ -665,8 +650,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         auto idx = ToIndex(bindPoint);
         if (!idx.has_value())
@@ -674,6 +658,19 @@ class CommandBufferStateTracker
 
         auto& bp = entry->State->BP[static_cast<uint32_t>(*idx)];
         bp.CurrentPipelineLayout = layout;
+
+        auto& history = entry->State->PushConstantHistory;
+
+        // Same range again, usually the next draw
+        if (!history.empty() && pValues && size <= kMaxPushConstantBytes)
+        {
+            auto& last = history.back();
+            if (last.Layout == layout && last.Stages == stageFlags && last.Offset == offset && last.Size == size)
+            {
+                std::memcpy(last.Data.data(), pValues, size);
+                return;
+            }
+        }
 
         PushConstantEntry pushEntry;
         pushEntry.Layout = layout;
@@ -697,14 +694,14 @@ class CommandBufferStateTracker
         }
 
         // Replay order makes the later push of the same range win anyway
-        std::erase_if(entry->State->PushConstantHistory,
+        std::erase_if(history,
                       [&pushEntry](const PushConstantEntry& old)
                       {
                           return old.Layout == pushEntry.Layout && old.Stages == pushEntry.Stages &&
                                  old.Offset == pushEntry.Offset && old.Size == pushEntry.Size;
                       });
 
-        entry->State->PushConstantHistory.push_back(pushEntry);
+        history.push_back(pushEntry);
     }
 
     void OnSetViewport(VkCommandBuffer cmd, uint32_t first, uint32_t count, const VkViewport* pViewports)
@@ -718,8 +715,7 @@ class CommandBufferStateTracker
             return;
         }
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         for (uint32_t i = 0; i < count; ++i)
         {
@@ -743,8 +739,7 @@ class CommandBufferStateTracker
             return;
         }
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         for (uint32_t i = 0; i < count; ++i)
         {
@@ -770,8 +765,7 @@ class CommandBufferStateTracker
             return;
         }
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         for (uint32_t i = 0; i < count; ++i)
         {
@@ -790,8 +784,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->VI.IndexBufferValid = true;
         entry->State->VI.IndexBuffer = buffer;
@@ -809,8 +802,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         for (uint32_t i = 0; i < imageMemoryBarrierCount; ++i)
         {
@@ -825,8 +817,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->Dyn.CullMode = cullMode;
         entry->State->Dyn.CullModeSet = true;
@@ -837,8 +828,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->Dyn.FrontFace = frontFace;
         entry->State->Dyn.FrontFaceSet = true;
@@ -849,8 +839,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->Dyn.PrimitiveTopology = primitiveTopology;
         entry->State->Dyn.PrimitiveTopologySet = true;
@@ -862,8 +851,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->Dyn.DepthTestEnable = depthTestEnable;
         entry->State->Dyn.DepthTestEnableSet = true;
@@ -876,8 +864,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->Dyn.DepthWriteEnable = depthWriteEnable;
         entry->State->Dyn.DepthWriteEnableSet = true;
@@ -890,8 +877,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->Dyn.DepthCompareOp = depthCompareOp;
         entry->State->Dyn.DepthCompareOpSet = true;
@@ -904,8 +890,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->Dyn.DepthBoundsTestEnable = depthBoundsTestEnable;
         entry->State->Dyn.DepthBoundsTestEnableSet = true;
@@ -918,8 +903,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->Dyn.StencilTestEnable = stencilTestEnable;
         entry->State->Dyn.StencilTestEnableSet = true;
@@ -933,8 +917,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->Dyn.StencilOpFaceMask = faceMask;
         entry->State->Dyn.StencilFailOp = failOp;
@@ -952,8 +935,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->InRenderPass = true;
         entry->State->ActiveRenderPass = pRenderPassBegin ? pRenderPassBegin->renderPass : VK_NULL_HANDLE;
@@ -967,8 +949,7 @@ class CommandBufferStateTracker
         if (_state->currentFeature == nullptr || !_state->currentFeature->IsWithDx12())
             return;
 
-        auto entry = GetOrCreateEntry(cmd, true);
-        std::scoped_lock stateLock(entry->Mutex);
+        auto* entry = GetTrackedEntry(cmd);
 
         entry->State->InRenderPass = false;
 #endif
@@ -981,7 +962,7 @@ class CommandBufferStateTracker
         if (stateIt != _states.end())
         {
             ClearVirtualCommandBuffer(stateIt->second);
-            _states.erase(stateIt);
+            EraseEntry(stateIt);
         }
         _cmdBufferToPool.erase(cmd);
         _cmdBufferLevels.erase(cmd);
@@ -996,7 +977,7 @@ class CommandBufferStateTracker
             if (stateIt != _states.end())
             {
                 ClearVirtualCommandBuffer(stateIt->second);
-                _states.erase(stateIt);
+                EraseEntry(stateIt);
             }
             _cmdBufferToPool.erase(pCommandBuffers[i]);
             _cmdBufferLevels.erase(pCommandBuffers[i]);
@@ -1022,7 +1003,7 @@ class CommandBufferStateTracker
                 if (stateIt != _states.end())
                 {
                     ClearVirtualCommandBuffer(stateIt->second);
-                    _states.erase(stateIt);
+                    EraseEntry(stateIt);
                 }
                 _cmdBufferLevels.erase(it->first);
                 it = _cmdBufferToPool.erase(it);
@@ -1559,8 +1540,6 @@ class CommandBufferStateTracker
         uint64_t currentPoolEpoch = epochIt->second->load(std::memory_order_acquire);
         poolLock.unlock();
 
-        // Lock THIS command buffer's state for snapshot
-        std::scoped_lock stateLock(entry->Mutex);
         if (!entry->State)
             return false;
 
@@ -1629,8 +1608,6 @@ class CommandBufferStateTracker
             uint64_t currentPoolEpoch = epochIt->second->load(std::memory_order_acquire);
             poolLock.unlock();
 
-            // Lock THIS command buffer's state for deep copy
-            std::scoped_lock stateLock(entry->Mutex);
             if (!entry->State)
             {
                 LOG_WARN("Captured state is empty for command buffer {:p}", (void*) srcCmd);
@@ -1820,6 +1797,59 @@ class CommandBufferStateTracker
             _virtualCommandBufferCount.fetch_sub(1, std::memory_order_acq_rel);
     }
 
+    // Entries of the command buffers a thread is recording. Going through the map for every command makes all of the
+    // game's recording threads fight for its lock.
+    // An entry can't be erased while it's used here, a command buffer isn't freed while it's being recorded
+    struct CachedEntry
+    {
+        VkCommandBuffer Cmd = VK_NULL_HANDLE;
+        CommandBufferStateEntry* Entry = nullptr;
+        uint64_t Generation = 0;
+    };
+
+    static CachedEntry& CacheSlot(VkCommandBuffer cmd)
+    {
+        static constinit thread_local std::array<CachedEntry, 4> cache {};
+        const auto address = reinterpret_cast<size_t>(cmd);
+        return cache[((address >> 4) ^ (address >> 10)) % cache.size()];
+    }
+
+    CommandBufferStateEntry* FindEntry(VkCommandBuffer cmd) const
+    {
+        auto& cached = CacheSlot(cmd);
+        const auto generation = _entriesGeneration.load(std::memory_order_acquire);
+        if (cached.Cmd == cmd && cached.Generation == generation)
+            return cached.Entry;
+
+        std::shared_lock mapLock(_statesMapMutex);
+        auto it = _states.find(cmd);
+        if (it == _states.end())
+            return nullptr;
+
+        cached = { cmd, it->second.get(), _entriesGeneration.load(std::memory_order_acquire) };
+        return cached.Entry;
+    }
+
+    // Creates it with a state when it doesn't exist
+    CommandBufferStateEntry* GetTrackedEntry(VkCommandBuffer cmd)
+    {
+        auto* entry = FindEntry(cmd);
+        if (entry == nullptr)
+            entry = GetOrCreateEntry(cmd, true).get();
+
+        if (!entry->State)
+            entry->State = std::make_shared<CommandBufferState>();
+
+        return entry;
+    }
+
+    // Needs the exclusive lock of the map
+    void EraseEntry(std::unordered_map<VkCommandBuffer, std::shared_ptr<CommandBufferStateEntry>>::iterator it)
+    {
+        _states.erase(it);
+        _entriesGeneration.fetch_add(1, std::memory_order_acq_rel);
+    }
+
     std::shared_ptr<CommandBufferStateEntry> GetOrCreateEntry(VkCommandBuffer cmd, bool createState = true)
     {
         {
@@ -1857,5 +1887,8 @@ class CommandBufferStateTracker
     std::unordered_map<VkCommandPool, std::shared_ptr<std::atomic<uint64_t>>> _poolEpochs;
     std::atomic<uint64_t> _globalEpochCounter { 1 };
     std::atomic<uint32_t> _virtualCommandBufferCount { 0 };
+
+    // Changes when an entry is erased, read for every command
+    alignas(64) std::atomic<uint64_t> _entriesGeneration { 1 };
 };
 } // namespace vk_state

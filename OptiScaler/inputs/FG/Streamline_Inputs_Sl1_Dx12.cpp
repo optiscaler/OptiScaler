@@ -73,6 +73,27 @@ bool Sl1_Inputs_Dx12::setTag(const sl1::Resource* resource, sl1::BufferType type
     return true;
 }
 
+// Everything up to depthInverted is the same in both versions
+static_assert(offsetof(sl1::Constants, depthInverted) ==
+              offsetof(sl::Constants, depthInverted) - offsetof(sl::Constants, cameraViewToClip));
+
+static sl::Constants ToSl2(const sl1::Constants& constants)
+{
+    auto convert = [](sl1::Boolean value) { return static_cast<sl::Boolean>(value); };
+
+    sl::Constants result {};
+    memcpy(&result.cameraViewToClip, &constants, offsetof(sl1::Constants, depthInverted));
+    result.depthInverted = convert(constants.depthInverted);
+    result.cameraMotionIncluded = convert(constants.cameraMotionIncluded);
+    result.motionVectors3D = convert(constants.motionVectors3D);
+    result.reset = convert(constants.reset);
+    result.orthographicProjection = convert(constants.orthographicProjection);
+    result.motionVectorsDilated = convert(constants.motionVectorsDilated);
+    result.motionVectorsJittered = convert(constants.motionVectorsJittered);
+
+    return result;
+}
+
 bool Sl1_Inputs_Dx12::setConstants(const sl1::Constants& constants, uint32_t frameIndex, uint32_t id)
 {
     {
@@ -150,6 +171,9 @@ bool Sl1_Inputs_Dx12::applyConstants(const sl1::Constants& values, uint32_t fram
         LOG_TRACE("SL1 FG not active or paused (A:{}, P:{})", fgOutput->IsActive(), fgOutput->IsPaused());
         return true;
     }
+
+    // Before the camera values below are recalculated
+    fgOutput->SetGameConstants(ToSl2(data));
 
     auto loadCameraMatrix = [&]()
     {

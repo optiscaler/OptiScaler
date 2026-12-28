@@ -729,6 +729,22 @@ void IdentifyGpu::updateD3d12Capabilities(D3d12Proxy::PFN_D3D12CreateDevice o_D3
     }
 }
 
+void IdentifyGpu::ensureFsr4Support()
+{
+    if (hasD3d12Capabilities)
+        return;
+
+    // Other GPUs only get FSR 4 when it's forced
+    if (getPrimaryGpu().vendorId != VendorId::AMD &&
+        Config::Instance()->Fsr4GpuSupport.value_or_default() == FSR4Support::None)
+    {
+        return;
+    }
+
+    D3d12Proxy::Init();
+    updateD3d12Capabilities();
+}
+
 void IdentifyGpu::updateInt8Support(bool sdkSupportsInt8, bool driverSupportsInt8)
 {
     if (sdkSupportsInt8 || driverSupportsInt8)

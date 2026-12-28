@@ -5,6 +5,7 @@
 #include "Config.h"
 
 #include "NVNGX_Parameter.h"
+#include "upscalers/UpscalerInstances.h"
 
 #include "upscalers/fsr2/FSR2Feature_Vk.h"
 #include "upscalers/dlss/DLSSFeature_Vk.h"
@@ -17,6 +18,7 @@
 #include "upscalers/ffx/FFXFeature_VkOn12.h"
 #include <misc/IdentifyGpu.h>
 #include <misc/CustomProviders.h>
+#include <misc/CustomVulkan.h>
 #include <upscalers/nvngx/Nvngx_RR.h>
 
 bool FeatureProvider_Vk::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NGX_Parameter* parameters,
@@ -26,7 +28,23 @@ bool FeatureProvider_Vk::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NGX_
     Config& cfg = *Config::Instance();
     auto primaryGpu = IdentifyGpu::getPrimaryGpu();
 
-    const auto custom = CustomProviders::Selected(API::Vulkan, upscaler);
+    auto custom = CustomProviders::Selected(API::Vulkan, upscaler);
+
+    // Not loaded when it can't run on this device
+    if (!custom.empty() && (upscaler == Upscaler::FFX || upscaler == Upscaler::DLSS))
+    {
+        const auto kind = upscaler == Upscaler::FFX ? CustomProviders::Kind::FfxVk : CustomProviders::Kind::Dlss;
+
+        if (const auto missing = CustomVulkan::Missing(custom, kind); !missing.empty())
+        {
+            LOG_ERROR("This device can't run custom upscaler {}, missing: {}", custom, missing);
+            ImGui::InsertNotification({ ImGuiToastType::Warning, 10000,
+                                        "This device can't run %s, missing: %s\nFalling back to FSR 2.2",
+                                        custom.c_str(), missing.c_str() });
+            custom.clear();
+            upscaler = Upscaler::FSR22;
+        }
+    }
 
     switch (upscaler)
     {
@@ -69,9 +87,10 @@ bool FeatureProvider_Vk::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NGX_
         }
 
     case Upscaler::DLSS_on12:
-        if (primaryGpu.dlssCapable && state.NVNGX_DLSS_Path.has_value())
+        // A custom DLSS doesn't need a DLSS capable GPU
+        if (!custom.empty() || (primaryGpu.dlssCapable && state.NVNGX_DLSS_Path.has_value()))
         {
-            *feature = std::make_unique<DLSSFeatureVkOnDx12>(handleId, parameters);
+            *feature = std::make_unique<DLSSFeatureVkOnDx12>(handleId, parameters, custom);
             break;
         }
         else
@@ -176,6 +195,7 @@ bool FeatureProvider_Vk::ChangeFeature(Upscaler upscaler, VkInstance instance, V
             contextData->createParams = isPassthrough ? parameters : GetNGXParameters(API::Vulkan, false);
             contextData->createParamsFromGame = isPassthrough;
             contextData->createParams->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, dc->GetFeatureFlags());
+            contextData->createParams->Set(OptiKeys::FSR_DepthInfinite, dc->DepthInfinite() ? 1 : 0);
             contextData->createParams->Set(NVSDK_NGX_Parameter_Width, dc->RenderWidth());
             contextData->createParams->Set(NVSDK_NGX_Parameter_Height, dc->RenderHeight());
             contextData->createParams->Set(NVSDK_NGX_Parameter_OutWidth, dc->DisplayWidth());
@@ -188,6 +208,7 @@ bool FeatureProvider_Vk::ChangeFeature(Upscaler upscaler, VkInstance instance, V
 
             State::Instance().currentFeature = nullptr;
 
+            UpscalerInstances::Remove(contextData->feature.get());
             Util::DelayedDestroy(std::move(contextData->feature));
         }
         else

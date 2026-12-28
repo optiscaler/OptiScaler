@@ -14,6 +14,9 @@
 #include "Nvngx_Native.h"
 #include "NvngxVkLayouts.h"
 #include "NvngxReprojection_Dx12.h"
+#include <misc/CustomVulkan.h>
+#include <framegen/overlap/FGOverlapCore_Dx12.h>
+#include <framegen/overlap/FGOverlapPacer.h>
 #include <shaders/hud_copy/HudCopy_Dx12.h>
 #include <shaders/hud_copy/HudCopy_Vk.h>
 #include <imgui/ImGuiNotify.hpp>
@@ -82,6 +85,9 @@ struct ProviderEntry
     bool initing[2] {};
     bool initedWithProcs[2] {};
     void* initedDevice[2] {};
+
+    // Base frame it was last seen in use or inited on, see ShutdownUnused
+    std::atomic_uint64_t lastUsed = 0;
 
     bool IsNative() const { return type == FGNvngxReplacement::None; }
 
@@ -553,6 +559,18 @@ InitState EnsureInited(ProviderEntry* entry, API api)
     if (entry->IsNative())
         return Available(entry, api) ? InitState::Ready : InitState::Failed;
 
+    if (api == API::Vulkan && entry->type == FGNvngxReplacement::Custom)
+    {
+        if (const auto missing = CustomVulkan::Missing(entry->customName, CustomProviders::Kind::Dlssg);
+            !missing.empty())
+        {
+            LOG_ERROR("This device can't run {}, missing: {}", entry->Name(), missing);
+            return InitState::Failed;
+        }
+    }
+
+    entry->lastUsed = baseFrames.load();
+
     const auto args = GetInitArgs(api);
 
     if (args == nullptr)
@@ -641,6 +659,38 @@ InitState EnsureInited(ProviderEntry* entry, API api)
     return success ? InitState::Ready : InitState::Failed;
 }
 
+// Shuts the provider down when it's inited on device, or on any device when anyDevice
+void ShutdownProvider(ProviderEntry* entry, API api, bool anyDevice, void* device)
+{
+    // Its runtime's lifetime stays with the NGX entry points
+    if (entry->IsNative())
+        return;
+
+    const int slot = ApiSlot(api);
+
+    {
+        std::scoped_lock lock(entry->initMutex);
+
+        if (!entry->inited[slot] || (!anyDevice && entry->initedDevice[slot] != device))
+            return;
+
+        entry->inited[slot] = false;
+        entry->initedWithProcs[slot] = false;
+        entry->initedDevice[slot] = nullptr;
+        managedState--;
+    }
+
+    NVSDK_NGX_Result result;
+
+    if (api == API::DX12)
+        result =
+            anyDevice ? entry->provider->D3D12_Shutdown() : entry->provider->D3D12_Shutdown1((ID3D12Device*) device);
+    else
+        result = anyDevice ? entry->provider->VULKAN_Shutdown() : entry->provider->VULKAN_Shutdown1((VkDevice) device);
+
+    LOG_INFO("{} shut down: {:X}", entry->Name(), (UINT) result);
+}
+
 // Shuts down the providers inited on device, or on any device when anyDevice
 void ShutdownProviders(API api, bool anyDevice, void* device)
 {
@@ -654,33 +704,7 @@ void ShutdownProviders(API api, bool anyDevice, void* device)
     const int slot = ApiSlot(api);
 
     for (auto* entry : entries)
-    {
-        if (entry->IsNative())
-            continue;
-
-        {
-            std::scoped_lock lock(entry->initMutex);
-
-            if (!entry->inited[slot] || (!anyDevice && entry->initedDevice[slot] != device))
-                continue;
-
-            entry->inited[slot] = false;
-            entry->initedWithProcs[slot] = false;
-            entry->initedDevice[slot] = nullptr;
-            managedState--;
-        }
-
-        NVSDK_NGX_Result result;
-
-        if (api == API::DX12)
-            result = anyDevice ? entry->provider->D3D12_Shutdown()
-                               : entry->provider->D3D12_Shutdown1((ID3D12Device*) device);
-        else
-            result =
-                anyDevice ? entry->provider->VULKAN_Shutdown() : entry->provider->VULKAN_Shutdown1((VkDevice) device);
-
-        LOG_INFO("{} shut down: {:X}", entry->Name(), (UINT) result);
-    }
+        ShutdownProvider(entry, api, anyDevice, device);
 
     std::scoped_lock lock(initArgsMutex);
 
@@ -1081,6 +1105,63 @@ ProviderEntry* UpdateActive(API api)
     return entry;
 }
 
+// switchMutex held. Shuts down the providers nothing used for RetireDelayBaseFrames base frames. Releasing a feature
+// isn't enough: a provider can put off destroying it to its next evaluate, which doesn't come after a switch, and keep
+// its device level objects until its shutdown. It's inited again when it's picked again.
+void ShutdownUnused()
+{
+    std::vector<ProviderEntry*> entries;
+
+    {
+        std::scoped_lock lock(registryMutex);
+        entries = Registry();
+    }
+
+    const uint64_t now = baseFrames.load();
+
+    for (auto* entry : entries)
+    {
+        if (entry->IsNative())
+            continue;
+
+        void* devices[2];
+
+        {
+            std::scoped_lock lock(entry->initMutex);
+
+            if (!entry->inited[0] && !entry->inited[1])
+                continue;
+
+            devices[0] = entry->initedDevice[0];
+            devices[1] = entry->initedDevice[1];
+        }
+
+        // Of either API, a provider's shutdown can take what its features on the other one use
+        bool used = entry == activeEntry.load() || entry == pendingTarget.load() || HasRetiredFeatures(entry);
+
+        if (!used)
+        {
+            std::scoped_lock lock(handlesMutex);
+            used = std::ranges::any_of(liveHandles, [&](const ProxyHandle* handle) { return handle->entry == entry; });
+        }
+
+        if (used)
+        {
+            entry->lastUsed = now;
+            continue;
+        }
+
+        if (now - entry->lastUsed.load() < Nvngx_FG::RetireDelayBaseFrames)
+            continue;
+
+        for (const auto api : { API::DX12, API::Vulkan })
+        {
+            if (auto device = devices[ApiSlot(api)]; device != nullptr)
+                ShutdownProvider(entry, api, false, device);
+        }
+    }
+}
+
 struct CommandContext
 {
     API api;
@@ -1128,6 +1209,8 @@ bool SwitchHandle(const CommandContext& context, ProxyHandle* handle, uint32_t f
 
     if (active == nullptr)
         return false;
+
+    ShutdownUnused();
 
     ProviderEntry* current;
 
@@ -1387,7 +1470,10 @@ NVSDK_NGX_Result ReleaseFeature(NVSDK_NGX_Handle* InHandle)
 
         // The next feature's frames have nothing to do with this one's
         if (handle->api == API::DX12)
+        {
             NvngxReprojection_Dx12::FeatureReleased();
+            FGOverlapCore_Dx12::FeatureReleased(handle);
+        }
 
         if (result == NVSDK_NGX_Result_Success)
         {
@@ -1899,6 +1985,8 @@ void Nvngx_FG::D3D12DeviceDestroyed(IUnknown* device)
 {
     ForgetDevice(API::DX12, device);
     NvngxReprojection_Dx12::DeviceDestroyed(device);
+    FGOverlapCore_Dx12::DeviceDestroyed(device);
+    FGOverlapPacer::DeviceDestroyed(device);
 }
 
 void Nvngx_FG::vkInputTagged(VkImage image, VkImageLayout layout)
@@ -2006,6 +2094,18 @@ bool Nvngx_FG::supportsInterpolationTime()
 {
     auto entry = ActiveEntry();
     return entry != nullptr && entry->provider->supportsInterpolationTime();
+}
+
+bool Nvngx_FG::supportsCaptureList()
+{
+    auto entry = ActiveEntry();
+    return entry != nullptr && entry->provider->supportsCaptureList();
+}
+
+bool Nvngx_FG::dx12OutputsWrittenLater()
+{
+    auto entry = ActiveEntry();
+    return entry != nullptr && entry->provider->dx12OutputsWrittenLater();
 }
 
 bool Nvngx_FG::supportsInterpolationTimeInUse()
@@ -2185,11 +2285,31 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
     std::shared_lock lock(handle->handleMutex);
     auto entry = handle->entry;
 
+    uint32_t frameCount = 1;
+    InParameters->Get("DLSSG.MultiFrameCount", &frameCount);
+    const int maxFrames = MaxFakeFrames(entry);
+
+    // The FG overlap's capture, see FGOverlapCore_Dx12. Does nothing with FGOverlap Off.
+    FGOverlapCore_Dx12::Evaluate overlap(
+        InCmdList, handle, InParameters, frameIndex,
+        { .providerName = entry->Name(),
+          .native = entry->IsNative(),
+          .supportsCaptureList = entry->provider->supportsCaptureList(),
+          .outputsWrittenLater = entry->provider->dx12OutputsWrittenLater(),
+          .readsExtraInputs = entry->provider->readsExtraInputs(),
+          .handleMoved = moved,
+          .countLimited = !entry->IsNative() && maxFrames > 0 && (int64_t) frameCount > (int64_t) maxFrames,
+          .reprojection = NvngxReprojection_Dx12::Enabled(),
+          .exiting = IsProcessExiting() });
+
     // NVIDIA's DLSSG gets the parameters as they are
     if (!entry->IsNative())
     {
         bool applyHudCutoff = Config::Instance()->FGHudCutoff.value_or_default() > 0.0f ||
                               State::Instance().gameQuirks & GameQuirk::FSRFGHudlessMismatchFixup;
+
+        // It changes HUDLess, before anything captures it: on the capture list when there is one
+        auto inputsList = overlap.InputsList();
 
         if (applyHudCutoff && frameIndex == 1)
         {
@@ -2203,8 +2323,8 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
 
             // The copy runs on this list, its objects must be from the same device
             Microsoft::WRL::ComPtr<ID3D12Device> device;
-            if (InCmdList != nullptr)
-                InCmdList->GetDevice(IID_PPV_ARGS(&device));
+            if (inputsList != nullptr)
+                inputsList->GetDevice(IID_PPV_ARGS(&device));
 
             if (presentWithHud && hudlessResource && device)
             {
@@ -2228,7 +2348,7 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
                     if (Config::Instance()->FGHudCutoff.value_or_default() > 0.0f)
                         hudDetectionThreshold = Config::Instance()->FGHudCutoff.value_or_default() / 10.0f;
 
-                    hudCopy->Dispatch(InCmdList, hudlessResource, presentWithHud, hudlessState, presentWithHudState,
+                    hudCopy->Dispatch(inputsList, hudlessResource, presentWithHud, hudlessState, presentWithHudState,
                                       hudDetectionThreshold);
                 }
             }
@@ -2249,17 +2369,22 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
 
     std::optional<ScopedFrameCountLimit> countLimit;
 
+    // The overlap's Done first: its BeforeProvider changed the parameters after the reprojection did, it puts back what
+    // the reprojection had set, the reprojection then the caller's
     if (!LimitFrameCount(entry, InParameters, frameIndex, countLimit))
     {
+        overlap.Done(false, false);
         reprojection.Done(false, false);
         return NVSDK_NGX_Result_Success;
     }
 
-    ScopedHistoryReset historyReset(InParameters, moved);
+    ScopedHistoryReset historyReset(InParameters, moved || overlap.WantsHistoryReset());
+    overlap.BeforeProvider();
 
     // LOG_TRACE("Handle received from the game: {:X}", (uint64_t) InFeatureHandle);
 
     auto result = entry->provider->D3D12_EvaluateFeature(InCmdList, handle->nativeHandle, InParameters, InCallback);
+    overlap.Done(true, NVSDK_NGX_SUCCEED(result));
     reprojection.Done(true, NVSDK_NGX_SUCCEED(result));
 
     return result;

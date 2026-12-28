@@ -18,6 +18,7 @@
 #include <framegen/IFGFeature_Dx12.h>
 #include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 #include <nvapi/fakenvapi.h>
+#include <nvapi/NvApiHooks.h>
 
 #include <deque>
 
@@ -1108,8 +1109,11 @@ bool InputCommon::get_timing_data(TimingData& timingDataOut)
     return processFrameReport(frame_reports[highestValidId]); // grab last one
 }
 
+// Frame ids OptiScaler gives game frames whose input gave none, far from any game's own
+constexpr uint64_t OwnFrameIdBase = 1ull << 62;
+
 // As DLSSG: async present markers on the game's queue around the game's present, with the frame multiplier for
-// Reflex Sync in between. Every marker uses the game's frame id.
+// Reflex Sync in between. Every marker uses the game's frame id (or OptiScaler's, see below).
 void InputCommon::fg_game_present(ID3D12CommandQueue* gameQueue, bool presented, uint32_t frameMultiplier)
 {
     auto tech = currently_active_tech.load();
@@ -1117,7 +1121,35 @@ void InputCommon::fg_game_present(ID3D12CommandQueue* gameQueue, bool presented,
     if (tech == nullptr || !sends_fg_presents(tech.get()) || gameQueue == nullptr)
         return;
 
-    uint64_t frame_id = last_present_start_frame_id;
+    // Only the game's present thread calls this
+    static uint64_t frame_id = 0;
+    static uint64_t last_input_id = 0;
+    static uint64_t own_ids = 0;
+
+    // LatencyFleX 2 ends an implicit frame at the first present of a new frame id, with the same one it ends none and
+    // queues a frame for every sleep. AntiLag 2 has no frame ids, its pseudo ids only move when the game's own frame
+    // generation sets frame types. A game frame whose id didn't move gets one of OptiScaler's, in a range of its own.
+    // Reflex keeps the game's: its ids have to go up.
+    if (!presented)
+    {
+        uint64_t input_id = last_present_start_frame_id;
+
+        if (input_id == 0 || input_id != last_input_id || activeOutput != LowLatencyMode::LatencyFlex2)
+        {
+            frame_id = input_id;
+        }
+        else
+        {
+            if (own_ids++ == 0)
+                LOG_INFO("Frame id {} of the game's present repeats, frame generation's presents use own ids",
+                         input_id);
+
+            frame_id = OwnFrameIdBase | own_ids;
+        }
+
+        last_input_id = input_id;
+    }
+
     tech->set_async_marker(gameQueue, { frame_id, presented ? MarkerType::PRESENT_END : MarkerType::PRESENT_START });
 
     if (!presented)
@@ -1301,6 +1333,25 @@ void InputCommon::fg_frame_type(bool interpolated)
 
     if (auto tech = currently_active_tech.load())
         tech->set_async_marker(nullptr, { 0, MarkerType::OUT_OF_BAND_PRESENT_START, interpolated });
+}
+
+void InputCommon::fg_queue_created(ID3D12CommandQueue* queue)
+{
+    if (queue == nullptr)
+        return;
+
+    // LatencyFleX 2 keeps it for when it starts. It times only DIRECT queues, this one can be either.
+    LatencyFlex2::notify_out_of_band(queue);
+
+    // The driver would count its submissions to the game's frame they come in. Harmless without the Reflex output.
+    if (driver_reflex_available(API::DX12) && NvApiHooks::o_NvAPI_QueryInterface != nullptr)
+    {
+        if (auto notify = GET_INTERFACE(NvAPI_D3D12_NotifyOutOfBandCommandQueue, NvApiHooks::o_NvAPI_QueryInterface))
+        {
+            auto result = notify(queue, OUT_OF_BAND_RENDER);
+            LOG_INFO("FG queue {:X} marked out of band for Reflex, result: {}", (size_t) queue, (int) result);
+        }
+    }
 }
 
 void InputCommon::dlssg_present()

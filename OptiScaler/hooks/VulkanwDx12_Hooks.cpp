@@ -6137,7 +6137,8 @@ VkCommandBuffer Vulkan_wDx12::GetVirtualCommandBuffer(VkCommandBuffer commandBuf
 bool Vulkan_wDx12::RegisterPendingSubmission(const PendingSubmission& submission)
 {
     if (submission.submitCommandBuffer == VK_NULL_HANDLE || submission.resourceCopySemaphore == VK_NULL_HANDLE ||
-        submission.resourceCopyFence == nullptr || submission.copyBackSemaphore == VK_NULL_HANDLE ||
+        submission.d3d12CompleteSemaphore == VK_NULL_HANDLE || submission.copyBackSemaphore == VK_NULL_HANDLE ||
+        (submission.vkd3dQueue ? submission.commandList == nullptr : submission.resourceCopyFence == nullptr) ||
         submission.copyBackCommandBuffer == VK_NULL_HANDLE || submission.barrierCommandBuffer == VK_NULL_HANDLE)
     {
         LOG_ERROR("Invalid Vulkan w/Dx12 pending submission");
@@ -6200,6 +6201,12 @@ static void AbortPendingD3D12Wait(const Vulkan_wDx12::PendingSubmission& pending
     }
     if (logAbort)
         LOG_WARN("Aborting Vulkan w/Dx12 submit transaction: {}", reason ? reason : "unknown reason");
+
+    if (pending.vkd3dQueue != nullptr)
+    {
+        pending.vkd3dQueue->Abort(pending.commandList, pending.slot);
+        return;
+    }
 
     if (pending.resourceCopyFence == nullptr)
         return;
@@ -6382,9 +6389,9 @@ void Vulkan_wDx12::DiscardPendingInterop(VkCommandBuffer commandBuffer)
     RemoveVirtualCommandBuffer(commandBuffer);
 }
 
-size_t Vulkan_wDx12::AbortPendingSubmissions(ID3D12Fence* resourceCopyFence)
+size_t Vulkan_wDx12::AbortPendingSubmissions(const void* owner)
 {
-    if (resourceCopyFence == nullptr)
+    if (owner == nullptr)
         return 0;
 
     std::vector<PendingSubmission> aborted;
@@ -6392,7 +6399,7 @@ size_t Vulkan_wDx12::AbortPendingSubmissions(ID3D12Fence* resourceCopyFence)
         std::scoped_lock lock(pendingSubmissionMutex);
         for (auto& [commandBuffer, pending] : pendingSubmissions)
         {
-            if (pending.resourceCopyFence != resourceCopyFence || pending.aborted)
+            if (pending.owner != owner || pending.aborted)
                 continue;
 
             aborted.push_back(pending);
@@ -6406,10 +6413,10 @@ size_t Vulkan_wDx12::AbortPendingSubmissions(ID3D12Fence* resourceCopyFence)
     return aborted.size();
 }
 
-void Vulkan_wDx12::DropPendingSubmissions(VkCommandBuffer barrierCommandBuffer)
+size_t Vulkan_wDx12::DropPendingSubmissions(VkCommandBuffer barrierCommandBuffer)
 {
     if (pendingSubmissionCount == 0)
-        return;
+        return 0;
 
     std::vector<PendingSubmission> dropped;
     {
@@ -6439,6 +6446,8 @@ void Vulkan_wDx12::DropPendingSubmissions(VkCommandBuffer barrierCommandBuffer)
 
     if (!dropped.empty())
         LOG_WARN("Dropped {} unsubmitted upscales, their commands recorded after Evaluate are lost", dropped.size());
+
+    return dropped.size();
 }
 
 static bool HasAbortedInterop(const PendingInterop* interops, size_t count)
@@ -6514,14 +6523,88 @@ static void AppendUnsplitLegacySubmit(const VkSubmitInfo& original, const Pendin
     out.push_back(copy.submit);
 }
 
+// D3D12 work of a Vkd3dQueue, it goes between two of the split submits
+struct OrderedDx12Work
+{
+    // Number of submits before it
+    size_t submitCount = 0;
+    const Vulkan_wDx12::PendingSubmission* pending = nullptr;
+};
+
+// Has to be called in the submit order
+static void ReserveOrderedValues(PendingInterop* interops, size_t interopCount, VkQueue queue)
+{
+    for (size_t i = 0; i < interopCount; i++)
+    {
+        auto& pending = interops[i].pending;
+        if (pending.vkd3dQueue == nullptr)
+            continue;
+
+        pending.resourceCopyValue = pending.vkd3dQueue->Reserve(queue, pending.slot);
+        pending.d3d12CompleteValue = pending.resourceCopyValue;
+    }
+}
+
+template <typename SubmitFn, typename SubmitInfo>
+static VkResult SubmitWithDx12Work(SubmitFn originalSubmit, VkQueue queue, const std::vector<SubmitInfo>& submits,
+                                   VkFence fence, const std::vector<OrderedDx12Work>& works)
+{
+    VkResult result = VK_SUCCESS;
+    size_t first = 0;
+    for (const auto& work : works)
+    {
+        result = originalSubmit(queue, static_cast<uint32_t>(work.submitCount - first), submits.data() + first,
+                                VK_NULL_HANDLE);
+        if (result != VK_SUCCESS)
+            break;
+
+        first = work.submitCount;
+
+        const auto& pending = *work.pending;
+        pending.vkd3dQueue->Execute(pending.commandList, pending.resourceCopyValue, pending.slot);
+    }
+
+    if (result == VK_SUCCESS)
+        result = originalSubmit(queue, static_cast<uint32_t>(submits.size() - first), submits.data() + first, fence);
+
+    if (result != VK_SUCCESS)
+    {
+        for (const auto& work : works)
+            work.pending->vkd3dQueue->SetFailed();
+    }
+
+    return result;
+}
+
+// Starts the submit following an upscale
+static void ContinueAfterInterop(LegacySplitSubmit& submit, const Vulkan_wDx12::PendingSubmission& previous)
+{
+    constexpr VkPipelineStageFlags allCommands = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+
+    if (previous.vkd3dQueue != nullptr)
+    {
+        submit.AddWait(previous.d3d12CompleteSemaphore, allCommands, previous.d3d12CompleteValue);
+        submit.commandBuffers.push_back(previous.copyBackCommandBuffer);
+        submit.AddSignal(previous.copyBackSemaphore, previous.copyBackValue);
+    }
+    else
+    {
+        submit.AddWait(previous.copyBackSemaphore, allCommands, previous.copyBackValue);
+    }
+
+    submit.commandBuffers.push_back(previous.barrierCommandBuffer);
+}
+
 // Splits one application VkSubmitInfo at every pending Evaluate command buffer:
 //   [app waits] cmds..Evaluate0 -> resourceCopy0 | copyBack0 | barrier0 cmds..Evaluate1 -> resourceCopy1 | copyBack1 |
 //   ... | barrierN rest -> [app signals]
+// With a Vkd3dQueue copyBack is a part of the next submit and the D3D12 work is added to works.
 // Timeline values are copied, the application's pNext chain is never modified.
 static void AppendLegacyInteropSubmits(const VkSubmitInfo& original,
                                        const VkTimelineSemaphoreSubmitInfo* originalTimeline, const void* passThrough,
                                        const PendingInterop* interops, size_t interopCount,
-                                       std::deque<LegacySplitSubmit>& storage, std::vector<VkSubmitInfo>& out)
+                                       std::deque<LegacySplitSubmit>& storage, std::vector<VkSubmitInfo>& out,
+                                       std::vector<OrderedDx12Work>& works)
 {
     constexpr VkPipelineStageFlags allCommands = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     uint32_t nextCommandBuffer = 0;
@@ -6545,9 +6628,7 @@ static void AppendLegacyInteropSubmits(const VkSubmitInfo& original,
         }
         else
         {
-            const auto& previous = interops[k - 1].pending;
-            segment.AddWait(previous.copyBackSemaphore, allCommands, previous.copyBackValue);
-            segment.commandBuffers.push_back(previous.barrierCommandBuffer);
+            ContinueAfterInterop(segment, interops[k - 1].pending);
         }
 
         for (; nextCommandBuffer <= interops[k].commandBufferIndex; nextCommandBuffer++)
@@ -6557,18 +6638,21 @@ static void AppendLegacyInteropSubmits(const VkSubmitInfo& original,
         segment.timeline.pNext = passThrough;
         out.push_back(segment.Finalize());
 
+        if (pending.vkd3dQueue != nullptr)
+        {
+            works.push_back({ out.size(), &pending });
+            continue;
+        }
+
         auto& copyBack = storage.emplace_back();
-        copyBack.AddWait(pending.resourceCopySemaphore, allCommands, pending.d3d12CompleteValue);
+        copyBack.AddWait(pending.d3d12CompleteSemaphore, allCommands, pending.d3d12CompleteValue);
         copyBack.commandBuffers.push_back(pending.copyBackCommandBuffer);
         copyBack.AddSignal(pending.copyBackSemaphore, pending.copyBackValue);
         out.push_back(copyBack.Finalize());
     }
 
-    const auto& last = interops[interopCount - 1].pending;
-
     auto& tail = storage.emplace_back();
-    tail.AddWait(last.copyBackSemaphore, allCommands, last.copyBackValue);
-    tail.commandBuffers.push_back(last.barrierCommandBuffer);
+    ContinueAfterInterop(tail, interops[interopCount - 1].pending);
     for (; nextCommandBuffer < original.commandBufferCount; nextCommandBuffer++)
         tail.commandBuffers.push_back(original.pCommandBuffers[nextCommandBuffer]);
 
@@ -6623,6 +6707,7 @@ VkResult Vulkan_wDx12::hk_vkQueueSubmit(VkQueue queue, uint32_t submitCount, con
     std::deque<SubmitPassThrough> passThroughs;
     std::vector<VkSubmitInfo> finalSubmits;
     finalSubmits.reserve(submitCount + interops.size() * 2);
+    std::vector<OrderedDx12Work> works;
     std::vector<PendingInterop> injected;
 
     size_t next = 0;
@@ -6660,8 +6745,9 @@ VkResult Vulkan_wDx12::hk_vkQueueSubmit(VkQueue queue, uint32_t submitCount, con
             continue;
         }
 
+        ReserveOrderedValues(interops.data() + first, next - first, queue);
         AppendLegacyInteropSubmits(pSubmits[i], extensionInfo.timeline, passThrough.chain, interops.data() + first,
-                                   next - first, storage, finalSubmits);
+                                   next - first, storage, finalSubmits, works);
 
         for (size_t k = first; k < next; k++)
         {
@@ -6671,7 +6757,7 @@ VkResult Vulkan_wDx12::hk_vkQueueSubmit(VkQueue queue, uint32_t submitCount, con
         }
     }
 
-    auto result = o_vkQueueSubmit(queue, static_cast<uint32_t>(finalSubmits.size()), finalSubmits.data(), fence);
+    auto result = SubmitWithDx12Work(o_vkQueueSubmit, queue, finalSubmits, fence, works);
     if (result != VK_SUCCESS && !injected.empty())
     {
         LOG_ERROR("vkQueueSubmit failed after Vulkan w/Dx12 injection: {}", magic_enum::enum_name(result));
@@ -6681,10 +6767,27 @@ VkResult Vulkan_wDx12::hk_vkQueueSubmit(VkQueue queue, uint32_t submitCount, con
     return result;
 }
 
+static void ContinueAfterInterop(Submit2SplitSubmit& submit, const Vulkan_wDx12::PendingSubmission& previous)
+{
+    if (previous.vkd3dQueue != nullptr)
+    {
+        submit.AddWait(previous.d3d12CompleteSemaphore, previous.d3d12CompleteValue);
+        submit.AddCommandBuffer(previous.copyBackCommandBuffer);
+        submit.AddSignal(previous.copyBackSemaphore, previous.copyBackValue);
+    }
+    else
+    {
+        submit.AddWait(previous.copyBackSemaphore, previous.copyBackValue);
+    }
+
+    submit.AddCommandBuffer(previous.barrierCommandBuffer);
+}
+
 // Same split layout as AppendLegacyInteropSubmits.
 static void AppendSubmit2InteropSubmits(const VkSubmitInfo2& original, const void* passThrough,
                                         const PendingInterop* interops, size_t interopCount,
-                                        std::deque<Submit2SplitSubmit>& storage, std::vector<VkSubmitInfo2>& out)
+                                        std::deque<Submit2SplitSubmit>& storage, std::vector<VkSubmitInfo2>& out,
+                                        std::vector<OrderedDx12Work>& works)
 {
     uint32_t nextCommandBuffer = 0;
 
@@ -6700,9 +6803,7 @@ static void AppendSubmit2InteropSubmits(const VkSubmitInfo2& original, const voi
         }
         else
         {
-            const auto& previous = interops[k - 1].pending;
-            segment.AddWait(previous.copyBackSemaphore, previous.copyBackValue);
-            segment.AddCommandBuffer(previous.barrierCommandBuffer);
+            ContinueAfterInterop(segment, interops[k - 1].pending);
         }
 
         for (; nextCommandBuffer <= interops[k].commandBufferIndex; nextCommandBuffer++)
@@ -6712,22 +6813,25 @@ static void AppendSubmit2InteropSubmits(const VkSubmitInfo2& original, const voi
         segment.submit.pNext = passThrough;
         out.push_back(segment.Finalize());
 
+        if (pending.vkd3dQueue != nullptr)
+        {
+            works.push_back({ out.size(), &pending });
+            continue;
+        }
+
         auto& copyBack = storage.emplace_back();
-        copyBack.AddWait(pending.resourceCopySemaphore, pending.d3d12CompleteValue);
+        copyBack.AddWait(pending.d3d12CompleteSemaphore, pending.d3d12CompleteValue);
         copyBack.AddCommandBuffer(pending.copyBackCommandBuffer);
         copyBack.AddSignal(pending.copyBackSemaphore, pending.copyBackValue);
         out.push_back(copyBack.Finalize());
     }
 
-    const auto& last = interops[interopCount - 1].pending;
-
     auto& tail = storage.emplace_back();
-    tail.AddWait(last.copyBackSemaphore, last.copyBackValue);
-    tail.AddCommandBuffer(last.barrierCommandBuffer);
+    ContinueAfterInterop(tail, interops[interopCount - 1].pending);
     for (; nextCommandBuffer < original.commandBufferInfoCount; nextCommandBuffer++)
         tail.commandBuffers.push_back(original.pCommandBufferInfos[nextCommandBuffer]);
 
-    tail.signals.assign(original.pSignalSemaphoreInfos,
+    tail.signals.insert(tail.signals.end(), original.pSignalSemaphoreInfos,
                         original.pSignalSemaphoreInfos + original.signalSemaphoreInfoCount);
     tail.submit.pNext = passThrough;
     out.push_back(tail.Finalize());
@@ -6759,12 +6863,13 @@ static void AppendUnsplitSubmit2(const VkSubmitInfo2& original, const PendingInt
 template <typename SubmitFn>
 static VkResult Submit2WithDx12Interop(SubmitFn originalSubmit, const char* name, VkQueue queue, uint32_t submitCount,
                                        const VkSubmitInfo2* pSubmits, VkFence fence,
-                                       const std::vector<PendingInterop>& interops)
+                                       std::vector<PendingInterop>& interops)
 {
     std::deque<Submit2SplitSubmit> storage;
     std::deque<SubmitPassThrough> passThroughs;
     std::vector<VkSubmitInfo2> finalSubmits;
     finalSubmits.reserve(submitCount + interops.size() * 2);
+    std::vector<OrderedDx12Work> works;
     std::vector<PendingInterop> injected;
 
     size_t next = 0;
@@ -6800,8 +6905,9 @@ static VkResult Submit2WithDx12Interop(SubmitFn originalSubmit, const char* name
             continue;
         }
 
+        ReserveOrderedValues(interops.data() + first, next - first, queue);
         AppendSubmit2InteropSubmits(original, passThrough.chain, interops.data() + first, next - first, storage,
-                                    finalSubmits);
+                                    finalSubmits, works);
 
         for (size_t k = first; k < next; k++)
         {
@@ -6811,7 +6917,7 @@ static VkResult Submit2WithDx12Interop(SubmitFn originalSubmit, const char* name
         }
     }
 
-    auto result = originalSubmit(queue, static_cast<uint32_t>(finalSubmits.size()), finalSubmits.data(), fence);
+    auto result = SubmitWithDx12Work(originalSubmit, queue, finalSubmits, fence, works);
     if (result != VK_SUCCESS && !injected.empty())
     {
         LOG_ERROR("{} failed after Vulkan w/Dx12 injection: {}", name, magic_enum::enum_name(result));

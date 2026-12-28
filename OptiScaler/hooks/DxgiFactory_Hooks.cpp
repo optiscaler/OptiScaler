@@ -3,6 +3,7 @@
 
 #include "D3D11_Hooks.h"
 #include "D3D12_Hooks.h"
+#include "Streamline_Hooks.h"
 
 #include <Config.h>
 
@@ -24,6 +25,64 @@
 #ifdef DETAILED_SC_LOGS
 #include <magic_enum.hpp>
 #endif
+
+namespace
+{
+enum class SwapchainStackCaller
+{
+    Other,
+    XeFG,
+    Streamline,
+};
+
+struct ScopedBool
+{
+    bool& value;
+    bool previous;
+
+    explicit ScopedBool(bool& v) : value(v), previous(v) { value = true; }
+    ~ScopedBool() { value = previous; }
+};
+
+// Overlays hooking DXGI can sit between the real caller and our hook, so inspect the stack
+SwapchainStackCaller InspectSwapchainCaller()
+{
+    void* frames[24];
+    const auto count = CaptureStackBackTrace(0, 24, frames, nullptr);
+
+    for (USHORT i = 0; i < count; i++)
+    {
+        const auto module = Util::GetCallerModule(frames[i]);
+        if (module == nullptr)
+            continue;
+
+        if (module == StreamlineHooks::hookedInterposerModule)
+            return SwapchainStackCaller::Streamline;
+
+        const auto name = Util::WhoIsTheCaller(frames[i]);
+        if (_stricmp(name.c_str(), "libxess_fg.dll") == 0)
+            return SwapchainStackCaller::XeFG;
+
+        if (_stricmp(name.c_str(), "sl.interposer.dll") == 0 || _stricmp(name.c_str(), "sl.dlss_g.dll") == 0)
+            return SwapchainStackCaller::Streamline;
+    }
+
+    return SwapchainStackCaller::Other;
+}
+
+bool IsD3D12CommandQueue(IUnknown* pDevice)
+{
+    if (pDevice == nullptr)
+        return false;
+
+    ID3D12CommandQueue* cq = nullptr;
+    if (pDevice->QueryInterface(IID_PPV_ARGS(&cq)) != S_OK || cq == nullptr)
+        return false;
+
+    cq->Release();
+    return true;
+}
+} // namespace
 
 // When ReShade hooks DXGI before Opti, FG libraries create their swapchain inside ReShade's hook,
 // which then passes its proxy queue on to DXGI. ReShade loaded by Opti hooks after, it needs its proxy.
@@ -504,6 +563,35 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
         return res;
     }
 
+    // FG Input Nvngx: see CreateSwapChainForHwnd. Streamline calls back into this hook for the real creation
+    static thread_local bool throughStreamline = false;
+    if (!throughStreamline && StreamlineHooks::nvngxUpgrade() && IsD3D12CommandQueue(pDevice))
+    {
+        const auto stackCaller = InspectSwapchainCaller();
+        if (stackCaller == SwapchainStackCaller::XeFG)
+            return DXGI_ERROR_UNSUPPORTED;
+
+        if (stackCaller == SwapchainStackCaller::Other)
+        {
+            if (auto* slFactory = StreamlineHooks::upgradeFactory(realFactory))
+            {
+                HRESULT result;
+                {
+                    ScopedBool guard(throughStreamline);
+                    result = slFactory->CreateSwapChain(pDevice, pDesc, ppSwapChain);
+                }
+                slFactory->Release();
+
+                LOG_INFO("Nvngx FG: swapchain created through Streamline: {:X}", (UINT) result);
+
+                if (SUCCEEDED(result))
+                    return result;
+
+                *ppSwapChain = nullptr; // Streamline refused, create it the regular way
+            }
+        }
+    }
+
     DXGI_SWAP_CHAIN_DESC localDesc {};
     memcpy(&localDesc, pDesc, sizeof(DXGI_SWAP_CHAIN_DESC));
 
@@ -920,6 +1008,48 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
             _skipFGSwapChainCreation = false;
 
         return result;
+    }
+
+    // FG Input Nvngx: DLSS-G only sees swapchains that are created through Streamline; a game that presents on an XeFG
+    // or FSR FG swapchain never hands one over. XeFG's own swapchain is refused so the engine falls back to a plain one
+    // that goes through Streamline instead. Streamline calls back into this hook for the real creation
+    static thread_local bool throughStreamline = false;
+    if (!throughStreamline && StreamlineHooks::nvngxUpgrade() && IsD3D12CommandQueue(pDevice))
+    {
+        const auto stackCaller = InspectSwapchainCaller();
+        if (stackCaller == SwapchainStackCaller::XeFG)
+        {
+            if (firstCall)
+                _skipFGSwapChainCreation = false;
+
+            return DXGI_ERROR_UNSUPPORTED;
+        }
+
+        if (stackCaller == SwapchainStackCaller::Other)
+        {
+            if (auto* slFactory = StreamlineHooks::upgradeFactory(realFactory))
+            {
+                HRESULT result;
+                {
+                    ScopedBool guard(throughStreamline);
+                    result = slFactory->CreateSwapChainForHwnd(pDevice, hWnd, pDesc, pFullscreenDesc, pRestrictToOutput,
+                                                               ppSwapChain);
+                }
+                slFactory->Release();
+
+                LOG_INFO("Nvngx FG: swapchain created through Streamline: {:X}", (UINT) result);
+
+                if (SUCCEEDED(result))
+                {
+                    if (firstCall)
+                        _skipFGSwapChainCreation = false;
+
+                    return result;
+                }
+
+                *ppSwapChain = nullptr; // Streamline refused, create it the regular way
+            }
+        }
     }
 
     DXGI_SWAP_CHAIN_DESC1 localDesc {};

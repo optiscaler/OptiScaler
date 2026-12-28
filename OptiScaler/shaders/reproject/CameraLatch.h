@@ -65,6 +65,7 @@ class CameraLatch
     {
         float position[3];
         float forward[3];
+        float warpPosition[3];
         uint32_t seq;
     };
 
@@ -91,11 +92,13 @@ class CameraLatch
                      bool live = false);
 
     // A rendered frame's camera got seq, whoever published it (UeCamera, CameraScan or publish)
-    void rememberRendered(const float position[3], const float forward[3], uint32_t seq);
+    // warpPosition: where it is among the published cameras, position when the game's positions are usable
+    void rememberRendered(const float position[3], const float forward[3], const float warpPosition[3], uint32_t seq);
 
     // The sequence number a rendered frame's camera got, for a present path that has only the camera, like an Nvngx
-    // FG evaluate. 0 when it isn't one of the last ones remembered
-    uint32_t renderedSeq(const float position[3], const float forward[3]);
+    // FG evaluate. 0 when it isn't one of the last ones remembered or got no number
+    // warpPosition is overwritten when the camera is found, it may be position itself
+    uint32_t renderedSeq(const float position[3], const float forward[3], float warpPosition[3]);
 
     // Sequence number of the newest camera, 0 when there is none
     uint32_t newestSeq() const { return latestSeq.load(std::memory_order_acquire); }

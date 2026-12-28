@@ -319,7 +319,7 @@ Addr Objects::At(int32_t index) const
         item = items + uint64_t(index) * layout.itemSize;
     }
 
-    return mem.Ptr(item);
+    return mem.Ptr(item + layout.objectOffset);
 }
 
 bool Objects::IsLive(Addr object) const
@@ -347,6 +347,7 @@ constexpr ArrayOrder kOrders[] = {
     { true, 0x18, 0x10, 0x00, 0x14, 0x20 }, // MultiVersus
     { true, 0x18, 0x00, 0x14, 0x10, 0x04 }, // MindsEye
     { true, 0x10, 0x20, 0x24, 0x04, 0x08 }, // Mistfall Hunter
+    { true, 0x08, 0x14, 0x10, 0x00, 0x04 }, // Phantom Blade Zero
     { false, 0x00, 0x08, 0x0C, 0, 0 },      // FFixedUObjectArray, UE 4.11 - 4.20
 };
 
@@ -361,24 +362,29 @@ bool ValidateItems(const Mem& mem, ObjectArrayLayout& l)
     for (int32_t i = 0; i < 64; i++)
         sample.push_back(int32_t((uint64_t(num) * (i + 1)) / 66));
 
-    for (uint32_t itemSize : { 0x18u, 0x10u, 0x20u, 0x28u, 0x30u })
+    // The object comes first in an item, or after the flags and the reference count (Phantom Blade Zero)
+    for (uint32_t objectOffset : { 0x00u, 0x08u })
     {
-        l.itemSize = itemSize;
-        for (uint32_t indexOffset : { 0x0Cu, 0x08u, 0x10u, 0x14u })
+        l.objectOffset = objectOffset;
+        for (uint32_t itemSize : { 0x18u, 0x10u, 0x20u, 0x28u, 0x30u })
         {
-            l.indexOffset = indexOffset;
-            Objects o(mem, l);
-            int present = 0, match = 0;
-            for (auto i : sample)
+            l.itemSize = itemSize;
+            for (uint32_t indexOffset : { 0x0Cu, 0x08u, 0x10u, 0x14u })
             {
-                Addr obj = o.At(i);
-                if (!obj)
-                    continue;
-                present++;
-                match += mem.I32(obj + indexOffset, -1) == i;
+                l.indexOffset = indexOffset;
+                Objects o(mem, l);
+                int present = 0, match = 0;
+                for (auto i : sample)
+                {
+                    Addr obj = o.At(i);
+                    if (!obj)
+                        continue;
+                    present++;
+                    match += mem.I32(obj + indexOffset, -1) == i;
+                }
+                if (present >= 32 && match * 100 >= present * 95)
+                    return true;
             }
-            if (present >= 32 && match * 100 >= present * 95)
-                return true;
         }
     }
     return false;
@@ -989,7 +995,8 @@ bool Resolver::FindObjects(const std::vector<Range>& data, std::string* log)
     }
     objects = std::make_unique<Objects>(mem, ol);
     Log(log, "object array (ObjObjects) at " + Hex(ol.address) + ", " + std::to_string(objects->Num()) +
-                 " objects, item size " + Hex(ol.itemSize) + (ol.chunked ? ", chunked" : ", fixed"));
+                 " objects, item size " + Hex(ol.itemSize) + ", object +" + Hex(ol.objectOffset) +
+                 (ol.chunked ? ", chunked" : ", fixed"));
     return true;
 }
 

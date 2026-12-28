@@ -34,9 +34,11 @@ struct BasisSample
 struct MatchResult
 {
     bool matched = false;
-    uint32_t id = 0;       // matched sample
-    uint32_t latchSeq = 0; // its CameraLatch sequence number, 0 = it was not published
-    int lag = -1;          // how many samples newer than the matched one there were
+    uint32_t id = 0;          // matched sample
+    uint32_t latchSeq = 0;    // its CameraLatch sequence number, 0 = it was not published
+    int lag = -1;             // how many samples newer than the matched one there were
+    bool hasPosition = false; // position replaces the render-time one, see Positions::GameThread
+    float position[3] {};
 };
 
 class CameraMatcher
@@ -53,9 +55,13 @@ class CameraMatcher
         Unknown,      // not enough movement seen, mapped 1:1 (both are world units of the same axes)
         Verified,     // render-time movement follows the game thread movement, mapped with the learned scale
         Contradicted, // they disagree, the published position stays at the newest rendered one
+        GameThread,   // the render-time ones don't follow the camera, rendered frames get their sample's position
     };
 
     float maxAngleDeg = 0.05f; // the rendered camera is the game thread one, rounding aside
+
+    // The caller gives rendered frames MatchResult::position, allows Positions::GameThread
+    bool replacePositions = false;
 
   private:
     BasisSample history[kHistory] {};
@@ -76,11 +82,20 @@ class CameraMatcher
 
     // render-time against game thread movement between matched frames
     static constexpr int kRatios = 31;
+    static constexpr float kUnrelated = 0.3f;
     int positionPairs = 0;
     float positionAgreement = 0.0f; // average of pairs that move along the same line by the usual ratio
+    float positionCollinear = 0.0f; // average of pairs that move along the same line at all
     float positionScale = 0.0f;     // median render-time / game thread movement ratio of the recent collinear pairs
     float ratios[kRatios] {};
     int ratioCount = 0, ratioPos = 0;
+
+    // Positions::GameThread: positions are the game thread ones relative to an origin that continues the render-time
+    // position of the frame it started with. Stays on, the games that need it never send usable positions
+    bool gamePositions = false;
+    double gameOrigin[3] {};
+    bool hasHeld = false; // the newest matched frame's position, for frames that match no sample
+    float held[3] {};
 
     // some inputs report a frame's camera more than once
     bool hasLastRendered = false;
@@ -169,6 +184,7 @@ class CameraMatcher
                 const bool agree = collinear && std::fabs(ratio - positionScale) <= 0.1f * std::fabs(positionScale);
                 positionPairs = positionPairs < 1000000 ? positionPairs + 1 : positionPairs;
                 positionAgreement += ((agree ? 1.0f : 0.0f) - positionAgreement) * 0.05f;
+                positionCollinear += ((collinear ? 1.0f : 0.0f) - positionCollinear) * 0.05f;
             }
         }
 
@@ -177,7 +193,37 @@ class CameraMatcher
         std::memcpy(anchorGame, game, sizeof(anchorGame));
     }
 
+    // Some games send a constant or noise as the render-time position. Positions that move along the game thread's
+    // line by a changing ratio are left alone, there a neighbouring sample may have been matched
+    void CheckGamePositions(const float rendered[3], const double game[3])
+    {
+        if (gamePositions || !replacePositions || PositionState() != Positions::Contradicted ||
+            positionCollinear >= kUnrelated)
+            return;
+
+        gamePositions = true;
+        for (int i = 0; i < 3; i++)
+            gameOrigin[i] = game[i] - double(rendered[i]);
+    }
+
+    void GamePosition(const BasisSample& s, float position[3]) const
+    {
+        for (int i = 0; i < 3; i++)
+            position[i] = float(s.position[i] - gameOrigin[i]);
+    }
+
   public:
+    // For another camera manager: everything is learned again, except that the game's positions are unusable
+    void Restart()
+    {
+        CameraMatcher fresh;
+        fresh.maxAngleDeg = maxAngleDeg;
+        fresh.replacePositions = replacePositions;
+        fresh.gamePositions = gamePositions;
+        std::memcpy(fresh.gameOrigin, gameOrigin, sizeof(gameOrigin));
+        *this = fresh;
+    }
+
     void AddGameThread(const BasisSample& s)
     {
         history[count % kHistory] = s;
@@ -202,7 +248,8 @@ class CameraMatcher
 
         // Walking without turning leaves several samples with the same orientation: the one whose position is where
         // the render-time movement since the last match predicts wins, then the one closest to the usual lag
-        const bool usePositions = anchored && PositionState() != Positions::Contradicted;
+        const bool usePositions =
+            anchored && PositionState() != Positions::Contradicted && PositionState() != Positions::GameThread;
         const float scale = ScaleForMapping();
         double predicted[3] {};
         if (usePositions)
@@ -257,6 +304,13 @@ class CameraMatcher
             upSign = signs[2];
             lagAverage = lagAverage < 0.0f ? float(best) : lagAverage * 0.9f + float(best) * 0.1f;
             LearnPositions(position, s.position);
+            CheckGamePositions(position, s.position);
+
+            if (gamePositions)
+            {
+                GamePosition(s, held);
+                hasHeld = true;
+            }
 
             result.matched = true;
             result.id = s.id;
@@ -269,6 +323,14 @@ class CameraMatcher
             forwardSign = rightSign = upSign = 0.0f;
         }
 
+        // Without a sample the frame stays where the last one was, going back to the render-time position for one
+        // frame would be a jump
+        if (gamePositions && hasHeld)
+        {
+            result.hasPosition = true;
+            std::memcpy(result.position, held, sizeof(held));
+        }
+
         hasLastRendered = true;
         std::memcpy(lastRendered, key, sizeof(key));
         lastResult = result;
@@ -276,8 +338,8 @@ class CameraMatcher
     }
 
     // A game thread sample in the render-time convention: the basis turned around like the rendered one, the position
-    // as the render-time position of the newest matched frame plus the game thread movement since its sample. False
-    // until a rendered frame has matched.
+    // as the render-time position of the newest matched frame plus the game thread movement since its sample, or the
+    // game thread position itself with Positions::GameThread. False until a rendered frame has matched.
     bool MapToRendered(const BasisSample& s, float position[3], float right[3], float up[3], float forward[3]) const
     {
         if (!anchored || forwardSign == 0.0f || rightSign == 0.0f || upSign == 0.0f)
@@ -291,6 +353,10 @@ class CameraMatcher
             up[i] = s.up[i] * upSign;
             forward[i] = s.forward[i] * forwardSign;
         }
+
+        if (gamePositions)
+            GamePosition(s, position);
+
         return std::isfinite(position[0]) && std::isfinite(position[1]) && std::isfinite(position[2]);
     }
 
@@ -303,6 +369,8 @@ class CameraMatcher
 
     Positions PositionState() const
     {
+        if (gamePositions)
+            return Positions::GameThread;
         if (positionPairs < kPositionPairs)
             return Positions::Unknown;
         if (positionAgreement >= 0.9f && std::fabs(positionScale) >= 1e-3f)
@@ -356,7 +424,11 @@ class CameraSource
     uint32_t samples = 0;
 
   public:
-    CameraSource(PublishFn fn, void* ctx) : publish(fn), context(ctx) {}
+    // replacePositions: the caller gives rendered frames MatchResult::position when there is one
+    CameraSource(PublishFn fn, void* ctx, bool replacePositions = false) : publish(fn), context(ctx)
+    {
+        matcher.replacePositions = replacePositions;
+    }
 
     // A new game thread camera: location in world units, rotation pitch yaw roll in degrees
     void AddSample(const double location[3], const double rotation[3])
@@ -439,7 +511,7 @@ class CameraSource
     void Reset()
     {
         active = false;
-        matcher = CameraMatcher();
+        matcher.Restart();
     }
 
     bool Active() const { return active; }

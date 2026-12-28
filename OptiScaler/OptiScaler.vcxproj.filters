@@ -62,6 +62,9 @@
     <ClInclude Include="upscalers\IFeature_Dx12.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="upscalers\UpscalerInstances.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="upscalers\IFeature.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -264,12 +267,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="shaders\output_scaling\OS_Dx12.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_bicubic_Shader.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_bicubic_Shader_Dx11.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="shaders\output_scaling\precompile\bcds_catmull_Shader.h">
@@ -641,6 +638,15 @@
     <ClInclude Include="misc\CustomProviders.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="misc\CustomVulkan.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="misc\VulkanFeatures.inc">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="misc\VulkanRequirements.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="upscalers\FeatureProvider_Dx12.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -794,9 +800,6 @@
     <ClInclude Include="MathUtils.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_bicubic_Shader_Vk.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="shaders\output_scaling\precompile\bcds_catmull_Shader_Vk.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -825,33 +828,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="OptiTypes.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser2_Shader.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser2_Shader_Dx11.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser2_Shader_Vk.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser3_Shader.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser3_Shader_Dx11.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser3_Shader_Vk.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos2_Shader.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos2_Shader_Dx11.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos2_Shader_Vk.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos3_Shader.h">
@@ -933,6 +909,21 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="hooks\Hook_Utils.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\overlap\FGOverlap.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\overlap\FGOverlapCore_Dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\overlap\FGOverlapStreamlineHost_Dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\overlap\FGOverlapFlipMeterHost_Dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="framegen\overlap\FGOverlapPacer.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="framegen\nvngx\FollowUpLists_Dx12.h">
@@ -1046,13 +1037,7 @@
     <ClInclude Include="shaders\rcas\shaders\OPTI_SHARPEN_NV4P2_B50_FP32_Shader.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="shaders\rcas\shaders\OPTI_SHARPEN_RICH_FP32_Shader.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="shaders\rcas\shaders\OPTI_SHARPEN_NV4P2_B50_FP16P_Shader.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="shaders\rcas\shaders\OPTI_SHARPEN_RICH_FP16P_Shader.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="shaders\rcas\shaders\DA_DAS_Shader.h">
@@ -1140,6 +1125,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="with_dx12\with_dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="with_dx12\vkd3d_queue.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="with_dx12\dx11_with_dx12_sc.h">
@@ -1368,6 +1356,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="upscalers\fsr2\FSR2Feature_Vk.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="upscalers\UpscalerInstances.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="upscalers\IFeature.cpp">
@@ -1847,6 +1838,12 @@
     <ClCompile Include="misc\IdentifyGpu.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="misc\CustomVulkan.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="misc\VulkanRequirements.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="misc\CrashDumps.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1860,6 +1857,21 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="OptiTypes.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\overlap\FGOverlap.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\overlap\FGOverlapCore_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\overlap\FGOverlapStreamlineHost_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\overlap\FGOverlapFlipMeterHost_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="framegen\overlap\FGOverlapPacer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="framegen\nvngx\FollowUpLists_Dx12.cpp">
@@ -1989,6 +2001,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="with_dx12\with_dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="with_dx12\vkd3d_queue.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="with_dx12\dx11_with_dx12_sc.cpp">

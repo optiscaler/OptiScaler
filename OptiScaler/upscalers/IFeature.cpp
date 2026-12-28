@@ -51,6 +51,11 @@ bool IFeature::SetInitParameters(NVSDK_NGX_Parameter* InParameters)
             _initFlags.DepthInverted = _featureFlags & NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
         }
 
+        // Only set by the FSR inputs
+        int depthInfinite = 0;
+        InParameters->Get(OptiKeys::FSR_DepthInfinite, &depthInfinite);
+        _initFlags.DepthInfinite = depthInfinite != 0;
+
         if (std::optional<bool> jitterCancellation = Config::Instance()->JitterCancellation;
             jitterCancellation.has_value())
         {
@@ -102,6 +107,7 @@ bool IFeature::SetInitParameters(NVSDK_NGX_Parameter* InParameters)
 
         LOG_INFO("Init Flag AutoExposure: {}", _initFlags.AutoExposure);
         LOG_INFO("Init Flag DepthInverted: {}", _initFlags.DepthInverted);
+        LOG_INFO("Init Flag DepthInfinite: {}", _initFlags.DepthInfinite);
         LOG_INFO("Init Flag IsHdr: {}", _initFlags.IsHdr);
         LOG_INFO("Init Flag JitteredMV: {}", _initFlags.JitteredMV);
         LOG_INFO("Init Flag LowResMV: {}", _initFlags.LowResMV);
@@ -188,26 +194,14 @@ bool IFeature::SetInitParameters(NVSDK_NGX_Parameter* InParameters)
         if (pqValue > 5 || pqValue < 0)
             pqValue = 1;
 
-        // When using extended limits render res might be bigger than display res
-        // it might create rendering issues but extending limits is an advanced option after all
-        if (!Config::Instance()->ExtendedLimits.value_or_default())
-        {
-            _displayWidth = width > outWidth ? width : outWidth;
-            _displayHeight = height > outHeight ? height : outHeight;
-            _targetWidth = _displayWidth;
-            _targetHeight = _displayHeight;
-            _renderWidth = width < outWidth ? width : outWidth;
-            _renderHeight = height < outHeight ? height : outHeight;
-        }
-        else
-        {
-            _displayWidth = outWidth;
-            _displayHeight = outHeight;
-            _targetWidth = _displayWidth;
-            _targetHeight = _displayHeight;
-            _renderWidth = width;
-            _renderHeight = height;
-        }
+        // Games (or extended limits) can legitimately render above display resolution (supersampling/downscaling).
+        // Only fall back to render dimensions if outWidth/outHeight was invalid (zeroed by the sanity checks above).
+        _displayWidth = outWidth > 0 ? outWidth : width;
+        _displayHeight = outHeight > 0 ? outHeight : height;
+        _targetWidth = _displayWidth;
+        _targetHeight = _displayHeight;
+        _renderWidth = width;
+        _renderHeight = height;
 
         _perfQualityValue = (NVSDK_NGX_PerfQuality_Value) pqValue;
 
@@ -403,68 +397,48 @@ float IFeature::GetSharpness(const NVSDK_NGX_Parameter* InParameters)
 
 void IFeature::TickFrozenCheck(uint32_t presentPerEval)
 {
-    static uint32_t updatesWithoutFramecountChange = 0;
-
     if (_isInited)
     {
-        static auto lastFrameCount = _frameCount;
-
-        if (_frameCount == lastFrameCount)
-            updatesWithoutFramecountChange++;
+        if (_frameCount == _lastTickedFrameCount)
+            _ticksWithoutEval++;
         else
-            updatesWithoutFramecountChange = 0;
+            _ticksWithoutEval = 0;
 
-        lastFrameCount = _frameCount;
+        _lastTickedFrameCount = _frameCount;
 
-        _featureFrozen = updatesWithoutFramecountChange > (10 * presentPerEval);
+        _featureFrozen = _ticksWithoutEval > (10 * presentPerEval);
     }
 }
 
 bool IFeature::UpdateOutputResolution(const NVSDK_NGX_Parameter* InParameters)
 {
     // Check for FSR's dynamic resolution output
-    auto fsrDynamicOutputWidth = 0;
-    auto fsrDynamicOutputHeight = 0;
+    unsigned int fsrDynamicOutputWidth = 0;
+    unsigned int fsrDynamicOutputHeight = 0;
 
     InParameters->Get("FSR.upscaleSize.width", &fsrDynamicOutputWidth);
     InParameters->Get("FSR.upscaleSize.height", &fsrDynamicOutputHeight);
 
-    if (Config::Instance()->OutputScalingEnabled.value_or_default())
+    if (fsrDynamicOutputWidth > 0 && fsrDynamicOutputHeight > 0 &&
+        (fsrDynamicOutputWidth != _displayWidth || fsrDynamicOutputHeight != _displayHeight))
     {
-        if (_targetWidth == fsrDynamicOutputWidth && _targetHeight == fsrDynamicOutputHeight)
-            return false;
+        _displayWidth = fsrDynamicOutputWidth;
+        _displayHeight = fsrDynamicOutputHeight;
 
-        if (fsrDynamicOutputWidth > 0 && fsrDynamicOutputHeight > 0 &&
-            ((unsigned int) (fsrDynamicOutputWidth * Config::Instance()->OutputScalingMultiplier.value_or_default()) !=
-                 _targetWidth ||
-             fsrDynamicOutputWidth != _displayWidth ||
-             (unsigned int) (fsrDynamicOutputHeight * Config::Instance()->OutputScalingMultiplier.value_or_default()) !=
-                 _targetHeight ||
-             fsrDynamicOutputHeight != _displayHeight))
+        if (Config::Instance()->OutputScalingEnabled.value_or_default())
         {
             _targetWidth = static_cast<unsigned int>(fsrDynamicOutputWidth *
                                                      Config::Instance()->OutputScalingMultiplier.value_or_default());
-            _displayWidth = fsrDynamicOutputWidth;
             _targetHeight = static_cast<unsigned int>(fsrDynamicOutputHeight *
                                                       Config::Instance()->OutputScalingMultiplier.value_or_default());
-            _displayHeight = fsrDynamicOutputHeight;
-
-            return true;
         }
-    }
-    else
-    {
-        if (fsrDynamicOutputWidth > 0 && fsrDynamicOutputHeight > 0 &&
-            (fsrDynamicOutputWidth != _targetWidth || fsrDynamicOutputWidth != _displayWidth ||
-             fsrDynamicOutputHeight != _targetHeight || fsrDynamicOutputHeight != _displayHeight))
+        else
         {
             _targetWidth = fsrDynamicOutputWidth;
-            _displayWidth = fsrDynamicOutputWidth;
             _targetHeight = fsrDynamicOutputHeight;
-            _displayHeight = fsrDynamicOutputHeight;
-
-            return true;
         }
+
+        return true;
     }
 
     return false;

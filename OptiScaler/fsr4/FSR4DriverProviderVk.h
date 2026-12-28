@@ -56,8 +56,10 @@ class FSR4DriverProviderVk
 
     static bool IsSupported(VkDevice device, VkPhysicalDevice physicalDevice, PFN_vkGetDeviceProcAddr gdpa);
 
-    // Adds the driver upscaler to a version list from the FFX SDK, keeping it sorted newest first
-    static void AddToVersionList(std::vector<uint64_t>& ids, std::vector<const char*>& names, DriverListing listing);
+    // Adds the driver upscaler to a version list from the FFX SDK, keeping it sorted newest first.
+    // With a backend, a pointer to { VkDevice, VkPhysicalDevice, GDPA }, only when it supports the device
+    static void AddToVersionList(std::vector<uint64_t>& ids, std::vector<const char*>& names, DriverListing listing,
+                                 const void* backend = nullptr);
 
     // ML frame generation (FP8 only) and the swapchain it needs, both have to come from the driver
     static bool InitFg();

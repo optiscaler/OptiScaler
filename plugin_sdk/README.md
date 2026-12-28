@@ -79,6 +79,31 @@ if (OPTI_API_HAS(api, RegisterProvider))
 - `OptiProvider_Dlssd` runs the game's ray reconstruction, it's picked as the RR upscaler (`RRUpscaler=<name>`).
 - Vulkan FFX providers take the FFX SDK 2.x backend type, `FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_V2`.
 
+## Vulkan features for custom dlls
+
+The game creates its Vulkan device long before a custom dll is loaded. What the dll needs from that device goes into a file next to it, `custom/<name>/<kind>/vulkan_requirements.ini`. The dll is never loaded to find out. This works for every kind that runs on Vulkan natively: `ffx_vk`, `ffx_fg_vk`, and `dlss`, `dlssg` and `dlssd` when the dll has the Vulkan NGX exports. NativeScaler reads the same files.
+
+```ini
+[Base]
+ApiVersion=1.3
+DeviceExtensions=VK_EXT_descriptor_buffer
+Features=VkPhysicalDeviceSynchronization2Features::synchronization2
+Features=VkPhysicalDeviceDescriptorBufferFeaturesEXT::descriptorBuffer
+
+[FP8 model]
+DeviceExtensions=VK_KHR_cooperative_matrix, VK_EXT_shader_float8
+Features=VkPhysicalDeviceCooperativeMatrixFeaturesKHR::cooperativeMatrix, VkPhysicalDeviceShaderFloat8FeaturesEXT::shaderFloat8
+```
+
+- Each section is a set, and the device gets all of a set or nothing of it. `[Base]` is what the dll can't run without: when it isn't there, neither are the others, and OptiScaler doesn't use the dll on that device. The names of the other sections are up to you.
+- Keys: `ApiVersion`, `InstanceExtensions`, `DeviceExtensions` and `Features`. Lists are separated by commas, and a key can be there several times. Something unknown or misspelled turns its set off.
+- The log says which sets are on, and what is missing for the others.
+- List every extension you use functions of, also those that are part of a newer Vulkan version by now, and the extensions they depend on.
+- Features have the names from the Vulkan headers. Old names of a struct and `VkPhysicalDeviceVulkan12Features` and its siblings work too. A few features are only in those: `drawIndirectCount`, `samplerMirrorClampToEdge`, `samplerFilterMinmax`, `descriptorIndexing`, `shaderOutputLayer`, `shaderOutputViewportIndex` and `pushDescriptor` may be enabled as their extension instead, and `subgroupBroadcastDynamicId` only works in some games.
+- Sets of the selected dlls go before others that exclude them. If the driver refuses the device, it is created with only the selected ones, then with none.
+- Without the file, a dll gets what OptiScaler enables for its own upscalers. ASI plugins that register a provider can't ask for more.
+- There is no way to ask for more queues.
+
 ## Sample
 
 [`sample/`](sample) contains a plugin that uses every function of the API. It registers two upscaler providers, "Sample FSR" and "Sample DLSS", whose functions always fail, to show the registration without a real upscaler.

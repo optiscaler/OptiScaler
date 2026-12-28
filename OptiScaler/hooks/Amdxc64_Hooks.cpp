@@ -50,21 +50,48 @@ static PFN_AmdExtD3DCreateInterface CreateInterfaceOf(IUnknown* pOuter)
     return createInterface;
 }
 
-HRESULT Amdxc64Hooks::CreateFlipMeter(ID3D12Device* device, IUnknown* swapChain, IAmdExtFlipMeter** flipMeter)
+// vkd3d-proton's devices have the flip meter themselves, Proton's amdxc64 doesn't know it
+static HRESULT FlipMeterOfDevice(IUnknown* swapChain, void** flipMeter)
 {
-    *flipMeter = nullptr;
-
-    auto createInterface = CreateInterfaceOf(device);
-    if (createInterface == nullptr)
+    IDXGISwapChain* dxgiSwapChain = nullptr;
+    if (swapChain == nullptr || FAILED(swapChain->QueryInterface(IID_PPV_ARGS(&dxgiSwapChain))))
         return E_NOINTERFACE;
 
-    IAmdExtD3DFactory* factory = nullptr;
-    auto result = createInterface(device, __uuidof(IAmdExtD3DFactory), (void**) &factory);
-    if (FAILED(result))
-        return result;
+    auto result = dxgiSwapChain->GetDevice(__uuidof(IAmdExtFlipMeter), flipMeter);
+    dxgiSwapChain->Release();
 
-    result = factory->CreateInterface(swapChain, __uuidof(IAmdExtFlipMeter), (void**) flipMeter);
-    factory->Release();
+    if (SUCCEEDED(result))
+        LOG_INFO("Using the flip meter of the D3D12 device");
+
+    return result;
+}
+
+HRESULT Amdxc64Hooks::CreateFlipMeter(ID3D12Device* device, IUnknown* swapChain, IAmdExtFlipMeter** flipMeter,
+                                      bool* ofVkd3dProton)
+{
+    *flipMeter = nullptr;
+    bool ofDevice = false;
+
+    HRESULT result = E_NOINTERFACE;
+    IAmdExtD3DFactory* factory = nullptr;
+
+    if (auto createInterface = CreateInterfaceOf(device); createInterface != nullptr)
+        result = createInterface(device, __uuidof(IAmdExtD3DFactory), (void**) &factory);
+
+    if (SUCCEEDED(result) && factory != nullptr)
+    {
+        result = factory->CreateInterface(swapChain, __uuidof(IAmdExtFlipMeter), (void**) flipMeter);
+        factory->Release();
+    }
+
+    if (FAILED(result))
+    {
+        result = FlipMeterOfDevice(swapChain, (void**) flipMeter);
+        ofDevice = SUCCEEDED(result);
+    }
+
+    if (ofVkd3dProton != nullptr)
+        *ofVkd3dProton = ofDevice;
 
     return result;
 }
@@ -419,6 +446,9 @@ HRESULT STDMETHODCALLTYPE Amdxc64Hooks::hkFactoryCreateInterface(IAmdExtD3DFacto
 
     if (riid == __uuidof(IAmdExtFlipMeter))
     {
+        if (FAILED(result))
+            result = FlipMeterOfDevice(pOuter, ppvObject);
+
         LOG_INFO("IAmdExtFlipMeter created for swapchain: {:X}, result: {:X}, caller: {}", (size_t) pOuter,
                  (UINT) result, Util::WhoIsTheCaller(_ReturnAddress()));
 

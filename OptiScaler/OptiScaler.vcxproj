@@ -219,6 +219,11 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="framegen\IFGFeature.h" />
     <ClInclude Include="framegen\IFGFeature_Dx12.h" />
     <ClInclude Include="framegen\IFGFeature_Vk.h" />
+    <ClInclude Include="framegen\overlap\FGOverlap.h" />
+    <ClInclude Include="framegen\overlap\FGOverlapCore_Dx12.h" />
+    <ClInclude Include="framegen\overlap\FGOverlapStreamlineHost_Dx12.h" />
+    <ClInclude Include="framegen\overlap\FGOverlapFlipMeterHost_Dx12.h" />
+    <ClInclude Include="framegen\overlap\FGOverlapPacer.h" />
     <ClInclude Include="framegen\nvngx\FollowUpLists_Dx12.h" />
     <ClInclude Include="framegen\nvngx\Nvngx_FG.h" />
     <ClInclude Include="framegen\nvngx\Nvngx_Native.h" />
@@ -252,11 +257,8 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_crisp_Shader.h" />
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_crisp_Shader_Vk.h" />
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp32_b50_Shader_Dx11.h" />
-    <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp32_rich_Shader_Dx11.h" />
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_b50_Shader.h" />
-    <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_rich_Shader.h" />
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_b50_Shader_Vk.h" />
-    <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_rich_Shader_Vk.h" />
     <ClInclude Include="shaders\reproject\mouseInputs\InputCollection.h" />
     <ClInclude Include="shaders\reproject\CameraLatch.h" />
     <ClInclude Include="shaders\reproject\CameraGate_Dx12.h" />
@@ -342,9 +344,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="shaders\rcas\shaders\OPTI_SHARPEN_FP32_Shader.h" />
     <ClInclude Include="shaders\rcas\shaders\OPTI_SHARPEN_FP16P_Shader.h" />
     <ClInclude Include="shaders\rcas\shaders\OPTI_SHARPEN_NV4P2_B50_FP32_Shader.h" />
-    <ClInclude Include="shaders\rcas\shaders\OPTI_SHARPEN_RICH_FP32_Shader.h" />
     <ClInclude Include="shaders\rcas\shaders\OPTI_SHARPEN_NV4P2_B50_FP16P_Shader.h" />
-    <ClInclude Include="shaders\rcas\shaders\OPTI_SHARPEN_RICH_FP16P_Shader.h" />
     <ClInclude Include="shaders\rcas\shaders\DA_DAS_Shader.h" />
     <ClInclude Include="shaders\rcas\shaders\DA_RCAS_Shader.h" />
     <ClInclude Include="shaders\rcas\shaders\RCAS_Shader.h" />
@@ -388,17 +388,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="shaders\output_scaling\fsr1\ffx_fsr1.h" />
     <ClInclude Include="shaders\output_scaling\fsr1\FSR_EASU_Shader_Vk.h" />
     <ClInclude Include="shaders\output_scaling\OS_Vk.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_bicubic_Shader_Vk.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_catmull_Shader_Vk.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser2_Shader.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser2_Shader_Dx11.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser2_Shader_Vk.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser3_Shader.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser3_Shader_Dx11.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_kaiser3_Shader_Vk.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos2_Shader.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos2_Shader_Dx11.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos2_Shader_Vk.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos3_Shader.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos3_Shader_Dx11.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_lanczos3_Shader_Vk.h" />
@@ -439,6 +429,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="SysUtils.h" />
     <ClInclude Include="with_dx12\dx11_with_dx12.h" />
     <ClInclude Include="with_dx12\with_dx12.h" />
+    <ClInclude Include="with_dx12\vkd3d_queue.h" />
     <ClInclude Include="with_dx12\dx11_with_dx12_sc.h" />
     <ClInclude Include="misc\HiddenWindow.h" />
     <ClInclude Include="wrapped\wrapped_factory.h" />
@@ -523,6 +514,9 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="upscalers\dlss\DLSSFeature_Vk.h" />
     <ClInclude Include="upscalers\FeatureProvider_Dx11.h" />
     <ClInclude Include="misc\CustomProviders.h" />
+    <ClInclude Include="misc\CustomVulkan.h" />
+    <ClInclude Include="misc\VulkanFeatures.inc" />
+    <ClInclude Include="misc\VulkanRequirements.h" />
     <ClInclude Include="upscalers\FeatureProvider_Dx12.h" />
     <ClInclude Include="upscalers\FeatureProvider_Vk.h" />
     <ClInclude Include="upscalers\ffx\FFXFeature.h" />
@@ -563,6 +557,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="upscalers\IFeature_Dx11.h" />
     <ClInclude Include="upscalers\IFeature_Dx12.h" />
     <ClInclude Include="upscalers\IFeature.h" />
+    <ClInclude Include="upscalers\UpscalerInstances.h" />
     <ClInclude Include="upscalers\DynamicResolutionDetector.h" />
     <ClInclude Include="upscalers\IFeature_Vk.h" />
     <ClInclude Include="detours\detours.h" />
@@ -609,8 +604,6 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="shaders\output_scaling\OS_Common.h" />
     <ClInclude Include="shaders\output_scaling\OS_Dx11.h" />
     <ClInclude Include="shaders\output_scaling\OS_Dx12.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_bicubic_Shader.h" />
-    <ClInclude Include="shaders\output_scaling\precompile\bcds_bicubic_Shader_Dx11.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_catmull_Shader.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_catmull_Shader_Dx11.h" />
     <ClInclude Include="shaders\output_scaling\precompile\bcds_magc_Shader.h" />
@@ -645,6 +638,11 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="framegen\IFGFeature.cpp" />
     <ClCompile Include="framegen\IFGFeature_Dx12.cpp" />
     <ClCompile Include="framegen\IFGFeature_Vk.cpp" />
+    <ClCompile Include="framegen\overlap\FGOverlap.cpp" />
+    <ClCompile Include="framegen\overlap\FGOverlapCore_Dx12.cpp" />
+    <ClCompile Include="framegen\overlap\FGOverlapStreamlineHost_Dx12.cpp" />
+    <ClCompile Include="framegen\overlap\FGOverlapFlipMeterHost_Dx12.cpp" />
+    <ClCompile Include="framegen\overlap\FGOverlapPacer.cpp" />
     <ClCompile Include="framegen\nvngx\FollowUpLists_Dx12.cpp" />
     <ClCompile Include="framegen\nvngx\Nvngx_FG.cpp" />
     <ClCompile Include="framegen\nvngx\Nvngx_Native.cpp" />
@@ -698,6 +696,8 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="menu\input\input_system_windows_hooks.cpp" />
     <ClCompile Include="menu\input\input_system_xinput.cpp" />
     <ClCompile Include="misc\IdentifyGpu.cpp" />
+    <ClCompile Include="misc\CustomVulkan.cpp" />
+    <ClCompile Include="misc\VulkanRequirements.cpp" />
     <ClCompile Include="misc\CrashDumps.cpp" />
     <ClCompile Include="inputs\FSR2_Dx11.cpp" />
     <ClCompile Include="inputs\FSR2_Vk.cpp" />
@@ -783,6 +783,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="upscalers\IFeature_VkwDx12.cpp" />
     <ClCompile Include="with_dx12\dx11_with_dx12.cpp" />
     <ClCompile Include="with_dx12\with_dx12.cpp" />
+    <ClCompile Include="with_dx12\vkd3d_queue.cpp" />
     <ClCompile Include="with_dx12\dx11_with_dx12_sc.cpp" />
     <ClCompile Include="wrapped\wrapped_factory.cpp" />
     <ClCompile Include="inputs\FG\FSR3_Dx12_FG.cpp" />
@@ -879,6 +880,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="upscalers\fsr2\FSR2Feature_Dx12.cpp" />
     <ClCompile Include="upscalers\fsr2\FSR2Feature_Vk.cpp" />
     <ClCompile Include="upscalers\IFeature.cpp" />
+    <ClCompile Include="upscalers\UpscalerInstances.cpp" />
     <ClCompile Include="upscalers\IFeature_Dx12.cpp" />
     <ClCompile Include="inputs\FfxApi_Dx12.cpp" />
     <ClCompile Include="inputs\FSR2_Dx12.cpp" />

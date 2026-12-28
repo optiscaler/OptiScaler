@@ -145,6 +145,13 @@ const std::vector<GameConfig> gameConfigs = {
         .quirks = { HideFsr4 },
     },
 
+    // Keeper (+ WinGDK PaganIdol), Witchfire, Satisfactory, The Sinking City Remastered
+    // FG Input Nvngx: they present on an XeFG / FSR FG swapchain and never hand a swapchain to Streamline
+    {
+        .ueExes = { "keeper", "paganidol", "witchfire", "factorygamesteam", "thesinkingcityremastered" },
+        .quirks = { NvngxSwapchainUpgrade },
+    },
+
     // Red Dead Redemption 2
     // Spoofing causes FSR2 inputs crash, DLSS inputs need OptiPatcher to avoid artifacts/crashes anyway
     {
@@ -211,11 +218,9 @@ const std::vector<GameConfig> gameConfigs = {
     },
 
     // Arknights: Endfield
-    // DX12: Reflex hooking crashes the game
     {
         .exes = { "endfield.exe" },
-        .defaults = { UseFakenvapi = false, OnNonNvidia(VulkanSpoofing = true),
-                      OnNonNvidia(VulkanExtensionSpoofing = true) },
+        .defaults = { OnNonNvidia(VulkanSpoofing = true), OnNonNvidia(VulkanExtensionSpoofing = true) },
         .quirks = { ForceCreateD3D12Device, VulkanDLSSBarrierFixup, IgnoreTagsWithoutHudlessForFG },
     },
 
@@ -543,6 +548,7 @@ const std::vector<GameConfig> gameConfigs = {
         .exes = { "dead space.exe" },
         .defaults = { DxgiSpoofing = false, WithXeFG(OverrideVsync = true), WithXeFG(FGXeFGForceBorderless = true),
                       FGSkipResizeBuffers = false },
+        .quirks = { ReleaseDlssMemoryWithFeature },
     },
 
     // Metro Exodus Enhanced Edition

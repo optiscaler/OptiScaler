@@ -594,6 +594,8 @@ bool FSR4DriverProviderVk::Init()
 
     initTried = true;
 
+    IdentifyGpu::ensureFsr4Support();
+
     auto upscaler = GetProvider(FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE);
     if (!upscaler.has_value())
         return false;
@@ -613,10 +615,23 @@ bool FSR4DriverProviderVk::IsSupported(VkDevice device, VkPhysicalDevice physica
 }
 
 void FSR4DriverProviderVk::AddToVersionList(std::vector<uint64_t>& ids, std::vector<const char*>& names,
-                                            DriverListing listing)
+                                            DriverListing listing, const void* backend)
 {
-    if (Init())
-        AddDriverToVersionList(ids, names, VersionId(), VersionName(), listing);
+    if (!Init())
+        return;
+
+    if (backend != nullptr)
+    {
+        auto& [device, physicalDevice, gdpa] = *static_cast<const ProviderBackendVk*>(backend);
+
+        if (!IsSupported(device, physicalDevice, gdpa))
+        {
+            LOG_WARN("Not listing driver provider {}, it doesn't support this device", VersionName());
+            return;
+        }
+    }
+
+    AddDriverToVersionList(ids, names, VersionId(), VersionName(), listing);
 }
 
 bool FSR4DriverProviderVk::InitFg()
@@ -628,13 +643,8 @@ bool FSR4DriverProviderVk::InitFg()
 
     initTried = true;
 
-    // Real FP8 support comes from the D3D12 checks, the game's Vulkan device can be created before anything ran them
-    // or even loaded d3d12.dll, which the checks need
-    if (IdentifyGpu::getPrimaryGpu().vendorId == VendorId::AMD)
-    {
-        D3d12Proxy::Init();
-        IdentifyGpu::updateD3d12Capabilities();
-    }
+    // The game's Vulkan device can be created before anything ran the checks for real FP8 support
+    IdentifyGpu::ensureFsr4Support();
 
     if (IdentifyGpu::getPrimaryGpu().realFsr4Support != FSR4Support::FP8)
     {

@@ -331,6 +331,23 @@ bool FFXFeatureVk::InitFFX(const NVSDK_NGX_Parameter* InParameters)
         ScopedPipelineLayoutCounter layoutCounter(_pipelineLayouts);
         auto ret = _ffx->CreateContext(&_context, &_contextDesc.header, NULL);
 
+        if (ret != FFX_API_RETURN_OK && (_contextDesc.maxRenderSize.width > _contextDesc.maxUpscaleSize.width ||
+                                         _contextDesc.maxRenderSize.height > _contextDesc.maxUpscaleSize.height))
+        {
+            LOG_WARN("_createContext failed for downscaling ({}x{} -> {}x{}): {}, falling back to output scaling",
+                     _contextDesc.maxRenderSize.width, _contextDesc.maxRenderSize.height,
+                     _contextDesc.maxUpscaleSize.width, _contextDesc.maxUpscaleSize.height,
+                     FfxApiProxy::ReturnCodeToString(ret));
+
+            _targetWidth = std::max(TargetWidth(), _contextDesc.maxRenderSize.width);
+            _targetHeight = std::max(TargetHeight(), _contextDesc.maxRenderSize.height);
+            _contextDesc.maxUpscaleSize.width = _targetWidth;
+            _contextDesc.maxUpscaleSize.height = _targetHeight;
+            _pipelineLayouts = 0;
+
+            ret = _ffx->CreateContext(&_context, &_contextDesc.header, NULL);
+        }
+
         if (ret != FFX_API_RETURN_OK)
         {
             LOG_ERROR("_createContext error: {0}", FfxApiProxy::ReturnCodeToString(ret));
@@ -637,32 +654,51 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
     params.enableSharpening = _sharpness > 0.0f;
     params.sharpness = _sharpness;
 
-    if (DepthInverted())
+    const bool useFsrInputs = cfg.FsrUseFsrInputValues.value_or_default();
+
+    if (!useFsrInputs || InParameters->Get(OptiKeys::FSR_NearPlane, &params.cameraNear) != NVSDK_NGX_Result_Success)
     {
-        params.cameraFar = cfg.FsrCameraNear.value_or_default();
-        params.cameraNear = cfg.FsrCameraFar.value_or_default();
-    }
-    else
-    {
-        params.cameraFar = cfg.FsrCameraFar.value_or_default();
-        params.cameraNear = cfg.FsrCameraNear.value_or_default();
+        if (DepthInverted())
+            params.cameraFar = cfg.FsrCameraNear.value_or_default();
+        else
+            params.cameraNear = cfg.FsrCameraNear.value_or_default();
     }
 
-    if (cfg.FsrVerticalFov.has_value())
-        params.cameraFovAngleVertical = GetRadiansFromDeg(cfg.FsrVerticalFov.value());
-    else if (cfg.FsrHorizontalFov.value_or_default() > 0.0f)
+    if (!useFsrInputs || InParameters->Get(OptiKeys::FSR_FarPlane, &params.cameraFar) != NVSDK_NGX_Result_Success)
     {
-        const float hFovRad = GetRadiansFromDeg(cfg.FsrHorizontalFov.value());
-        params.cameraFovAngleVertical =
-            GetVerticalFovFromHorizontal(hFovRad, (float) TargetWidth(), (float) TargetHeight());
+        if (DepthInverted())
+            params.cameraNear = cfg.FsrCameraFar.value_or_default();
+        else
+            params.cameraFar = cfg.FsrCameraFar.value_or_default();
     }
-    else
-        params.cameraFovAngleVertical = GetRadiansFromDeg(60);
 
-    if (InParameters->Get(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, &params.frameTimeDelta) !=
-            NVSDK_NGX_Result_Success ||
-        params.frameTimeDelta < 1.0f)
-        params.frameTimeDelta = (float) GetDeltaTime();
+    if (!useFsrInputs ||
+        InParameters->Get(OptiKeys::FSR_CameraFovVertical, &params.cameraFovAngleVertical) != NVSDK_NGX_Result_Success)
+    {
+        if (cfg.FsrVerticalFov.has_value())
+            params.cameraFovAngleVertical = GetRadiansFromDeg(cfg.FsrVerticalFov.value());
+        else if (cfg.FsrHorizontalFov.value_or_default() > 0.0f)
+        {
+            const float hFovRad = GetRadiansFromDeg(cfg.FsrHorizontalFov.value());
+            params.cameraFovAngleVertical =
+                GetVerticalFovFromHorizontal(hFovRad, (float) TargetWidth(), (float) TargetHeight());
+        }
+        else
+            params.cameraFovAngleVertical = GetRadiansFromDeg(60);
+    }
+
+    if (!useFsrInputs ||
+        InParameters->Get(OptiKeys::FSR_FrameTimeDelta, &params.frameTimeDelta) != NVSDK_NGX_Result_Success)
+    {
+        if (InParameters->Get(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, &params.frameTimeDelta) !=
+                NVSDK_NGX_Result_Success ||
+            params.frameTimeDelta < 1.0f)
+            params.frameTimeDelta = (float) GetDeltaTime();
+    }
+
+    if (!useFsrInputs || InParameters->Get(OptiKeys::FSR_ViewSpaceToMetersFactor, &params.viewSpaceToMetersFactor) !=
+                             NVSDK_NGX_Result_Success)
+        params.viewSpaceToMetersFactor = 0.0f;
 
     if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Pre_Exposure, &params.preExposure) != NVSDK_NGX_Result_Success)
         params.preExposure = 1.0f;
@@ -736,25 +772,25 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
     }
 
     if (InParameters->Get("FSR.upscaleSize.width", &params.upscaleSize.width) == NVSDK_NGX_Result_Success &&
-        Config::Instance()->OutputScalingEnabled.value_or_default())
+        params.upscaleSize.width > 0)
     {
-        auto originalWidth = static_cast<float>(params.upscaleSize.width);
-        params.upscaleSize.width =
-            static_cast<uint32_t>(originalWidth * Config::Instance()->OutputScalingMultiplier.value_or_default());
+        if (DisplayWidth() > 0 && TargetWidth() != DisplayWidth())
+            params.upscaleSize.width =
+                static_cast<uint32_t>((uint64_t) params.upscaleSize.width * TargetWidth() / DisplayWidth());
     }
-    else if (params.upscaleSize.width == 0)
+    else
     {
         params.upscaleSize.width = TargetWidth();
     }
 
     if (InParameters->Get("FSR.upscaleSize.height", &params.upscaleSize.height) == NVSDK_NGX_Result_Success &&
-        Config::Instance()->OutputScalingEnabled.value_or_default())
+        params.upscaleSize.height > 0)
     {
-        auto originalHeight = static_cast<float>(params.upscaleSize.height);
-        params.upscaleSize.height =
-            static_cast<uint32_t>(originalHeight * Config::Instance()->OutputScalingMultiplier.value_or_default());
+        if (DisplayHeight() > 0 && TargetHeight() != DisplayHeight())
+            params.upscaleSize.height =
+                static_cast<uint32_t>((uint64_t) params.upscaleSize.height * TargetHeight() / DisplayHeight());
     }
-    else if (params.upscaleSize.height == 0)
+    else
     {
         params.upscaleSize.height = TargetHeight();
     }

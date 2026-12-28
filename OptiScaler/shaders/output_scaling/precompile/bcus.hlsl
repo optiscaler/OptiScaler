@@ -120,11 +120,12 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
 	// Number of samples needed from the source buffer to generate the output tile dimensions.
     const uint2 SampleSpace = ceil(float2(TILE_DIM_X, TILE_DIM_Y) * kRcpScale + 3.0);
 	
-	// Pre-Load source pixels
+	// Pre-Load source pixels. The kernel reaches past the borders, where loads return 0 and would darken the
+	// edges, so the edge pixels are repeated there.
     int2 UpperLeft = floor((Gid.xy * uint2(TILE_DIM_X, TILE_DIM_Y) + 0.5) * kRcpScale - 1.5);
 
     for (uint i = GI; i < TOTAL_SAMPLES; i += GROUP_COUNT)
-        StoreLDS(i, Source[UpperLeft + int2(i % SAMPLES_X, i / SAMPLES_Y)]);
+        StoreLDS(i, Source[clamp(UpperLeft + int2(i % SAMPLES_X, i / SAMPLES_Y), int2(0, 0), int2(_SrcWidth, _SrcHeight) - 1)]);
 
     GroupMemoryBarrierWithGroupSync();
 

@@ -276,7 +276,7 @@ bool FSR2FeatureDx12_212::EvaluateInternal(ID3D12GraphicsCommandList* InCommandL
 
     LOG_DEBUG("Sharpness: {0}", params.sharpness);
 
-    if (cfg.FsrCameraNear.has_value() || !cfg.FsrUseFsrInputValues.value_or_default() ||
+    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
         InParameters->Get(OptiKeys::FSR_NearPlane, &params.cameraNear) != NVSDK_NGX_Result_Success)
     {
         if (DepthInverted())
@@ -294,7 +294,8 @@ bool FSR2FeatureDx12_212::EvaluateInternal(ID3D12GraphicsCommandList* InCommandL
             params.cameraFar = cfg.FsrCameraFar.value_or_default();
     }
 
-    if (InParameters->Get(OptiKeys::FSR_CameraFovVertical, &params.cameraFovAngleVertical) != NVSDK_NGX_Result_Success)
+    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
+        InParameters->Get(OptiKeys::FSR_CameraFovVertical, &params.cameraFovAngleVertical) != NVSDK_NGX_Result_Success)
     {
         if (cfg.FsrVerticalFov.has_value())
             params.cameraFovAngleVertical = GetRadiansFromDeg(cfg.FsrVerticalFov.value());
@@ -373,6 +374,9 @@ bool FSR2FeatureDx12_212::InitFSR2(const NVSDK_NGX_Parameter* InParameters)
         if (DepthInverted())
             _contextDesc.flags |= Fsr212::FFX_FSR2_ENABLE_DEPTH_INVERTED;
 
+        if (DepthInfinite())
+            _contextDesc.flags |= Fsr212::FFX_FSR2_ENABLE_DEPTH_INFINITE;
+
         if (AutoExposure())
             _contextDesc.flags |= Fsr212::FFX_FSR2_ENABLE_AUTO_EXPOSURE;
 
@@ -410,24 +414,22 @@ bool FSR2FeatureDx12_212::InitFSR2(const NVSDK_NGX_Parameter* InParameters)
             _targetHeight = DisplayHeight();
         }
 
-        // extended limits changes how resolution
-        if (Config::Instance()->ExtendedLimits.value_or_default() && RenderWidth() > DisplayWidth())
+        // Handle supersampling/downscaling when render resolution exceeds display resolution
+        if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
         {
             _contextDesc.maxRenderSize.width = RenderWidth();
             _contextDesc.maxRenderSize.height = RenderHeight();
-
-            Config::Instance()->OutputScalingMultiplier.set_volatile_value(1.0f);
 
             // if output scaling active let it to handle downsampling
             if (Config::Instance()->OutputScalingEnabled.value_or_default() &&
                 (LowResMV() || RenderWidth() == DisplayWidth()))
             {
-                _contextDesc.displaySize.width = _contextDesc.maxRenderSize.width;
-                _contextDesc.displaySize.height = _contextDesc.maxRenderSize.height;
-
                 // update target res
-                _targetWidth = _contextDesc.maxRenderSize.width;
-                _targetHeight = _contextDesc.maxRenderSize.height;
+                _targetWidth = std::max(TargetWidth(), _contextDesc.maxRenderSize.width);
+                _targetHeight = std::max(TargetHeight(), _contextDesc.maxRenderSize.height);
+
+                _contextDesc.displaySize.width = _targetWidth;
+                _contextDesc.displaySize.height = _targetHeight;
             }
             else
             {

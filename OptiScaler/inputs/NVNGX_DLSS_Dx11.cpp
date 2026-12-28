@@ -10,6 +10,7 @@
 #include "NVNGX_DLSS.h"
 #include "NVNGX_Parameter.h"
 #include "proxies/Nvngx_Proxy.h"
+#include "upscalers/UpscalerInstances.h"
 
 #include <with_dx12/with_dx12.h>
 #include "FG/Upscaler_Inputs_Dx11wDx12.h"
@@ -312,6 +313,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_Shutdown()
 
     D3D11Device = nullptr;
     State::Instance().currentFeature = nullptr;
+    UpscalerInstances::Clear();
 
     if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::IsDx11Inited() &&
         NVNGXProxy::D3D11_Shutdown() != nullptr)
@@ -511,7 +513,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_CreateFeature(ID3D11DeviceContext
         if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::InitDx11(D3D11Device) &&
             NVNGXProxy::D3D11_CreateFeature() != nullptr)
         {
-            auto result = NVNGXProxy::D3D11_CreateFeature()(InDevCtx, InFeatureID, InParameters, OutHandle);
+            auto result = Util::RunWithStackHeadroom(
+                [&] { return NVNGXProxy::D3D11_CreateFeature()(InDevCtx, InFeatureID, InParameters, OutHandle); });
             LOG_INFO("D3D11_CreateFeature result for ({0}): {1:X}", (int) InFeatureID, (UINT) result);
             return result;
         }
@@ -631,6 +634,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_ReleaseFeature(NVSDK_NGX_Handle* 
 
     if (auto deviceContext = Dx11Contexts[handleId].feature.get(); deviceContext != nullptr)
     {
+        UpscalerInstances::Remove(deviceContext);
+
         if (!shutdown)
         {
             LOG_TRACE("sleeping for 500ms before reset()!");
@@ -788,6 +793,9 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_EvaluateFeature(ID3D11DeviceConte
 
     auto upscaleResult = deviceContext->Evaluate(InDevCtx, InParameters);
     activeContext->lastEvalFrame = state.frameCount;
+
+    if (upscaleResult)
+        UpscalerInstances::Evaluated(handleId, deviceContext);
 
     if (State::Instance().activeFgInput == FGInput::Upscaler && IsFGSourceFeature(handleId))
     {

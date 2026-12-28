@@ -6,6 +6,10 @@
 #include "low_latency/input/input_xell.h"
 #include <proxies/XeLL_Proxy.h>
 
+#include <mutex>
+#include <optional>
+#include <thread>
+
 class XeLL : public LowLatencyTech
 {
     uint64_t simulation_start_last_id {};
@@ -22,6 +26,19 @@ class XeLL : public LowLatencyTech
     // XeFG's own context next to a Reflex or AntiLag 2 output: it gets the game's markers and never sleeps
     bool markers_only = false;
 
+    // Some games (e.g. Final Fantasy XVI) send RENDERSUBMIT_START(N) and then call Sleep(N+1) on the same thread before
+    // submitting frame N's draw calls. With XeFG on cross-vendor GPUs, XeLL submits its frame-start GPU timestamp query
+    // on XELL_RENDERSUBMIT_START, so sleeping after RENDERSUBMIT_START inflates the measured GPU frame time by the
+    // sleep duration and causes a runaway positive-feedback oscillation.
+    static constexpr uint32_t defer_switch_threshold = 3;
+    std::mutex rendersubmit_defer_mutex;
+    std::optional<uint32_t> active_rendersubmit_frame_id;
+    std::thread::id active_rendersubmit_thread {};
+    std::optional<uint32_t> deferred_rendersubmit_frame_id;
+    uint32_t sleep_inside_rendersubmit_streak = 0;
+    uint32_t flush_without_sleep_streak = 0;
+    bool defer_rendersubmit_until_sleep = false;
+
     decltype(&xellDestroyContext) o_xellDestroyContext = nullptr;
     decltype(&xellSetSleepMode) o_xellSetSleepMode = nullptr;
     decltype(&xellGetSleepMode) o_xellGetSleepMode = nullptr;
@@ -34,6 +51,9 @@ class XeLL : public LowLatencyTech
 
     void xell_sleep(uint32_t frame_id);
     void add_marker(uint32_t frame_id, xell_latency_marker_type_t marker);
+    void note_sleep_in_rendersubmit();
+    void flush_deferred_rendersubmit_same_thread();
+    void finish_rendersubmit(uint32_t frame_id);
 
   public:
     XeLL() : LowLatencyTech()

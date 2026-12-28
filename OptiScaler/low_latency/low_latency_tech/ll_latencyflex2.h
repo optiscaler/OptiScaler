@@ -4,6 +4,7 @@
 #include "lfx2_device.h"
 
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 
@@ -19,6 +20,12 @@ class LatencyFlex2 : public LowLatencyTech
     bool sleep_mode_known = false;
     bool applied_enabled = false;
 
+    // Games that don't enable Reflex themselves (Force State on) send markers but no sleep calls, without one the
+    // simulation start sleeps
+    static constexpr uint64_t call_spot_switch_threshold = 20;
+    std::atomic_uint64_t simulation_framecount = 0;
+    std::atomic_uint64_t last_sleep_framecount = 0;
+
     // LatencyFleX 2's frame ids go up by one with each new game frame id. Games reuse or reset theirs, the reports map
     // them back.
     static constexpr size_t frame_id_window = 1000;
@@ -31,6 +38,7 @@ class LatencyFlex2 : public LowLatencyTech
     uint64_t game_frame_id(uint64_t lfx2_frame_id);
 
     void apply_sleep_mode();
+    void lfx2_sleep();
     void send_marker(uint64_t frame_id, MarkerType type);
 
   public:

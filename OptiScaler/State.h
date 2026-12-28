@@ -516,7 +516,8 @@ class State
     WorkingMode workingMode = WorkingMode::Other;
 
     // Vulkan stuff
-    bool vulkanCreatingSC = false;
+    // Per thread: a global flag made other threads' D3D12 swapchains look like Vulkan ones and skipped wrapping
+    inline static thread_local bool vulkanCreatingSC = false;
     // Per thread, it's only meant for the call chain of the thread creating the device
     // and overlapping ScopedCreatingD3DDevice from different threads could leave it stuck
     inline static thread_local bool creatingD3DDevice = false;
@@ -533,7 +534,14 @@ class State
     double presentFrameTime = 0.0;
     // Time the game's last present to the FG swapchain took, with the FPS limiter's sleep (V-Sync, a full queue)
     double lastFGPresentMs = 0.0;
+    // For upscaleTimes and detailedGpuTimes, with FG they are updated on a different thread than the menu's
     std::mutex frameTimeMutex;
+
+    double LastUpscalerTime()
+    {
+        std::lock_guard lock(frameTimeMutex);
+        return upscaleTimes.empty() ? 0.0 : upscaleTimes.back();
+    }
 
     // Opti checking if everything is setup correctly on game launch
     // Takes effect up to the first time Opti can show anything on the screen

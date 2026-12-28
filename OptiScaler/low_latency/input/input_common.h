@@ -182,6 +182,11 @@ class InputCommon
     // The flip meter output presents its frames itself and knows the type of each one, for AntiLag 2
     static void fg_frame_type(bool interpolated);
 
+    // A D3D12 queue of OptiScaler's own that runs frame generation work outside the game's frames (the flip meter's FG
+    // queue with the FG overlap): left out of LatencyFleX 2's timing and marked out of band for the driver's Reflex,
+    // as DLSSG does with its queue. Any thread, once per queue.
+    static void fg_queue_created(ID3D12CommandQueue* queue);
+
     // The Reflex output reports that frame multiplier to the driver (Reflex Sync), which then applies the FPS limit
     // to the output frames itself
     static bool output_reports_fg_multiplier();

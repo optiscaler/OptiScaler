@@ -1,6 +1,7 @@
 #include <pch.h>
 #include "IFeature_Dx11.h"
 #include <State.h>
+#include <Util.h>
 #include <misc/DeferredRelease.h>
 #include <shaders/resource_copy/RC_Common.h>
 
@@ -74,14 +75,15 @@ bool IFeature_Dx11::Init(ID3D11Device* InDevice, ID3D11DeviceContext* InContext,
     Device = InDevice;
     DeviceContext = InContext;
 
-    auto result = InitInternal(InContext, InParameters);
+    auto result = Util::RunWithStackHeadroom([&] { return InitInternal(InContext, InParameters); });
 
     if (result)
     {
         if (!Config::Instance()->OverlayMenu.value_or_default() && (Imgui == nullptr || Imgui.get() == nullptr))
             Imgui = std::make_unique<Menu_Dx11>(Util::GetProcessWindow(), InDevice);
 
-        OutputScaler = std::make_unique<OS_Dx11>("Output Scaling", InDevice, (TargetWidth() < DisplayWidth()));
+        OutputScaler =
+            std::make_unique<OS_Dx11>("Output Scaling", InDevice, (float) TargetWidth() / (float) DisplayWidth());
         RCAS = std::make_unique<RCAS_Dx11>("RCAS", InDevice);
         // DLSS/DLSSD take the bias mask as is
         if (GetUpscalerType() != Upscaler::DLSS && GetUpscalerType() != Upscaler::DLSSD)
@@ -175,7 +177,12 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
     if (!useRcas)
         useRcas = Config::Instance()->RcasEnabled.value_or_default();
 
-    if (_sharpness == 0.0f)
+#ifdef OPTI_LIMITER_TEST
+    if (useRcas)
+        _sharpness = RCAS_Common::LimiterSharpness(_sharpness);
+#endif
+
+    if (_sharpness == 0.0f && !RCAS_Common::TextureBoostActive())
         useRcas = false;
 
     // Need RCAS for MAS
@@ -188,8 +195,9 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
     if (!RCAS->IsInit())
         useRcas = false;
 
-    bool useOutputScaling =
-        Config::Instance()->OutputScalingEnabled.value_or_default() && (LowResMV() || RenderWidth() == DisplayWidth());
+    bool useOutputScaling = (Config::Instance()->OutputScalingEnabled.value_or_default() &&
+                             (LowResMV() || RenderWidth() == DisplayWidth())) ||
+                            TargetWidth() != DisplayWidth() || TargetHeight() != DisplayHeight();
 
     if (!OutputScaler->IsInit())
         useOutputScaling = false;

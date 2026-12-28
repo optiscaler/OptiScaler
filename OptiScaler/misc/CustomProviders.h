@@ -15,12 +15,15 @@
 //   custom/<name>/ffx_vk     Vulkan FFX upscaler
 //   custom/<name>/ffx_fg     DX12 FFX frame generation and its swapchain, an FSR FG provider
 //   custom/<name>/ffx_fg_vk  Vulkan FFX frame generation and its swapchain, an FSR FG provider
-//   custom/<name>/dlss       NGX runtime that runs DLSS on the APIs it exports, DX11 natively or through DX12 interop
+//   custom/<name>/dlss       NGX runtime that runs DLSS on the APIs it exports, DX11 and Vulkan natively or through
+//                            DX12 interop
 //   custom/<name>/dlssg      nvngx_dlssg replacement, an FG Nvngx entry
 //   custom/<name>/dlssd      nvngx_dlssd replacement, a ray reconstruction (RRUpscaler) entry
 // The dll can have any name. When the folder has more dlls, like ones the dll loads itself, the standard name of the
 // kind is used (amd_fidelityfx_upscaler_dx12.dll, nvngx.dll...), else the first one with the kind's entry points, else
 // the first one. A Vulkan FFX dll other than amd_fidelityfx_vk.dll takes the V2 backend type of FFX SDK 2.x.
+// What a provider that runs on Vulkan needs from the game's device is in vulkan_requirements.ini next to the dll, see
+// CustomVulkan.h.
 namespace CustomProviders
 {
 // Same values as OptiProviderKind
@@ -229,6 +232,26 @@ inline bool HasExport(const std::string& name, Kind kind, const char* exportName
     return !path.empty() && FileHasExport(path, exportName);
 }
 
+// Whether the name's provider of that kind runs on the game's Vulkan device, without DX12 interop
+inline bool RunsOnVulkan(const std::string& name, Kind kind)
+{
+    switch (kind)
+    {
+    case Kind::FfxVk:
+    case Kind::FfxFgVk:
+        return Has(name, kind);
+    case Kind::Dlss:
+        return HasExport(name, kind, "NVSDK_NGX_VULKAN_CreateFeature");
+    case Kind::Dlssg:
+        return HasExport(name, kind, "NVSDK_NGX_VULKAN_Init");
+    case Kind::Dlssd:
+        return HasExport(name, kind, "NVSDK_NGX_VULKAN_CreateFeature") ||
+               HasExport(name, kind, "NVSDK_NGX_VULKAN_CreateFeature1");
+    default:
+        return false;
+    }
+}
+
 // Exports of the name's kind, a plugin's first, then the folder's dll. Empty when there are none.
 inline Exports Load(const std::string& name, Kind kind)
 {
@@ -307,6 +330,7 @@ inline std::vector<Upscaler> Upscalers(const std::string& name, API api)
         add(Upscaler::FFX, Kind::FfxVk);
         add(Upscaler::FFX_on12, Kind::Ffx);
         add(Upscaler::DLSS, Kind::Dlss, vkDlss);
+        add(Upscaler::DLSS_on12, Kind::Dlss, dx12Dlss);
     }
     else
     {

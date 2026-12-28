@@ -37,8 +37,10 @@ class UeCamera
 
     // The render-time camera of a rendered frame. True while the game thread camera is the CameraLatch publisher: the
     // render-time camera must not be published then and seq labels the frame (0 = its sample is not known).
+    // warpPosition: overwritten when the game's render-time positions don't follow the camera, with the position of the
+    // matched sample in the same space as the published ones. Also when it returns false
     static bool OnRenderedCamera(const float position[3], const float up[3], const float right[3],
-                                 const float forward[3], uint32_t& seq);
+                                 const float forward[3], uint32_t& seq, float warpPosition[3]);
 
     // The UE4SS mod delivers the game thread camera, the reader stays out of its way
     static void ExternalCameraSeen();

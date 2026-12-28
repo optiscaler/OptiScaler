@@ -18,7 +18,8 @@
 // Providers: one instance per kind (and per custom name, compared case-insensitively), made on demand and kept until
 // the process exits, Streamline and features released later may still point into them. Each is inited at most once
 // per device with the arguments of the last NGX init of that API; NGX Shutdown/Shutdown1 shut down every inited one.
-// A destroyed device leaves no recorded init.
+// One a switch left unused is shut down after another RetireDelayBaseFrames base frames, that frees the VRAM it still
+// holds, and inited again when it's picked again. A destroyed device leaves no recorded init.
 //
 // Live switching: the target is the provider given to RequestSwitch(). On the first generated frame of a
 // set (DLSSG.MultiFrameIndex 1) an evaluate makes a prepared and usable target the active provider, then moves its
@@ -117,6 +118,8 @@ class Nvngx_FG
     static feature_version extraVersion();
     static bool supportsDispatchFlags();
     static bool supportsInterpolationTime();
+    static bool supportsCaptureList();
+    static bool dx12OutputsWrittenLater();
     static VkImageLayout vkInputLayout();
 
     // Whether every provider in use (see getMaxFakeFramesCount) takes FrameInterpolation.InterpolationTime

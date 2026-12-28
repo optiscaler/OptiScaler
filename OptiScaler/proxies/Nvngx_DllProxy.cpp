@@ -27,6 +27,7 @@ void Nvngx_DllProxy::QueryReportedParameters()
     }
 
     params.Get("FrameInterpolation.SupportsInterpolationTime", &reportedInterpolationTime);
+    params.Get(SupportsCaptureListParameter, &reportedCaptureList);
 }
 
 void Nvngx_DllProxy::SetDispatchFlags(NVSDK_NGX_Parameter* InParameters)
@@ -67,16 +68,18 @@ NVSDK_NGX_Result Nvngx_DllProxy::D3D12_Init_Ext(unsigned long long InApplication
 
 NVSDK_NGX_Result Nvngx_DllProxy::D3D12_Shutdown()
 {
-    if (isDx12Available())
+    if (ngx.D3D12_Shutdown != nullptr)
         return ngx.D3D12_Shutdown();
     return NVSDK_NGX_Result_Fail;
 }
 
 NVSDK_NGX_Result Nvngx_DllProxy::D3D12_Shutdown1(ID3D12Device* InDevice)
 {
-    if (isDx12Available())
-        return ngx.D3D12_Shutdown1(InDevice);
-    return NVSDK_NGX_Result_Fail;
+    // Nvngx_FG shuts replaced providers down through Shutdown1, not every dll exports it
+    if (ngx.D3D12_Shutdown1 == nullptr)
+        return D3D12_Shutdown();
+
+    return ngx.D3D12_Shutdown1(InDevice);
 }
 
 NVSDK_NGX_Result Nvngx_DllProxy::D3D12_GetScratchBufferSize(NVSDK_NGX_Feature InFeatureId,
@@ -301,16 +304,17 @@ NVSDK_NGX_Result Nvngx_DllProxy::VULKAN_Init_Ext2(unsigned long long InApplicati
 
 NVSDK_NGX_Result Nvngx_DllProxy::VULKAN_Shutdown()
 {
-    if (isVulkanAvailable())
+    if (ngx.VULKAN_Shutdown != nullptr)
         return ngx.VULKAN_Shutdown();
     return NVSDK_NGX_Result_Fail;
 }
 
 NVSDK_NGX_Result Nvngx_DllProxy::VULKAN_Shutdown1(VkDevice InDevice)
 {
-    if (isVulkanAvailable())
-        return ngx.VULKAN_Shutdown1(InDevice);
-    return NVSDK_NGX_Result_Fail;
+    if (ngx.VULKAN_Shutdown1 == nullptr)
+        return VULKAN_Shutdown();
+
+    return ngx.VULKAN_Shutdown1(InDevice);
 }
 
 NVSDK_NGX_Result Nvngx_DllProxy::VULKAN_GetScratchBufferSize(NVSDK_NGX_Feature InFeatureId,

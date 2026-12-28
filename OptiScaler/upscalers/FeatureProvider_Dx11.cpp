@@ -5,6 +5,7 @@
 #include "Config.h"
 
 #include "NVNGX_Parameter.h"
+#include "upscalers/UpscalerInstances.h"
 
 #include "upscalers/dlss/DLSSFeature_Dx11.h"
 #include "upscalers/dlss/DLSSFeature_Dx11On12.h"
@@ -174,6 +175,7 @@ bool FeatureProvider_Dx11::ChangeFeature(Upscaler upscaler, ID3D11Device* device
             contextData->createParams = isPassthrough ? parameters : GetNGXParameters(API::DX11, false);
             contextData->createParamsFromGame = isPassthrough;
             contextData->createParams->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, dc->GetFeatureFlags());
+            contextData->createParams->Set(OptiKeys::FSR_DepthInfinite, dc->DepthInfinite() ? 1 : 0);
             contextData->createParams->Set(NVSDK_NGX_Parameter_Width, dc->RenderWidth());
             contextData->createParams->Set(NVSDK_NGX_Parameter_Height, dc->RenderHeight());
             contextData->createParams->Set(NVSDK_NGX_Parameter_OutWidth, dc->DisplayWidth());
@@ -182,6 +184,7 @@ bool FeatureProvider_Dx11::ChangeFeature(Upscaler upscaler, ID3D11Device* device
 
             State::Instance().currentFeature = nullptr;
 
+            UpscalerInstances::Remove(contextData->feature.get());
             Util::DelayedDestroy(std::move(contextData->feature));
         }
         else
