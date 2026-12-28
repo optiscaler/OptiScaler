@@ -4,6 +4,7 @@
 #include <State.h>
 #include <hooks/Vulkan_Hooks.h>
 #include <fsr4/FSR4DriverProviderVk.h>
+#include <misc/CustomVulkan.h>
 
 #include <magic_enum.hpp>
 
@@ -717,6 +718,25 @@ bool FSRFG_Vk::Shutdown()
     _hudlessCompare.reset();
 
     return true;
+}
+
+void FSRFG_Vk::OnDeviceCreated(VkDevice device)
+{
+    IFGFeature_Vk::OnDeviceCreated(device);
+
+    // The previous device may not have been able to run it
+    _custom = FfxApiProxy::ActiveCustomFgVk();
+
+    if (_custom == nullptr)
+        return;
+
+    if (const auto missing = CustomVulkan::Missing(_custom->name, CustomProviders::Kind::FfxFgVk); !missing.empty())
+    {
+        LOG_ERROR("This device can't run custom FG {}, missing: {}", _custom->name, missing);
+        ImGui::InsertNotification({ ImGuiToastType::Warning, 10000, "This device can't run %s, missing: %s",
+                                    _custom->name.c_str(), missing.c_str() });
+        _custom = nullptr;
+    }
 }
 
 void FSRFG_Vk::OnDeviceDestroyed()

@@ -638,6 +638,15 @@
     <ClInclude Include="misc\CustomProviders.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="misc\CustomVulkan.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="misc\VulkanFeatures.inc">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="misc\VulkanRequirements.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="upscalers\FeatureProvider_Dx12.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1827,6 +1836,12 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="misc\IdentifyGpu.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="misc\CustomVulkan.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="misc\VulkanRequirements.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="misc\CrashDumps.cpp">

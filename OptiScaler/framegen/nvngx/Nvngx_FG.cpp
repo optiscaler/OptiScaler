@@ -14,6 +14,7 @@
 #include "Nvngx_Native.h"
 #include "NvngxVkLayouts.h"
 #include "NvngxReprojection_Dx12.h"
+#include <misc/CustomVulkan.h>
 #include <framegen/overlap/FGOverlapCore_Dx12.h>
 #include <framegen/overlap/FGOverlapPacer.h>
 #include <shaders/hud_copy/HudCopy_Dx12.h>
@@ -557,6 +558,16 @@ InitState EnsureInited(ProviderEntry* entry, API api)
     // Its runtime's lifetime stays with the NGX entry points
     if (entry->IsNative())
         return Available(entry, api) ? InitState::Ready : InitState::Failed;
+
+    if (api == API::Vulkan && entry->type == FGNvngxReplacement::Custom)
+    {
+        if (const auto missing = CustomVulkan::Missing(entry->customName, CustomProviders::Kind::Dlssg);
+            !missing.empty())
+        {
+            LOG_ERROR("This device can't run {}, missing: {}", entry->Name(), missing);
+            return InitState::Failed;
+        }
+    }
 
     entry->lastUsed = baseFrames.load();
 

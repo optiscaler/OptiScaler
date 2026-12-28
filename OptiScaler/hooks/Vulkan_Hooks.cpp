@@ -40,6 +40,7 @@
 
 #include <detours/detours.h>
 #include <misc/IdentifyGpu.h>
+#include <misc/CustomVulkan.h>
 
 #include "Hook_Utils.h"
 
@@ -65,7 +66,8 @@ static std::mutex _gameDevicesMutex;
 static std::unordered_map<VkDevice, struct VulkanHooks::GameDevice> _gameDevices;
 
 static std::mutex _vkApiVersionMutex;
-static std::unordered_map<VkInstance, uint32_t> _instanceApiVersions;
+static std::unordered_map<VkInstance, uint32_t> _instanceApiVersions; // What the game asked for
+static std::unordered_map<VkInstance, CustomVulkan::Instance> _createdInstances;
 static std::unordered_map<VkPhysicalDevice, VkInstance> _physicalDeviceInstances;
 
 static std::mutex _surfaceWindowsMutex;
@@ -875,10 +877,19 @@ static uint32_t GetPhysicalDeviceApiVersion(VkPhysicalDevice physicalDevice, VkI
     return 0;
 }
 
+static CustomVulkan::Instance GetCreatedInstance(VkInstance instance)
+{
+    std::scoped_lock lock(_vkApiVersionMutex);
+
+    const auto it = _createdInstances.find(instance);
+    return it != _createdInstances.end() ? it->second : CustomVulkan::Instance {};
+}
+
 static void UntrackInstance(VkInstance instance)
 {
     std::scoped_lock lock(_vkApiVersionMutex);
     _instanceApiVersions.erase(instance);
+    _createdInstances.erase(instance);
 
     for (auto it = _physicalDeviceInstances.begin(); it != _physicalDeviceInstances.end();)
     {
@@ -944,6 +955,64 @@ static VkResult hkvkEnumeratePhysicalDeviceGroupsKHR(VkInstance instance, uint32
     return result;
 }
 
+// Raises the version and adds the extensions for custom providers. The other parameters are what createInfo points to
+// then. false when nothing is added.
+static bool AddCustomRequirements(const std::vector<CustomVulkan::Provider>& customs, VkInstanceCreateInfo& createInfo,
+                                  VkApplicationInfo& appInfo, std::vector<std::string>& extensions,
+                                  std::vector<const char*>& extensionNames)
+{
+    bool added = false;
+
+    if (createInfo.pApplicationInfo != nullptr)
+        appInfo = *createInfo.pApplicationInfo;
+
+    if (const auto version = CustomVulkan::ApiVersion(customs);
+        std::max(appInfo.apiVersion, VK_API_VERSION_1_0) < version)
+    {
+        LOG_INFO("Raising the API version from {}.{} to {}.{} for custom providers",
+                 VK_API_VERSION_MAJOR(appInfo.apiVersion), VK_API_VERSION_MINOR(appInfo.apiVersion),
+                 VK_API_VERSION_MAJOR(version), VK_API_VERSION_MINOR(version));
+
+        appInfo.apiVersion = version;
+        createInfo.pApplicationInfo = &appInfo;
+        added = true;
+    }
+
+    std::vector<VkExtensionProperties> available;
+    {
+        ScopedSkipSpoofingThread skipSpoofingThread {};
+        uint32_t count = 0;
+
+        if (vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) == VK_SUCCESS)
+        {
+            available.resize(count);
+
+            if (vkEnumerateInstanceExtensionProperties(nullptr, &count, available.data()) != VK_SUCCESS)
+                count = 0;
+
+            available.resize(count);
+        }
+    }
+
+    extensions = CustomVulkan::InstanceExtensions(customs, createInfo, available);
+
+    if (extensions.empty())
+        return added;
+
+    extensionNames.assign(createInfo.ppEnabledExtensionNames,
+                          createInfo.ppEnabledExtensionNames + createInfo.enabledExtensionCount);
+
+    for (const auto& name : extensions)
+    {
+        LOG_INFO("Adding {} for custom providers", name);
+        extensionNames.push_back(name.c_str());
+    }
+
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(extensionNames.size());
+    createInfo.ppEnabledExtensionNames = extensionNames.data();
+    return true;
+}
+
 VALIDATE_HOOK(hkvkCreateInstance, PFN_vkCreateInstance)
 static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, const VkAllocationCallbacks* pAllocator,
                                    VkInstance* pInstance)
@@ -992,12 +1061,36 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
         }
     }
 
+    // What custom providers need. The device is limited to the version of its instance
+    const VkInstanceCreateInfo createInfoWithoutCustoms = localCreateInfo;
+    VkApplicationInfo customAppInfo { VK_STRUCTURE_TYPE_APPLICATION_INFO };
+    std::vector<std::string> customExtensions;
+    std::vector<const char*> customExtensionNames;
+    bool customsAdded = false;
+
+    if (!State::Instance().vulkanSkipHooks && !State::Instance().creatingD3DDevice &&
+        !StreamlineProxy::IsInitializing() && !IsDxgiBackedCaller(_ReturnAddress()))
+    {
+        if (const auto customs = CustomVulkan::Providers(); !customs.empty())
+            customsAdded =
+                AddCustomRequirements(customs, localCreateInfo, customAppInfo, customExtensions, customExtensionNames);
+    }
+
     VkResult result;
     {
         ScopedSkipSpoofingThread skipSpoofingThread {};
         const bool previousCreatingInstance = State::Instance().creatingVulkanInstance;
         State::Instance().creatingVulkanInstance = true;
         result = o_vkCreateInstance(&localCreateInfo, pAllocator, pInstance);
+
+        if (result != VK_SUCCESS && customsAdded)
+        {
+            LOG_WARN("vkCreateInstance failed with what custom providers need: {}, retrying without it", (int) result);
+
+            localCreateInfo = createInfoWithoutCustoms;
+            result = o_vkCreateInstance(&localCreateInfo, pAllocator, pInstance);
+        }
+
         State::Instance().creatingVulkanInstance = previousCreatingInstance;
     }
 
@@ -1007,6 +1100,14 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
         {
             std::scoped_lock lock(_vkApiVersionMutex);
             _instanceApiVersions[*pInstance] = requestedApiVersion;
+
+            auto& created = _createdInstances[*pInstance];
+            created.apiVersion =
+                localCreateInfo.pApplicationInfo != nullptr && localCreateInfo.pApplicationInfo->apiVersion != 0
+                    ? localCreateInfo.pApplicationInfo->apiVersion
+                    : VK_API_VERSION_1_0;
+            created.extensions.assign(localCreateInfo.ppEnabledExtensionNames,
+                                      localCreateInfo.ppEnabledExtensionNames + localCreateInfo.enabledExtensionCount);
         }
 
         if (!State::Instance().creatingD3DDevice)
@@ -1081,6 +1182,8 @@ static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAll
             std::scoped_lock lock(_gameDevicesMutex);
             _gameDevices.erase(device);
         }
+
+        CustomVulkan::DeviceDestroyed(device);
 
         NVNGXVkDeviceDestroyed(device);
         FfxApiVkDeviceDestroyed(device);
@@ -1199,7 +1302,62 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
         const bool lfx2Added = gameDevice && timelineSemaphoresEnabled &&
                                AddCalibratedTimestamps(physicalDevice, localCreateInfo, lfx2Extensions);
 
-        result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
+        // First with what every custom provider needs, then only the selected ones, then without
+        const auto customs = gameDevice ? CustomVulkan::Providers() : std::vector<CustomVulkan::Provider> {};
+        const auto createdInstance = GetCreatedInstance(physicalDeviceInstance);
+        bool created = false;
+
+        const auto trackDevice = [&](const VkDeviceCreateInfo& createInfo, std::vector<CustomVulkan::SetState> sets)
+        {
+            // Those that were left out can still find what they need on the device
+            for (const auto& custom : customs)
+            {
+                if (std::ranges::any_of(sets, [&custom](const auto& set)
+                                        { return set.provider == custom.name && set.kind == custom.kind; }))
+                {
+                    continue;
+                }
+
+                const CustomVulkan::DeviceCreateInfo check(physicalDevice, createInfo, createdInstance,
+                                                           getPhysicalDeviceFeatures2, { custom });
+                sets.append_range(check.RefusedSets());
+            }
+
+            TrackGameDevice(physicalDeviceInstance, physicalDevice, *pDevice, &createInfo);
+            CustomVulkan::DeviceCreated(*pDevice, std::move(sets));
+        };
+
+        for (const bool onlySelected : { false, true })
+        {
+            auto wanted = customs;
+
+            if (onlySelected)
+                std::erase_if(wanted, [](const auto& custom) { return !custom.selected; });
+
+            if (wanted.empty() || (onlySelected && wanted.size() == customs.size()))
+                break;
+
+            const CustomVulkan::DeviceCreateInfo customInfo(physicalDevice, localCreateInfo, createdInstance,
+                                                            getPhysicalDeviceFeatures2, wanted);
+
+            if (!customInfo.Changes())
+                break;
+
+            result = o_vkCreateDevice(physicalDevice, &customInfo.Info(), pAllocator, pDevice);
+
+            if (result == VK_SUCCESS)
+            {
+                trackDevice(customInfo.Info(), customInfo.Sets());
+                created = true;
+                break;
+            }
+
+            LOG_WARN("vkCreateDevice failed with what {} custom providers need: {}, retrying with less", wanted.size(),
+                     (int) result);
+        }
+
+        if (!created)
+            result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
 
         if (result != VK_SUCCESS && lfx2Added)
         {
@@ -1211,8 +1369,8 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
         }
 
-        if (result == VK_SUCCESS && gameDevice)
-            TrackGameDevice(physicalDeviceInstance, physicalDevice, *pDevice, &localCreateInfo);
+        if (result == VK_SUCCESS && gameDevice && !created)
+            trackDevice(localCreateInfo, {});
     }
 
     if (result == VK_SUCCESS && !State::Instance().creatingD3DDevice &&
@@ -2366,6 +2524,7 @@ void VulkanHooks::Hook(HMODULE vulkan1)
 
         std::scoped_lock lock(_vkApiVersionMutex);
         _instanceApiVersions.clear();
+        _createdInstances.clear();
         _physicalDeviceInstances.clear();
     }
 }

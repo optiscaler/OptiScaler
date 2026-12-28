@@ -18,6 +18,7 @@
 #include "upscalers/ffx/FFXFeature_VkOn12.h"
 #include <misc/IdentifyGpu.h>
 #include <misc/CustomProviders.h>
+#include <misc/CustomVulkan.h>
 #include <upscalers/nvngx/Nvngx_RR.h>
 
 bool FeatureProvider_Vk::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NGX_Parameter* parameters,
@@ -27,7 +28,23 @@ bool FeatureProvider_Vk::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NGX_
     Config& cfg = *Config::Instance();
     auto primaryGpu = IdentifyGpu::getPrimaryGpu();
 
-    const auto custom = CustomProviders::Selected(API::Vulkan, upscaler);
+    auto custom = CustomProviders::Selected(API::Vulkan, upscaler);
+
+    // Not loaded when it can't run on this device
+    if (!custom.empty() && (upscaler == Upscaler::FFX || upscaler == Upscaler::DLSS))
+    {
+        const auto kind = upscaler == Upscaler::FFX ? CustomProviders::Kind::FfxVk : CustomProviders::Kind::Dlss;
+
+        if (const auto missing = CustomVulkan::Missing(custom, kind); !missing.empty())
+        {
+            LOG_ERROR("This device can't run custom upscaler {}, missing: {}", custom, missing);
+            ImGui::InsertNotification({ ImGuiToastType::Warning, 10000,
+                                        "This device can't run %s, missing: %s\nFalling back to FSR 2.2",
+                                        custom.c_str(), missing.c_str() });
+            custom.clear();
+            upscaler = Upscaler::FSR22;
+        }
+    }
 
     switch (upscaler)
     {

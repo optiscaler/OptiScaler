@@ -2,6 +2,7 @@
 #include "Nvngx_RR.h"
 
 #include <misc/CustomProviders.h>
+#include <misc/CustomVulkan.h>
 #include <misc/IdentifyGpu.h>
 #include <upscalers/dlssd/DLSSDFeature.h>
 #include <imgui/ImGuiNotify.hpp>
@@ -40,8 +41,17 @@ bool Nvngx_RR::Offered(API api, bool load)
     return !NativeAvailable() && Regular().has_value();
 }
 
+// Whether the game's device has what the name needs from it, only Vulkan ones can lack something
+static bool DeviceCanRun(const std::string& name, API api)
+{
+    return api != API::Vulkan || CustomVulkan::Missing(name, CustomProviders::Kind::Dlssd).empty();
+}
+
 Nvngx_RRDllProxy* Nvngx_RR::Find(const std::string& name, API api, bool load)
 {
+    if (!DeviceCanRun(name, api))
+        return nullptr;
+
     std::scoped_lock lock(_modulesMutex);
 
     if (_failed.contains(name))
@@ -90,6 +100,9 @@ std::string Nvngx_RR::SelectedName(API api, bool load)
 
 bool Nvngx_RR::Listable(const std::string& name, API api)
 {
+    if (!DeviceCanRun(name, api))
+        return false;
+
     std::scoped_lock lock(_modulesMutex);
 
     auto it = _modules.find(name);
