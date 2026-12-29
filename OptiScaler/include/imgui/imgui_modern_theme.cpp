@@ -199,7 +199,8 @@ const ImFontLoader* FontLoader()
     return &loader;
 }
 
-ImFont* AddFont(bool bold, const char* fallbackFontBase85)
+ImFont* AddFont(bool bold, const char* fallbackFontBase85, const char* const* extraFallbackFontPaths = nullptr,
+                int extraFallbackFontCount = 0)
 {
     auto atlas = ImGui::GetIO().Fonts;
 
@@ -220,6 +221,22 @@ ImFont* AddFont(bool bold, const char* fallbackFontBase85)
         fallback.DstFont = font;
         fallback.PixelSnapH = true;
         atlas->AddFontFromMemoryCompressedBase85TTF(fallbackFontBase85, (float) ModernFont::Height, &fallback);
+    }
+
+    // OPTISCALER_I18N: Merge optional non-Latin fallback fonts behind the base fallback font.
+    if (font != nullptr && extraFallbackFontPaths != nullptr && extraFallbackFontCount > 0)
+    {
+        for (int i = 0; i < extraFallbackFontCount; i++)
+        {
+            if (extraFallbackFontPaths[i] == nullptr || extraFallbackFontPaths[i][0] == '\0')
+                continue;
+            ImFontConfig extra;
+            extra.MergeMode = true;
+            extra.Flags |= ImFontFlags_NoLoadError;
+            extra.DstFont = font;
+            extra.PixelSnapH = true;
+            atlas->AddFontFromFileTTF(extraFallbackFontPaths[i], (float) ModernFont::Height, &extra);
+        }
     }
 
     return font;
@@ -361,13 +378,35 @@ int Scale() { return s_scale; }
 float FontSize() { return (float) ModernFont::Height; }
 float SnapFontSize(float size) { return FontSize() * std::max(1.0f, std::round(size / FontSize())); }
 
-ImFont* EnsureFonts(const char* fallbackFontBase85)
+ImFont* EnsureFonts(const char* fallbackFontBase85, const char* const* extraFallbackFontPaths, int extraFallbackFontCount)
 {
     if (s_font == nullptr)
-    {
-        s_font = AddFont(false, fallbackFontBase85);
-        s_boldFont = AddFont(true, fallbackFontBase85);
-    }
+        return RebuildFonts(fallbackFontBase85, extraFallbackFontPaths, extraFallbackFontCount);
+
+    return s_font;
+}
+
+// OPTISCALER_I18N: Rebuild ModernTheme regular & bold fonts with updated fallback font paths.
+ImFont* RebuildFonts(const char* fallbackFontBase85, const char* const* extraFallbackFontPaths,
+                     int extraFallbackFontCount)
+{
+    auto& io = ImGui::GetIO();
+    ImFont* oldFont = s_font;
+    ImFont* oldBold = s_boldFont;
+
+    ImFont* newFont = AddFont(false, fallbackFontBase85, extraFallbackFontPaths, extraFallbackFontCount);
+    ImFont* newBold = AddFont(true, fallbackFontBase85, extraFallbackFontPaths, extraFallbackFontCount);
+
+    s_font = newFont;
+    s_boldFont = newBold;
+
+    if (oldFont != nullptr && io.FontDefault == oldFont && newFont != nullptr)
+        io.FontDefault = newFont;
+
+    if (oldFont != nullptr)
+        io.Fonts->RemoveFont(oldFont);
+    if (oldBold != nullptr)
+        io.Fonts->RemoveFont(oldBold);
 
     return s_font;
 }
@@ -972,9 +1011,14 @@ int SpinBox(const char* label, const char* text)
 
     DrawFrame(window->DrawList, field, disabled ? Frame::FieldDisabled : Frame::Field);
 
+    // OPTISCALER_I18N: Translate display value drawn directly via DrawList->AddText.
+    const char* valueText = text;
+    const char* valueEnd = nullptr;
+    ImGui::TranslateTextHook(valueText, valueEnd, false);
+
     const ImVec4 clip(field.Min.x, field.Min.y, field.Max.x - Units(SpinnerWidth), field.Max.y);
     window->DrawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), pos + style.FramePadding - ImVec2(u, u),
-                              GetColor(disabled ? Color::Shadow : Color::Text), text, nullptr, 0.0f, &clip);
+                              GetColor(disabled ? Color::Shadow : Color::Text), valueText, valueEnd, 0.0f, &clip);
 
     ImGui::ItemSize(ImVec2(size.x - Units(SpinnerWidth), size.y), style.FramePadding.y);
     ImGui::SameLine(0.0f, 0.0f);
@@ -984,7 +1028,12 @@ int SpinBox(const char* label, const char* text)
     if (const char* labelEnd = ImGui::FindRenderedTextEnd(label); labelEnd != label)
     {
         ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-        ImGui::TextEx(label, labelEnd);
+        const char* displayBegin = label;
+        const char* displayEnd = nullptr;
+        if (!ImGui::TranslateTextHook(displayBegin, displayEnd, true)) // OPTISCALER_I18N
+            displayEnd = labelEnd;
+        ImGuiTextTranslateSuppressGuard suppress(ImGui::GetTextTranslateHooks()); // OPTISCALER_I18N
+        ImGui::TextEx(displayBegin, displayEnd);
     }
 
     ImGui::PopID();
@@ -1054,7 +1103,12 @@ bool ColorDropdown(const char* label, float col[4], ImGuiColorEditFlags flags)
     if (const char* labelEnd = ImGui::FindRenderedTextEnd(label); labelEnd != label)
     {
         ImGui::SameLine(0.0f, g.Style.ItemInnerSpacing.x);
-        ImGui::TextEx(label, labelEnd);
+        const char* displayBegin = label;
+        const char* displayEnd = nullptr;
+        if (!ImGui::TranslateTextHook(displayBegin, displayEnd, true)) // OPTISCALER_I18N
+            displayEnd = labelEnd;
+        ImGuiTextTranslateSuppressGuard suppress(ImGui::GetTextTranslateHooks()); // OPTISCALER_I18N
+        ImGui::TextEx(displayBegin, displayEnd);
     }
 
     // Opens towards the side with more space
@@ -1251,9 +1305,15 @@ void DrawWindowTitle(ImGuiWindow* window, const char* name, bool* open)
     if (window->StateStorage.GetInt(helpButtonKey, -2) >= GImGui->FrameCount - 1)
         textEnd -= Units(18.0f);
 
+    // OPTISCALER_I18N: Translate window title before stripping ## so context-qualified keys work.
+    const char* titleText = name;
+    const char* titleEnd = nullptr;
+    if (!ImGui::TranslateTextHook(titleText, titleEnd, true))
+        titleEnd = ImGui::FindRenderedTextEnd(name);
+
     const ImVec4 clip(title.Min.x, title.Min.y, textEnd, title.Max.y);
     window->DrawList->AddText(s_boldFont, Units(FontSize()), title.Min + ImVec2(Units(2.0f), Units(2.0f)),
-                              GetColor(Color::TitleText), name, ImGui::FindRenderedTextEnd(name), 0.0f, &clip);
+                              GetColor(Color::TitleText), titleText, titleEnd, 0.0f, &clip);
 }
 
 float DialogButtonWidth(const char* label)
@@ -1333,6 +1393,7 @@ int TabStrip(const ImVector<TabItem>& tabs, int selected, float pageHeight)
 
     for (int i = 0; i < tabs.Size; i++)
     {
+        ImGuiTextTranslateSuppressGuard suppress(ImGui::GetTextTranslateHooks(), !tabs[i].translate); // OPTISCALER_I18N
         const float textWidth = ImGui::CalcTextSize(tabs[i].label, nullptr, true).x;
         places[i] = { 0.0f, std::min(textWidth + padding * 2.0f, rowWidth), 0 };
     }
@@ -1436,6 +1497,9 @@ int TabStrip(const ImVector<TabItem>& tabs, int selected, float pageHeight)
         if (ImGui::ButtonBehavior(rect, id, &hovered, &held, ImGuiButtonFlags_PressedOnClick))
             clicked = i;
 
+        // OPTISCALER_I18N: Suppress tooltip and label translation for third-party plugin tabs.
+        ImGuiTextTranslateSuppressGuard suppress(ImGui::GetTextTranslateHooks(), !tabs[i].translate);
+
         if (tabs[i].tooltip != nullptr && tabs[i].tooltip[0] != 0 &&
             ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::BeginTooltip())
         {
@@ -1470,9 +1534,15 @@ int TabStrip(const ImVector<TabItem>& tabs, int selected, float pageHeight)
         Fill(drawList, x2 - 2.0f * u, y1 + 2.0f * u, x2 - u, y2, GetColor(Color::Shadow));
         Fill(drawList, x2 - u, y1 + 2.0f * u, x2, y2, GetColor(Color::Dark));
 
+        // OPTISCALER_I18N: Translate built-in tab label before stripping ## so AddText matches CalcTextSize.
+        const char* tabText = tabs[i].label;
+        const char* tabEnd = nullptr;
+        if (!ImGui::TranslateTextHook(tabText, tabEnd, true))
+            tabEnd = ImGui::FindRenderedTextEnd(tabs[i].label);
+
         const ImVec4 clip(x1, y1, x2 - 2.0f * u, y2);
-        drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), textPos, GetColor(Color::Text), tabs[i].label,
-                          ImGui::FindRenderedTextEnd(tabs[i].label), 0.0f, &clip);
+        drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), textPos, GetColor(Color::Text), tabText, tabEnd,
+                          0.0f, &clip);
 
         if (isSelected && IsFocused(id))
         {
@@ -1584,8 +1654,19 @@ void StatusPane(const char* label, const char* text, const ImVec4& textColor, fl
     auto font = ImGui::GetFont();
     const float size = ImGui::GetFontSize();
 
-    window->DrawList->AddText(font, size, textPos, GetColor(Color::Text), label, nullptr, 0.0f, &clip);
-    textPos.x += ImGui::CalcTextSize(label).x + Units(4.0f);
-    window->DrawList->AddText(font, size, textPos, ImGui::GetColorU32(textColor), text, nullptr, 0.0f, &clip);
+    // OPTISCALER_I18N: Translate label and status text so AddText matches CalcTextSize.
+    const char* labelText = label;
+    const char* labelEnd = nullptr;
+    ImGui::TranslateTextHook(labelText, labelEnd, false);
+    const char* valueText = text;
+    const char* valueEnd = nullptr;
+    ImGui::TranslateTextHook(valueText, valueEnd, false);
+
+    window->DrawList->AddText(font, size, textPos, GetColor(Color::Text), labelText, labelEnd, 0.0f, &clip);
+    {
+        ImGuiTextTranslateSuppressGuard suppress(ImGui::GetTextTranslateHooks());
+        textPos.x += ImGui::CalcTextSize(labelText, labelEnd).x + Units(4.0f);
+    }
+    window->DrawList->AddText(font, size, textPos, ImGui::GetColorU32(textColor), valueText, valueEnd, 0.0f, &clip);
 }
 } // namespace ModernTheme
