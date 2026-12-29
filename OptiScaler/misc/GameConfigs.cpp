@@ -459,6 +459,13 @@ const std::vector<GameConfig> gameConfigs = {
         .defaults = { SkipFirstFrames = 10 },
     },
 
+    // Final Fantasy XVI
+    // Sleeps between its render submit start and its draw calls, XeLL would count the sleep as GPU time
+    {
+        .exes = { "ffxvi.exe", "ffxvi_demo.exe" },
+        .quirks = { XeLLSleepInRenderSubmit },
+    },
+
     // Final Fantasy XIV
     {
         .exes = { "ffxiv_dx11.exe" },
