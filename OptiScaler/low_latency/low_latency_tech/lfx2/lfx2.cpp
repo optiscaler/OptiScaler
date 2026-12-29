@@ -807,6 +807,11 @@ FramePtr ReflexContext::set_marker(uint64_t frame_id, uint32_t marker)
     if (auto it = frames.find(frame_id); it != frames.end() && --it->second.markers_left == 0)
         frames.erase(it);
 
+    // Frames retire in order, older ones that miss a marker would hold up the later ones. Some games don't send
+    // SIMULATION_END.
+    if (marker == MARKER_RENDERSUBMIT_END)
+        frames.erase(frames.begin(), frames.lower_bound(frame_id));
+
     lock.unlock();
 
     frame->mark(section, type, timestamp_now());
