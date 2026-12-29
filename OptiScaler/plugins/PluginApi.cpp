@@ -4,6 +4,7 @@
 
 #include "Config.h"
 #include "menu/menu_common.h"
+#include "menu/menu_lang.h"
 #include "misc/CustomProviders.h"
 
 #include <imgui/imgui_internal.h>
@@ -477,6 +478,8 @@ bool Api_RegisterProvider(OptiPlugin* plugin, const char* name, OptiProviderKind
     return CustomProviders::Register(name, (CustomProviders::Kind) kind, getProc, userData);
 }
 
+const char* Api_GetLanguage() { return MenuLang::IsSuspendedDueToFont() ? "" : MenuLang::CurrentLanguage().c_str(); }
+
 const OptiPluginApi _api = {
     .size = sizeof(OptiPluginApi),
     .version = OPTI_PLUGIN_API_VERSION,
@@ -521,6 +524,8 @@ const OptiPluginApi _api = {
     .ReInitUpscalers = Api_ReInitUpscalers,
 
     .RegisterProvider = Api_RegisterProvider,
+
+    .GetLanguage = Api_GetLanguage,
 };
 } // namespace
 
@@ -624,6 +629,10 @@ void PluginApi::DrawTab(size_t index, float menuScale, ImVec4 (*colorMap)(const 
                            "This plugin crashed while drawing its tab and was disabled.\nCheck the log for details.");
         return;
     }
+
+    // Isolate plugin tabs from OptiScaler's UI dictionary while keeping OptiScaler's merged
+    // fallback font active and letting plugins follow the language via api->GetLanguage().
+    MenuLang::ScopedSuspend suspendLang;
 
     // Lock isn't held while the plugin runs, it can register more tabs from here
     TabDrawState state;
