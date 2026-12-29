@@ -65,6 +65,28 @@ inline bool GetFrustum(const void* viewToClip, CameraFrustum& frustum)
     return true;
 }
 
+// Makes separately given near, far and FOV usable, for when there is no projection to take them from
+inline void FixSeparateValues(CameraFrustum& frustum)
+{
+    // Some games give them swapped for inverted depth
+    if (IsSet(frustum.farPlane) && frustum.nearPlane > frustum.farPlane)
+        std::swap(frustum.nearPlane, frustum.farPlane);
+
+    // RTX Remix games give a FOV of 0
+    if (!IsSet(frustum.verticalFov))
+        frustum.verticalFov = 90.0f;
+
+    // Some games give degrees, some radians
+    if (frustum.verticalFov > 10.0f)
+        frustum.verticalFov = DirectX::XMConvertToRadians(frustum.verticalFov);
+
+    if (!IsSet(frustum.nearPlane))
+        frustum.nearPlane = 0.1f;
+
+    if (!IsSet(frustum.farPlane) || (double) frustum.farPlane > (double) frustum.nearPlane * InfiniteFarRatio)
+        frustum.farPlane = std::numeric_limits<float>::infinity();
+}
+
 // XMMatrixPerspectiveFov that also takes an infinite plane, those give NaNs with one
 // Depth is 0 at zeroPlane and 1 at onePlane, so near and far swapped give an inverted depth
 inline DirectX::XMMATRIX Perspective(float verticalFov, float aspectRatio, float zeroPlane, float onePlane,

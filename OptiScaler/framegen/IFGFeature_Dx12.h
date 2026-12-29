@@ -7,7 +7,9 @@
 #include <shaders/resource_flip/RF_Dx12.h>
 #include <shaders/hudless_compare/HC_Dx12.h>
 #include <shaders/render_ui/RUI_Dx12.h>
+#include <shaders/region_convert/RegionConvert_Dx12.h>
 #include <shaders/reproject/Reproject_Dx12.h>
+#include <framegen/ffx/FfxInputs.h>
 
 #include <dxgi1_6.h>
 #include <d3d12.h>
@@ -24,13 +26,14 @@ struct Dx12Resource
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     FG_ResourceValidity validity = FG_ResourceValidity::ValidNow;
     bool flip = false; // The game asks for a flipped hudless
+    std::optional<FG_DistortionFormat> distortion;
 
     // TODO: make private?
     ID3D12Resource* copy = nullptr;
     int frameIndex = -1;
     bool waitingExecution = false;
 
-    ID3D12Resource* GetResource() { return (copy == nullptr) ? resource : copy; }
+    ID3D12Resource* GetResource() const { return (copy == nullptr) ? resource : copy; }
 };
 
 struct LockedDx12Resource
@@ -90,6 +93,17 @@ class IFGFeature_Dx12 : public virtual IFGFeature
     std::unique_ptr<RUI_Dx12> _renderUI;
     std::unique_ptr<Reproject_Dx12> _reproject;
 
+    // Inputs converted for the output, made when first needed
+    struct InputConverts
+    {
+        std::unique_ptr<RegionConvert_Dx12> depth;
+        std::unique_ptr<RegionConvert_Dx12> velocity;
+        std::unique_ptr<RegionConvert_Dx12> hudless;
+        std::unique_ptr<RegionConvert_Dx12> distortion;
+    };
+    InputConverts _inputConverts[BUFFER_COUNT];
+    std::mutex _inputConvertMutex; // ReleaseResourceCopies can run on the game's render thread
+
     bool CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InSource, D3D12_RESOURCE_STATES InState,
                               ID3D12Resource** OutResource, bool UAV = false, bool depth = false,
                               DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN);
@@ -99,6 +113,27 @@ class IFGFeature_Dx12 : public virtual IFGFeature
                          D3D12_RESOURCE_STATES InBeforeState, D3D12_RESOURCE_STATES InAfterState);
     bool CopyResource(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* source, ID3D12Resource** target,
                       D3D12_RESOURCE_STATES sourceState);
+
+    // Copy of the frame's resource, when it's ready
+    std::optional<Dx12Resource> ReadyResource(FG_ResourceType type, int index);
+
+    // The part of the texture the game uses
+    static InputRect UsedRect(const Dx12Resource& resource);
+    static DistortionInput GetDistortionInput(const Dx12Resource& field);
+
+    // Result is in NON_PIXEL_SHADER_RESOURCE, nullptr when it failed. The inputs go back to their states
+    ID3D12Resource* ConvertInput(std::unique_ptr<RegionConvert_Dx12>& convert, const char* name,
+                                 ID3D12GraphicsCommandList* cmdList, const Dx12Resource& input,
+                                 const Dx12Resource* distortion, const RegionConvertParams& params,
+                                 FfxApiDimensions2D size, DXGI_FORMAT format);
+
+    // Applies subrects and the distortion field (can be nullptr) to depth and motion vectors, they and velocityScale
+    // are only changed when it worked. displaySize is for display resolution motion vectors, see GetPrepareInputs.
+    // depthLikeVelocity gives both the same size
+    bool ConvertDepthVelocity(InputConverts& converts, ID3D12GraphicsCommandList* cmdList, Dx12Resource& depth,
+                              Dx12Resource& velocity, const Dx12Resource* distortion,
+                              const std::optional<FfxApiDimensions2D>& displaySize, bool depthLikeVelocity,
+                              float (&velocityScale)[2]);
 
     void NewFrame() override final;
     bool WillFlip(const Dx12Resource* resource) const;

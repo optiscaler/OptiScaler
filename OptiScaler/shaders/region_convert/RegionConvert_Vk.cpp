@@ -65,7 +65,7 @@ bool RegionConvert_Vk::Dispatch(VkCommandBuffer InCmdList, VkImageView InView, V
     if (!_init || InCmdList == VK_NULL_HANDLE || InView == VK_NULL_HANDLE || InWidth == 0 || InHeight == 0)
         return false;
 
-    if (InField == VK_NULL_HANDLE && InParams.mode != RegionConvertMode::Copy)
+    if (InField == VK_NULL_HANDLE && InParams.NeedsField())
         return false;
 
     // FFX copies the hudless for the next frame

@@ -22,6 +22,24 @@ static IFGFeature* CurrentOutput()
     return state.CurrentFG();
 }
 
+static VkExtent2D BackbufferSize(const IFGFeature* fg)
+{
+    auto& state = State::Instance();
+
+    if (fg == state.currentVkFG)
+        return state.currentVkFG->SwapchainExtent();
+
+    return { state.currentSwapchainDesc.BufferDesc.Width, state.currentSwapchainDesc.BufferDesc.Height };
+}
+
+// The whole backbuffer until something tells where the image is, not what a frame before had
+static void ResetInterpolationArea(IFGFeature* fg, int frameIndex)
+{
+    const auto size = BackbufferSize(fg);
+    fg->SetInterpolationRect(size.width, size.height, frameIndex);
+    fg->SetInterpolationPos(0, 0, frameIndex);
+}
+
 void Sl_Inputs::CheckForFrame(IFGFeature* fg, uint32_t frameId)
 {
     std::scoped_lock lock(_frameBoundaryMutex);
@@ -39,6 +57,7 @@ void Sl_Inputs::CheckForFrame(IFGFeature* fg, uint32_t frameId)
 
         fg->StartNewFrame();
         _currentIndex = fg->GetIndex();
+        ResetInterpolationArea(fg, _currentIndex);
         _currentFrameId++;
         _frameIdIndex[_currentIndex] = _currentFrameId;
     }
@@ -52,6 +71,7 @@ void Sl_Inputs::CheckForFrame(IFGFeature* fg, uint32_t frameId)
 
         fg->StartNewFrame();
         _currentIndex = fg->GetIndex();
+        ResetInterpolationArea(fg, _currentIndex);
         _currentFrameId = frameId;
         _frameIdIndex[_currentIndex] = _currentFrameId;
     }
@@ -113,6 +133,9 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
         // A CameraFar value of zero indicates an infinite far plane
         if (frustum.nearPlane != 0.0f && frustum.farPlane == 0.0f)
             frustum.farPlane = std::numeric_limits<float>::infinity();
+
+        if (!fromProjection)
+            CameraProjection::FixSeparateValues(frustum);
 
         LOG_TRACE("Camera near: {}, far: {}, vertical FOV: {}, from the projection: {}, game sent: {}, {}, {}",
                   frustum.nearPlane, frustum.farPlane, frustum.verticalFov, fromProjection, data.cameraNear,
@@ -317,7 +340,35 @@ static std::optional<FG_ResourceType> GetResourceType(sl::BufferType type)
     if (type == sl::kBufferTypeUIColorAndAlpha)
         return FG_ResourceType::UIColor;
 
+    // The other outputs would copy it for nothing
+    if (type == sl::kBufferTypeBidirectionalDistortionField)
+    {
+        const auto output = State::Instance().activeFgOutput;
+
+        if (output == FGOutput::FSRFG || output == FGOutput::DLSSG || output == FGOutput::XeFG)
+            return FG_ResourceType::Distortion;
+    }
+
     return std::nullopt;
+}
+
+// Low precision fields come with a formula to convert them
+static FG_DistortionFormat GetDistortionFormat(const sl::ResourceTag& tag)
+{
+    for (auto next = tag.next; next != nullptr; next = next->next)
+    {
+        if (next->structType != sl::PrecisionInfo::s_structType)
+            continue;
+
+        auto info = (const sl::PrecisionInfo*) next;
+
+        if (info->conversionFormula == sl::PrecisionInfo::eLinearTransform)
+            return { info->scale, info->bias };
+
+        break;
+    }
+
+    return {};
 }
 
 void Sl_Inputs::reportTagState(const sl::ResourceTag& tag)
@@ -326,6 +377,50 @@ void Sl_Inputs::reportTagState(const sl::ResourceTag& tag)
 
     if (type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity)
         _inputsUntagged = tag.resource == nullptr || tag.resource->native == nullptr;
+
+    // Only the extent is of use, games can leave the resource empty
+    if (tag.type == sl::kBufferTypeBackbuffer)
+    {
+        std::scoped_lock lock(_backbufferMutex);
+        _backbufferExtent = tag.extent;
+    }
+}
+
+// False when the game doesn't tag a usable part
+bool Sl_Inputs::SetBackbufferArea(IFGFeature* fg, int frameIndex)
+{
+    const auto size = BackbufferSize(fg);
+    sl::Extent area {};
+
+    {
+        std::scoped_lock lock(_backbufferMutex);
+        area = _backbufferExtent;
+    }
+
+    if (!area || (uint64_t) area.left + area.width > size.width || (uint64_t) area.top + area.height > size.height)
+        return false;
+
+    fg->SetInterpolationRect(area.width, area.height, frameIndex);
+    fg->SetInterpolationPos(area.left, area.top, frameIndex);
+
+    return true;
+}
+
+// Where the image is in the backbuffer, the bars of a letterboxed one aren't interpolated
+void Sl_Inputs::SetInterpolationArea(IFGFeature* fg, const sl::ResourceTag& tag, uint64_t textureWidth,
+                                     uint32_t textureHeight, int frameIndex)
+{
+    if (SetBackbufferArea(fg, frameIndex))
+        return;
+
+    fg->SetInterpolationRect(tag.extent ? tag.extent.width : textureWidth,
+                             tag.extent ? tag.extent.height : textureHeight, frameIndex);
+
+    // A texture like the backbuffer has the image at the same place, otherwise it's not known
+    if (const auto size = BackbufferSize(fg); textureWidth == size.width && textureHeight == size.height)
+        fg->SetInterpolationPos(tag.extent.left, tag.extent.top, frameIndex);
+    else
+        fg->ClearInterpolationPos(frameIndex);
 }
 
 bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint32_t frameId)
@@ -413,8 +508,12 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
     if (!isVulkan)
         desc = d3dRes->GetDesc();
 
-    uint64_t width = tag.extent ? tag.extent.width : (isVulkan ? tag.resource->width : desc.Width);
-    uint32_t height = tag.extent ? tag.extent.height : (isVulkan ? tag.resource->height : desc.Height);
+    const uint64_t textureWidth = isVulkan ? tag.resource->width : desc.Width;
+    const uint32_t textureHeight = isVulkan ? tag.resource->height : desc.Height;
+    const uint64_t width = tag.extent ? tag.extent.width : textureWidth;
+    const uint32_t height = tag.extent ? tag.extent.height : textureHeight;
+    const uint32_t left = tag.extent ? tag.extent.left : 0;
+    const uint32_t top = tag.extent ? tag.extent.top : 0;
 
     if (type == FG_ResourceType::Velocity)
     {
@@ -422,19 +521,20 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
         mvsWidth = width;
         mvsHeight = height;
     }
+    else if (type == FG_ResourceType::Depth)
+    {
+        // For games that tag no hudless or UI
+        SetBackbufferArea(fgOutput, frameIndex);
+    }
     else if (type == FG_ResourceType::HudlessColor)
     {
-        fgOutput->SetInterpolationRect(width, height);
+        SetInterpolationArea(fgOutput, tag, textureWidth, textureHeight, frameIndex);
     }
     else if (type == FG_ResourceType::UIColor)
     {
         // Fallback size logic
-        UINT64 rectWidth = 0;
-        UINT rectHeight = 0;
-        fgOutput->GetInterpolationRect(rectWidth, rectHeight, _currentIndex);
-
-        if (rectWidth == 0)
-            fgOutput->SetInterpolationRect(width, height);
+        if (!fgOutput->IsUsingHudless(frameIndex))
+            SetInterpolationArea(fgOutput, tag, textureWidth, textureHeight, frameIndex);
     }
 
     if (isVulkan)
@@ -447,11 +547,16 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
         res.layout = (VkImageLayout) tag.resource->state;
         res.imageWidth = tag.resource->width;
         res.imageHeight = tag.resource->height;
+        res.left = left;
+        res.top = top;
         res.width = (uint32_t) width;
         res.height = height;
         res.cmdBuffer = (VkCommandBuffer) cmdBuffer;
         res.validity = validity;
         res.frameIndex = frameIndex;
+
+        if (type == FG_ResourceType::Distortion)
+            res.distortion = GetDistortionFormat(tag);
 
         state.currentVkFG->SetResource(&res);
     }
@@ -461,11 +566,16 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
         res.type = type.value();
         res.resource = d3dRes;
         res.cmdList = (ID3D12GraphicsCommandList*) cmdBuffer; // Critical for eOnlyValidNow
+        res.left = left;
+        res.top = top;
         res.width = width;
         res.height = height;
         res.state = (D3D12_RESOURCE_STATES) tag.resource->state;
         res.validity = validity;
         res.frameIndex = frameIndex;
+
+        if (type == FG_ResourceType::Distortion)
+            res.distortion = GetDistortionFormat(tag);
 
         state.currentFG->SetResource(&res);
     }
