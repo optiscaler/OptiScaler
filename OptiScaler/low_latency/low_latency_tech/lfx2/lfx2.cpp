@@ -388,8 +388,10 @@ void Context::update_estimates()
 
         for (auto [section, duration] : frame.inverse_throughputs())
         {
-            bandwidth_estimator.try_emplace(section, BETA)
-                .first->second.update((double) std::min(duration, MAX_FRAME_TIME));
+            auto& estimator = bandwidth_estimator.try_emplace(section, BETA).first->second;
+            // A hitch shouldn't hold back the frames after it, frames that stay slow raise the limit
+            auto limit = std::max((double) MAX_FRAME_TIME, 2. * estimator.get());
+            estimator.update(std::min((double) duration, limit));
         }
 
         reference_frame = std::move(frame);
