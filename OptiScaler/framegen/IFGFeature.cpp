@@ -399,6 +399,13 @@ void IFGFeature::FilloutReprojectionData(FilloutData& data, int fIndex)
     data.cameraNear = _cameraNear[fIndex];
     data.cameraFar = _cameraFar[fIndex];
 
+    // The far plane next to an infinite depth is only a placeholder
+    if (IsInfiniteDepth())
+    {
+        data.cameraNear = std::min(_cameraNear[fIndex], _cameraFar[fIndex]);
+        data.cameraFar = std::numeric_limits<float>::infinity();
+    }
+
     data.hasPrevCamera = _frameCount > 1;
     std::memcpy(data.cameraPrevUp, _cameraUp[previousIndex], 3 * sizeof(float));
     std::memcpy(data.cameraPrevRight, _cameraRight[previousIndex], 3 * sizeof(float));

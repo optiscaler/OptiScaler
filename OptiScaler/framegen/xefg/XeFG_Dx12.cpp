@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "XeFG_Dx12.h"
 
+#include <framegen/CameraProjection.h>
 #include <hudfix/Hudfix_Dx11.h>
 #include <hudfix/Hudfix_Dx12.h>
 
@@ -859,8 +860,8 @@ bool XeFG_Dx12::Dispatch()
         if (XMScalarNearEqual(_cameraNear[fIndex], _cameraFar[fIndex], 0.00001f))
             _cameraFar[fIndex]++;
 
-        auto projectionMatrix = XMMatrixPerspectiveFovLH(_cameraVFov[fIndex], _cameraAspectRatio[fIndex],
-                                                         _cameraNear[fIndex], _cameraFar[fIndex]);
+        auto projectionMatrix = CameraProjection::Perspective(_cameraVFov[fIndex], _cameraAspectRatio[fIndex],
+                                                              _cameraNear[fIndex], _cameraFar[fIndex], false);
         memcpy(constData.projectionMatrix, projectionMatrix.r, sizeof(projectionMatrix));
     }
     else

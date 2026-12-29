@@ -3,6 +3,19 @@
 #include <ffx_framegeneration.h>
 #include <d3d12.h>
 #include <proxies/FfxApi_Proxy.h>
+#include <shaders/region_convert/RegionConvert_Dx12.h>
+#include <shaders/region_convert/RegionConvert_Vk.h>
+
+struct Nvngx_FFX_Handle;
+
+// DLSSG inputs that can need a converted copy, FFX has no subrects for them
+enum class Nvngx_FFX_Input : uint32_t
+{
+    Depth,
+    Velocity,
+    Hudless,
+    Count
+};
 
 // FFX entry points and resource handling of one graphics API
 struct Nvngx_FFX_Api
@@ -14,25 +27,60 @@ struct Nvngx_FFX_Api
     PfnFfxDispatch Dispatch;
     ffxReturnCode_t (*QueryFgVersions)(void* device, std::vector<uint64_t>& ids, std::vector<const char*>& names);
     FfxApiResource (*GetResource)(NVSDK_NGX_Parameter* InParameters, const char* name, uint32_t state);
+
+    // State the caller's input is in, for the ones that aren't always in the same
+    uint32_t (*GetInputState)(void* cmdList, const char* name, const FfxApiResource& resource);
+
+    // The input converted to a texture of that size and FFX_API_SURFACE_FORMAT, without a resource when it failed.
+    // field is empty for RegionConvertMode::Copy
+    FfxApiResource (*Convert)(Nvngx_FFX_Handle* handle, void* cmdList, NVSDK_NGX_Parameter* InParameters,
+                              Nvngx_FFX_Input input, const char* name, const FfxApiResource& source,
+                              const char* fieldName, const FfxApiResource& field, const RegionConvertParams& params,
+                              FfxApiDimensions2D size, uint32_t format);
     void (*CopyTexture)(void* cmdList, const FfxApiResource* Destination, const FfxApiResource* Source);
 };
 
 struct ffxContext_wrap
 {
+    // Replaced ones count until their delayed destroy ran
+    static inline std::atomic_int alive = 0;
+
     ffxContext ctx = nullptr;
     PfnFfxDestroyContext destroy = nullptr;
+
+    ffxContext_wrap(PfnFfxDestroyContext InDestroy) : destroy(InDestroy) { alive++; }
+
+    ffxContext_wrap(const ffxContext_wrap&) = delete;
+    ffxContext_wrap& operator=(const ffxContext_wrap&) = delete;
 
     ~ffxContext_wrap()
     {
         // Delayed destroys can run while the process exits
-        if (!ctx || State::Instance().isShuttingDown)
-            return;
+        if (ctx && !State::Instance().isShuttingDown)
+        {
+            auto retCode = destroy(&ctx, nullptr);
 
-        auto retCode = destroy(&ctx, nullptr);
+            if (retCode != FFX_API_RETURN_OK)
+                LOG_WARN("Couldn't destroy FFX context");
+        }
 
-        if (retCode != FFX_API_RETURN_OK)
-            LOG_WARN("Could destroy FFX context");
+        alive--;
     }
+};
+
+// What an FFX context is made for, another one needs a new context
+struct Nvngx_FFX_Setup
+{
+    uint32_t flags = 0;
+    uint32_t displayWidth = 0;
+    uint32_t displayHeight = 0;
+    uint32_t maxRenderWidth = 0;
+    uint32_t maxRenderHeight = 0;
+    uint32_t backbufferFormat = 0;
+    uint32_t hudlessFormat = 0; // hudless format besides the backbuffer one, 0 for none
+    int fgIndex = 0;            // FFX FG version, FfxFGIndex
+
+    bool operator==(const Nvngx_FFX_Setup&) const = default;
 };
 
 struct Nvngx_FFX_Handle
@@ -41,14 +89,19 @@ struct Nvngx_FFX_Handle
     std::unique_ptr<ffxContext_wrap> fgContext {};
     ID3D12Device* device = nullptr; // DX12 only, holds a reference
     VkDevice vkDevice = VK_NULL_HANDLE;
+    VkPhysicalDevice vkPhysicalDevice = VK_NULL_HANDLE;
 
-    uint32_t swapchainWidth = 0;
-    uint32_t swapchainHeight = 0;
+    // Of the graphics API in use, made when first needed
+    std::unique_ptr<RegionConvert_Dx12> convertDx12[(size_t) Nvngx_FFX_Input::Count];
+    std::unique_ptr<RegionConvert_Vk> convertVk[(size_t) Nvngx_FFX_Input::Count];
+
+    Nvngx_FFX_Setup setup {};
     uint64_t lastFrameId = 0;
-    uint32_t backbufferFormat = 0;     // the format the context was made for
-    uint32_t hudlessFormat = 0;        // the context's hudless format besides the backbuffer one, 0 for none
-    uint32_t ignoredHudlessFormat = 0; // last logged hudless format FFX can't use
-    bool createFailed = false;
+    std::optional<double> lastEvaluate {}; // ms
+    bool historyLost = false;              // the frame before wasn't given to FFX
+    bool createFailed = false;             // with the current setup
+    int aliveAtFailure = 0;                // contexts there were then
+    std::string lastNote;                  // last logged problem with the inputs
 
     // for HDR
     bool hdrRangeSet = false;
@@ -164,5 +217,6 @@ class Nvngx_FFX : public IFGNvngx
 
     int getMaxFakeFramesCount() override { return 1; }
     bool readsExtraInputs() override { return false; }
+    bool readsDistortionField() override { return true; }
     FGNvngxReplacement getType() override { return FGNvngxReplacement::FFX; }
 };

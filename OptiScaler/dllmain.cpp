@@ -1511,6 +1511,9 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
     if (quirks & GameQuirk::ReleaseDlssMemoryWithFeature)
         stringQuirks.push_back("Release DLSS memory before Streamline shuts down");
 
+    if (quirks & GameQuirk::XeLLSleepInRenderSubmit)
+        stringQuirks.push_back("Send XeLL's render submit start after the sleep");
+
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
         spdlog::info("Quirk: {}", stringQuirk);
