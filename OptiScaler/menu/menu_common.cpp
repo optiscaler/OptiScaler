@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "menu_common.h"
+#include "menu_lang.h"
 #include "PresentRateMeter.h"
 #include <inputs/FG/XeFG_Inputs_Dx12.h>
 
@@ -535,29 +536,213 @@ static float MenuFontSize(float scale)
     return std::round(scale * fontSize);
 }
 
-// Called between frames, the theme can't change while the menu is drawn
-static void UpdateModernTheme()
+// Localization fallback font state shared by Classic (classicFont) and Modern (ModernTheme) themes
+struct MenuFontState
 {
-    if ((Config::Instance()->Theme.value_or_default() == MenuTheme::Modern) == modernTheme)
+    bool initialized = false;
+    bool syncedOnce = false;
+    bool useHQ = true;
+    float size = 14.0f;
+    std::wstring ttfPath;
+    bool modernBuilt = false;
+    bool wantedFallback = false;
+    bool coverageChecked = false;
+    std::vector<std::string> cachedFallbacks;
+    std::vector<std::string> classicFallbacks;
+    std::vector<std::string> modernFallbacks;
+    std::chrono::steady_clock::time_point nextScan { std::chrono::steady_clock::time_point::min() };
+};
+
+static MenuFontState gMenuFont;
+
+static bool HasImFontGlyph(uint32_t cp, void* user)
+{
+    auto* font = static_cast<ImFont*>(user);
+    return font != nullptr && cp <= 0xFFFFu && font->IsGlyphInFont(static_cast<ImWchar>(cp));
+}
+
+static bool IsReadableFontFile(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    return std::filesystem::is_regular_file(path, ec) && !ec && std::filesystem::file_size(path, ec) > 100 && !ec;
+}
+
+static ImFont* BuildClassicBaseFont(ImFontAtlas* atlas, bool useHQ, float size, const std::wstring& ttfPath)
+{
+    if (!useHQ)
+        return atlas->AddFontDefault();
+
+    if (!ttfPath.empty())
+    {
+        const std::filesystem::path customPath(ttfPath);
+        if (IsReadableFontFile(customPath))
+        {
+            ImFontConfig cfg;
+            cfg.Flags |= ImFontFlags_NoLoadError;
+            if (ImFont* f = atlas->AddFontFromFileTTF(wstring_to_string(customPath.wstring()).c_str(), size, &cfg))
+                return f;
+        }
+
+        LOG_WARN("Failed to load custom menu font '{}', falling back to bundled font", wstring_to_string(ttfPath));
+    }
+
+    ImFontConfig cfg;
+    return atlas->AddFontFromMemoryCompressedBase85TTF(hack_compressed_compressed_data_base85, size, &cfg);
+}
+
+// Called between frames; coordinates theme font switching and dynamic MergeMode fallback fonts
+static void UpdateMenuFont()
+{
+    auto config = Config::Instance();
+    const bool wantModern = config->Theme.value_or_default() == MenuTheme::Modern;
+    const bool themeChanged = wantModern != modernTheme;
+    const bool useHQ = config->UseHQFont.value_or_default();
+    const float configuredSize = config->FontSize.value_or_default();
+    const float targetSize = configuredSize > 0.0f ? configuredSize : 14.0f;
+    const std::wstring ttfPath = config->TTFFontPath.value_or(L"");
+
+    const bool classicBaseChanged = !gMenuFont.initialized || classicFont == nullptr || useHQ != gMenuFont.useHQ ||
+                                    std::abs(targetSize - gMenuFont.size) > 0.01f || ttfPath != gMenuFont.ttfPath;
+
+    if (gMenuFont.syncedOnce && !MenuCommon::IsVisible() && !themeChanged && (wantModern || !classicBaseChanged))
         return;
 
-    modernTheme = !modernTheme;
+    const bool langChanged = MenuLang::Sync();
+    const bool needFallback = MenuLang::NeedsFallbackFont();
 
-    auto& io = ImGui::GetIO();
-
-    if (modernTheme)
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<std::string> desiredFallbacks;
+    if (needFallback)
     {
-        EnsureDefaultFont();
-        classicFont = io.FontDefault;
-        io.FontDefault = ModernTheme::EnsureFonts(hack_compressed_compressed_data_base85);
+        const bool shouldScan = !gMenuFont.syncedOnce || langChanged || themeChanged ||
+                                needFallback != gMenuFont.wantedFallback || (!wantModern && classicBaseChanged) ||
+                                now >= gMenuFont.nextScan;
+        if (shouldScan)
+        {
+            desiredFallbacks = MenuLang::ResolveFallbackFontPaths();
+            gMenuFont.cachedFallbacks = desiredFallbacks;
+            gMenuFont.nextScan = now + std::chrono::milliseconds(2000);
+        }
+        else
+        {
+            desiredFallbacks = gMenuFont.cachedFallbacks;
+        }
     }
     else
     {
-        io.FontDefault = classicFont;
+        gMenuFont.cachedFallbacks.clear();
+        gMenuFont.nextScan = std::chrono::steady_clock::time_point::min();
     }
 
-    MenuCommon::ApplyThemeStyle();
-    lastMenuScale = 0.0f; // Sizes are set when the scale changes
+    gMenuFont.syncedOnce = true;
+    gMenuFont.wantedFallback = needFallback;
+
+    auto& io = ImGui::GetIO();
+    bool fontRebuilt = false;
+
+    if (wantModern)
+    {
+        const bool needModernRebuild = !gMenuFont.modernBuilt || desiredFallbacks != gMenuFont.modernFallbacks;
+        if (themeChanged)
+            modernTheme = true;
+
+        if (needModernRebuild)
+        {
+            std::vector<const char*> ptrs;
+            ptrs.reserve(desiredFallbacks.size());
+            for (const auto& path : desiredFallbacks)
+                ptrs.push_back(path.c_str());
+
+            const char* const* pathData = ptrs.empty() ? nullptr : ptrs.data();
+            const int pathCount = static_cast<int>(ptrs.size());
+            ImFont* modernFont =
+                gMenuFont.modernBuilt
+                    ? ModernTheme::RebuildFonts(hack_compressed_compressed_data_base85, pathData, pathCount)
+                    : ModernTheme::EnsureFonts(hack_compressed_compressed_data_base85, pathData, pathCount);
+
+            if (modernFont != nullptr)
+            {
+                io.FontDefault = modernFont;
+                gMenuFont.modernBuilt = true;
+                gMenuFont.modernFallbacks = desiredFallbacks;
+                fontRebuilt = true;
+            }
+        }
+        else if (themeChanged)
+        {
+            io.FontDefault = ModernTheme::EnsureFonts(hack_compressed_compressed_data_base85);
+        }
+
+        if (themeChanged)
+        {
+            MenuCommon::ApplyThemeStyle();
+            lastMenuScale = 0.0f; // Sizes are set when the scale changes
+        }
+    }
+    else
+    {
+        if (themeChanged)
+        {
+            modernTheme = false;
+            if (classicFont != nullptr)
+                io.FontDefault = classicFont;
+            MenuCommon::ApplyThemeStyle();
+            lastMenuScale = 0.0f; // Sizes are set when the scale changes
+        }
+
+        const bool fallbacksChanged = desiredFallbacks != gMenuFont.classicFallbacks;
+        if (classicBaseChanged || fallbacksChanged)
+        {
+            ImFont* oldClassic = classicFont;
+            if (oldClassic == nullptr && !gMenuFont.modernBuilt && io.FontDefault != nullptr &&
+                io.FontDefault != gOverlayFont)
+            {
+                oldClassic = io.FontDefault;
+            }
+
+            ImFont* newClassic = BuildClassicBaseFont(io.Fonts, useHQ, targetSize, ttfPath);
+            if (newClassic != nullptr)
+            {
+                const float mergeSize = useHQ ? targetSize : 13.0f;
+                for (const auto& utf8Path : desiredFallbacks)
+                {
+                    ImFontConfig fbCfg;
+                    fbCfg.MergeMode = true;
+                    fbCfg.Flags |= ImFontFlags_NoLoadError;
+                    fbCfg.DstFont = newClassic;
+
+                    if (io.Fonts->AddFontFromFileTTF(utf8Path.c_str(), mergeSize, &fbCfg) == nullptr)
+                        LOG_WARN("Failed to load menu fallback font: {}", utf8Path);
+                }
+
+                fontSize = targetSize;
+                classicFont = newClassic;
+                gMenuFont.initialized = true;
+                gMenuFont.useHQ = useHQ;
+                gMenuFont.size = targetSize;
+                gMenuFont.ttfPath = ttfPath;
+                gMenuFont.classicFallbacks = desiredFallbacks;
+                fontRebuilt = true;
+
+                // Set FontDefault before removing the old font so ImFontAtlasBuildNotifySetFont transitions cleanly.
+                io.FontDefault = newClassic;
+                if (oldClassic != nullptr && oldClassic != newClassic)
+                    io.Fonts->RemoveFont(oldClassic);
+            }
+        }
+    }
+
+    if (langChanged || fontRebuilt || themeChanged || !gMenuFont.coverageChecked)
+    {
+        ImFont* activeFont = (modernTheme && gMenuFont.modernBuilt)
+                                 ? ModernTheme::EnsureFonts(hack_compressed_compressed_data_base85)
+                                 : classicFont;
+        if (activeFont == nullptr)
+            activeFont = io.FontDefault;
+
+        MenuLang::UpdateFontCoverage(&HasImFontGlyph, activeFont);
+        gMenuFont.coverageChecked = true;
+    }
 }
 
 static void UpdateOverlayFont()
@@ -661,10 +846,19 @@ struct FlagDefinition
 
 inline std::string StrFmt(const char* fmt, ...)
 {
+    if (fmt == nullptr)
+        return {};
+
+    // Formats containing ##/### carry ImGui widget IDs; let ImGui hooks translate the display prefix while keeping IDs.
+    if (std::string_view(fmt).find("##") == std::string_view::npos)
+        fmt = MenuLang::TranslateFormat(fmt, nullptr);
+
     va_list args;
     va_start(args, fmt);
     int len = std::vsnprintf(nullptr, 0, fmt, args);
     va_end(args);
+    if (len <= 0)
+        return {};
     std::string out(len, '\0');
     va_start(args, fmt);
     std::vsnprintf(out.data(), len + 1, fmt, args);
@@ -942,10 +1136,10 @@ void MenuCommon::UpdateManualInput(HWND targetHwnd)
 
 void MenuCommon::ShowTooltip(const char* tip)
 {
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    if (tip != nullptr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
     {
         ImGui::BeginTooltip();
-        ImGui::Text(tip);
+        ImGui::TextUnformatted(tip);
         ImGui::EndTooltip();
     }
 }
@@ -959,14 +1153,17 @@ bool MenuCommon::ConfigCheckbox(const char* label, TOption& option, const char* 
     if (changed)
         option = value;
 
-    if (tip != nullptr)
+    if (tip != nullptr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
     {
+        ImGui::BeginTooltip();
+        ImGui::TextUnformatted(tip);
         if (needsRestart)
-            ShowTooltip((std::string(tip) + "\n\nAfter changing this option, please Save Settings.\n"
-                                            "It will be applied on next launch.")
-                            .c_str());
-        else
-            ShowTooltip(tip);
+        {
+            ImGui::Spacing();
+            ImGui::TextUnformatted("After changing this option, please Save Settings.\n"
+                                   "It will be applied on next launch.");
+        }
+        ImGui::EndTooltip();
     }
 
     return changed;
@@ -2905,8 +3102,8 @@ void MenuCommon::BeginMenuFrameIfNeeded(RenderMenuContext& ctx)
         OptiInput::FeedImGui(_isVisible);
 
         MenuHdrCheck(io);
+        UpdateMenuFont();
         UpdateOverlayFont();
-        UpdateModernTheme();
         ImGui::NewFrame();
 
         newFrame = true;
@@ -3093,6 +3290,7 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
     // If Fps overlay is visible
     if (config->ShowFps.value_or_default())
     {
+        MenuLang::ScopedSuspend suspendLang;
         bool stylePushed = false;
 
         const static auto defaultStyle = ImGuiStyle();
@@ -9543,6 +9741,11 @@ void MenuCommon::RenderFpsOverlaySettings(RenderMenuContext& ctx)
                                : 0;
         auto scaleText = currentIndex == 0 ? StrFmt("Same as menu (%.1f)", ctx.menuResScale)
                                            : StrFmt("%.1f", 0.4f + currentIndex / 10.0f);
+        if (currentIndex == 0)
+        {
+            for (size_t p = 0; (p = scaleText.find('%', p)) != std::string::npos; p += 2)
+                scaleText.insert(p, 1, '%');
+        }
 
         if (ImGui::SliderInt("Scale", &currentIndex, 0, 26, scaleText.c_str(), ImGuiSliderFlags_ClampOnInput))
         {
@@ -10287,13 +10490,14 @@ void MenuCommon::RenderPresentModeSettings(RenderMenuContext& ctx)
     // Dimmed tag in the combo itself, left of its arrow
     if (copyStatus.has_value())
     {
-        const char* tag = "Copy";
+        const char* tagEnd = nullptr;
+        const char* tag = MenuLang::TranslateDisplay("Copy", nullptr, &tagEnd);
         auto& style = ImGui::GetStyle();
 
         const ImVec2 tagPos(comboPos.x + comboWidth - ImGui::GetFrameHeight() - style.FramePadding.x -
-                                ImGui::CalcTextSize(tag).x,
+                                ImGui::CalcTextSize("Copy").x,
                             comboPos.y + style.FramePadding.y);
-        comboDrawList->AddText(tagPos, ImGui::GetColorU32(ImGuiCol_TextDisabled), tag);
+        comboDrawList->AddText(tagPos, ImGui::GetColorU32(ImGuiCol_TextDisabled), tag, tagEnd);
     }
 
     if (comboOpen)
@@ -10578,6 +10782,69 @@ void MenuCommon::RenderMenuScaleSettings(RenderMenuContext& ctx)
     auto config = ctx.config;
     auto& menuResScale = ctx.menuResScale;
 
+    auto renderLanguage = [&]()
+    {
+        if (!MenuLang::HasLanguagePacks())
+            return;
+
+        const auto& languages = MenuLang::ListLanguages();
+        const std::string& currentLang = MenuLang::CurrentLanguage();
+        ImFont* activeFont = ImGui::GetFont();
+
+        auto entryLabel = [activeFont](const MenuLang::LangEntry& entry) -> const char*
+        {
+            return (entry.hasNonAscii && !entry.id.empty() &&
+                    !MenuLang::CanFontDisplayText(entry.display, &HasImFontGlyph, activeFont))
+                       ? entry.id.c_str()
+                       : entry.display.c_str();
+        };
+
+        size_t selectedIndex = 0;
+        for (size_t i = 0; i < languages.size(); ++i)
+        {
+            if (_stricmp(languages[i].id.c_str(), currentLang.c_str()) == 0)
+            {
+                selectedIndex = i;
+                break;
+            }
+        }
+
+        const char* previewLabel = languages.empty() ? "English" : entryLabel(languages[selectedIndex]);
+
+        ImGui::PushItemWidth(180.0f * menuResScale);
+        if (ImGui::BeginCombo("Language", previewLabel))
+        {
+            MenuLang::ScopedSuspend suspendLang;
+            for (size_t i = 0; i < languages.size(); ++i)
+            {
+                const bool isSelected = (i == selectedIndex);
+                ImGui::PushID(static_cast<int>(i));
+                if (ImGui::Selectable(entryLabel(languages[i]), isSelected))
+                {
+                    if (languages[i].id.empty())
+                        config->Language.reset();
+                    else
+                        config->Language = languages[i].id;
+                }
+                if (isSelected)
+                    ImGui::SetItemDefaultFocus();
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::PopItemWidth();
+
+        ShowTooltip("Language files from lang\\<name>.txt. Changes apply immediately and reload when edited.");
+
+        if (MenuLang::IsSuspendedDueToFont())
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, StatusWarn());
+            ImGui::TextWrapped("No font with glyphs for this language was found in lang\\fonts\\ or Windows Fonts; "
+                               "showing English instead.");
+            ImGui::PopStyleColor();
+        }
+    };
+
     SectionTitle("Menu");
 
     ImGui::PushItemWidth(100.0f * menuResScale);
@@ -10597,10 +10864,12 @@ void MenuCommon::RenderMenuScaleSettings(RenderMenuContext& ctx)
         }
 
         ImGui::PopItemWidth();
+        renderLanguage();
         return;
     }
 
-    auto autoText = config->MenuScale.has_value() ? "Auto" : StrFmt("Auto (%3.1f)", menuResScale);
+    const std::string autoText = config->MenuScale.has_value() ? "Auto" : StrFmt("Auto (%3.1f)", menuResScale);
+    const std::string autoSelectable = autoText + "###MenuScaleAuto";
     // clang-format off
     const char* uiScales[] = { autoText.c_str(), "0.5", "0.6", "0.7", "0.8", "0.9", "1.0", "1.1",
                                "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "2.0" };
@@ -10612,7 +10881,7 @@ void MenuCommon::RenderMenuScaleSettings(RenderMenuContext& ctx)
     {
         for (int n = 0; n < std::size(uiScales); n++)
         {
-            if (ImGui::Selectable(uiScales[n], (_selectedScale == n)))
+            if (ImGui::Selectable(n == 0 ? autoSelectable.c_str() : uiScales[n], (_selectedScale == n)))
             {
                 _selectedScale = n;
 
@@ -10627,6 +10896,7 @@ void MenuCommon::RenderMenuScaleSettings(RenderMenuContext& ctx)
     }
 
     ImGui::PopItemWidth();
+    renderLanguage();
 }
 
 static const char* ApiName(API api)
@@ -11454,7 +11724,7 @@ void MenuCommon::RenderMainMenuTabs(RenderMenuContext& ctx)
             if (i >= builtinTabCount)
             {
                 const auto& pluginTab = pluginTabs[i - builtinTabCount];
-                items.push_back({ pluginTab.name.c_str(), pluginTab.description.c_str() });
+                items.push_back({ pluginTab.name.c_str(), pluginTab.description.c_str(), false });
             }
             else
             {
@@ -11521,6 +11791,7 @@ void MenuCommon::RenderMainMenuTabs(RenderMenuContext& ctx)
             if (pluginTab && !pluginTabs[i - builtinTabCount].description.empty() &&
                 ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             {
+                MenuLang::ScopedSuspend suspendLang;
                 ImGui::BeginTooltip();
                 ImGui::TextUnformatted(pluginTabs[i - builtinTabCount].description.c_str());
                 ImGui::EndTooltip();
@@ -11534,12 +11805,16 @@ void MenuCommon::RenderMainMenuTabs(RenderMenuContext& ctx)
             const char* label = pluginTab                         ? pluginTabs[i - builtinTabCount].name.c_str()
                                 : tabs[i].displayLabel != nullptr ? tabs[i].displayLabel(ctx)
                                                                   : tabs[i].label;
+            const char* drawLabel = label;
+            const char* drawLabelEnd = nullptr;
+            if (!pluginTab)
+                drawLabel = MenuLang::TranslateDisplay(label, nullptr, &drawLabelEnd);
 
             // Long plugin names are cut at the edge of the sidebar
             drawList->PushClipRect(rectMin, rectMax, true);
             drawList->AddText(
                 ImVec2(rectMin.x + 6.0f * menuResScale, rectMin.y + (tabHeight - ImGui::GetTextLineHeight()) * 0.5f),
-                ImGui::GetColorU32(ImGuiCol_Text), label);
+                ImGui::GetColorU32(ImGuiCol_Text), drawLabel, drawLabelEnd);
             drawList->PopClipRect();
         }
 
@@ -12193,8 +12468,13 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
                          state.gameName.empty() ? state.gameExe.c_str() : state.gameName.c_str());
 
     bool menuOpen = true;
+    bool menuWindowOpen = false;
+    {
+        MenuLang::ScopedSuspend suspendLang;
+        menuWindowOpen = ImGui::Begin(windowTitle.c_str(), modernTheme ? &menuOpen : NULL, mainFlags);
+    }
 
-    if (ImGui::Begin(windowTitle.c_str(), modernTheme ? &menuOpen : NULL, mainFlags))
+    if (menuWindowOpen)
     {
         if (modernTheme)
         {
@@ -12441,28 +12721,25 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
         }
     }
 
+    MenuLang::InstallImGuiHooks();
+    gMenuFont = {};
+
+    const float configuredFontSize = Config::Instance()->FontSize.value_or_default();
+    fontSize = configuredFontSize > 0.0f ? configuredFontSize : 14.0f;
+
     if (io.Fonts->Fonts.empty() && Config::Instance()->UseHQFont.value_or_default())
     {
         ImFontAtlas* atlas = io.Fonts;
         atlas->Clear();
 
-        // This automatically becomes the next default font
-        ImFontConfig fontConfig;
+        const std::wstring ttfPath = Config::Instance()->TTFFontPath.value_or(L"");
+        io.FontDefault = BuildClassicBaseFont(atlas, true, fontSize, ttfPath);
 
-        if (Config::Instance()->FontSize.has_value())
-            fontSize = Config::Instance()->FontSize.value();
-
-        if (Config::Instance()->TTFFontPath.has_value())
-        {
-            io.FontDefault =
-                atlas->AddFontFromFileTTF(wstring_to_string(Config::Instance()->TTFFontPath.value()).c_str(), fontSize,
-                                          &fontConfig, io.Fonts->GetGlyphRangesDefault());
-        }
-        else
-        {
-            io.FontDefault = atlas->AddFontFromMemoryCompressedBase85TTF(hack_compressed_compressed_data_base85,
-                                                                         fontSize, &fontConfig);
-        }
+        classicFont = io.FontDefault;
+        gMenuFont.initialized = (classicFont != nullptr);
+        gMenuFont.useHQ = true;
+        gMenuFont.size = fontSize;
+        gMenuFont.ttfPath = ttfPath;
     }
 
     if (!Config::Instance()->OverlayMenu.value_or_default())
@@ -12487,6 +12764,8 @@ void MenuCommon::Shutdown()
     if (!MenuCommon::_isInited)
         return;
 
+    MenuLang::UninstallImGuiHooks();
+
     if (!_isUWP)
         ImGui_ImplWin32_Shutdown();
     else
@@ -12497,6 +12776,7 @@ void MenuCommon::Shutdown()
     // Applied again on the first frame of the next context
     modernTheme = false;
     classicFont = nullptr;
+    gMenuFont = {};
     ModernTheme::ForgetFonts();
 
     // The font was in the destroyed context's atlas

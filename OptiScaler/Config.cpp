@@ -558,6 +558,7 @@ bool Config::Reload(std::filesystem::path iniPath)
                 MenuBlurStrength.set_from_config(std::clamp(setting.value(), 0.0f, 4.0f));
             CustomTabEnabled.set_from_config(readBool("Menu", "CustomTabEnabled"));
             CustomTabCards.set_from_config(readString("Menu", "CustomTabCards"));
+            Language.set_from_config(readString("Menu", "Language"));
         }
 
         // Hooks
@@ -1944,6 +1945,7 @@ bool Config::SaveIni()
         ini.SetValue("Menu", "BlurStrength", GetFloatValue(Instance()->MenuBlurStrength.value_for_config()).c_str());
         ini.SetValue("Menu", "CustomTabEnabled", GetBoolValue(Instance()->CustomTabEnabled.value_for_config()).c_str());
         ini.SetValue("Menu", "CustomTabCards", Instance()->CustomTabCards.value_for_config_or("auto").c_str());
+        ini.SetValue("Menu", "Language", Instance()->Language.value_for_config_or("auto").c_str());
     }
 
     // Hooks
