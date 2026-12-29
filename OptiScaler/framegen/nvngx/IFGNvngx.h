@@ -53,6 +53,9 @@ class IFGNvngx
     // to copy them for one that doesn't
     virtual bool readsExtraInputs() { return true; }
 
+    // The same for BidirectionalDistortionField alone, for a provider that reads only that one of them
+    virtual bool readsDistortionField() { return readsExtraInputs(); }
+
     // Whether the provider fills the DLSSG outputs on D3D12 with a command list of its own, which runs after the one
     // the evaluate got. What is recorded into that one after the evaluate can't read or change the outputs then
     virtual bool dx12OutputsWrittenLater() { return false; }

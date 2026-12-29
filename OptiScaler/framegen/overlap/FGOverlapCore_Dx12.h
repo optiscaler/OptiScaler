@@ -67,6 +67,7 @@ class FGOverlapCore_Dx12
         bool supportsCaptureList = false;
         bool outputsWrittenLater = false;
         bool readsExtraInputs = true;
+        bool readsDistortionField = true;
         bool handleMoved = false;  // BeginEvaluate moved the handle to another provider in this evaluate
         bool countLimited = false; // LimitFrameCount gives the provider fewer frames than the caller asks for
         bool reprojection = false; // NvngxReprojection_Dx12::Enabled()

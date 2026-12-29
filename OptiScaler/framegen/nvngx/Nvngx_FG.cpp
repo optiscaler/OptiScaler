@@ -2297,6 +2297,7 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
           .supportsCaptureList = entry->provider->supportsCaptureList(),
           .outputsWrittenLater = entry->provider->dx12OutputsWrittenLater(),
           .readsExtraInputs = entry->provider->readsExtraInputs(),
+          .readsDistortionField = entry->provider->readsDistortionField(),
           .handleMoved = moved,
           .countLimited = !entry->IsNative() && maxFrames > 0 && (int64_t) frameCount > (int64_t) maxFrames,
           .reprojection = NvngxReprojection_Dx12::Enabled(),
@@ -2320,6 +2321,13 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
             ID3D12Resource* hudlessResource = nullptr;
             InParameters->Get("DLSSG.HUDLess", &hudlessResource);
             auto hudlessState = D3D12_RESOURCE_STATE_COPY_DEST;
+
+            // An image tagged as valid until present comes in the game's state
+            if (hudlessResource != nullptr && inputsList != nullptr)
+            {
+                hudlessState = FGOverlap::CurrentHost()->SourceState("DLSSG.HUDLess", hudlessResource,
+                                                                     inputsList->GetType(), inputsList != InCmdList);
+            }
 
             // The copy runs on this list, its objects must be from the same device
             Microsoft::WRL::ComPtr<ID3D12Device> device;

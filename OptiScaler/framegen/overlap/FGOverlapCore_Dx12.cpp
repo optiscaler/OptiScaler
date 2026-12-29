@@ -25,6 +25,10 @@ constexpr const char* GenericInputs[] = {
 // The inputs from here on are only copied for providers that read them (IFGNvngx::readsExtraInputs)
 constexpr size_t FirstExtraInput = 4;
 
+// Copied for providers that read it, whether they read the other extra ones or not (IFGNvngx::readsDistortionField)
+constexpr size_t DistortionInput = 7;
+static_assert(std::string_view(GenericInputs[DistortionInput]) == "DLSSG.BidirectionalDistortionField");
+
 constexpr size_t InputCount = std::size(GenericInputs);
 constexpr uint32_t Slots = FGOverlapCore_Dx12::GenericSlots;
 
@@ -237,7 +241,7 @@ bool EnsureCopy(ID3D12Device* device, ID3D12Resource* source, D3D12_RESOURCE_STA
 // The generic capture of the set into list, the host's capture list or evaluate 1's own: every input of the parameters
 // into the next slot's copies
 bool Snapshot(FeatureState& state, ID3D12GraphicsCommandList* list, bool onCaptureList, bool extraInputs,
-              NVSDK_NGX_Parameter* parameters, const IFGOverlapHost* host, std::string& error)
+              bool distortionField, NVSDK_NGX_Parameter* parameters, const IFGOverlapHost* host, std::string& error)
 {
     Microsoft::WRL::ComPtr<ID3D12Device> device;
 
@@ -268,8 +272,11 @@ bool Snapshot(FeatureState& state, ID3D12GraphicsCommandList* list, bool onCaptu
     ID3D12Resource* substitutes[InputCount] {};
 
     // DropDisabledInputs ran already, what's left is read
-    for (size_t i = 0; i < (extraInputs ? InputCount : FirstExtraInput); i++)
+    for (size_t i = 0; i < InputCount; i++)
     {
+        if (i == DistortionInput ? !distortionField : (i >= FirstExtraInput && !extraInputs))
+            continue;
+
         ID3D12Resource* source = nullptr;
 
         if (parameters->Get(GenericInputs[i], &source) != NVSDK_NGX_Result_Success || source == nullptr)
@@ -401,6 +408,7 @@ struct FGOverlapCore_Dx12::Evaluate::Impl
 
     ID3D12GraphicsCommandList* captureList = nullptr;
     bool extraInputs = true;
+    bool distortionField = true;
     bool wantsReset = false;
 
     // The caller's parameters while the provider has the copies
@@ -472,6 +480,7 @@ FGOverlapCore_Dx12::Evaluate::Evaluate(ID3D12GraphicsCommandList* cmdList, const
         impl->tier = PickTier(conditions, impl->reason);
         impl->providerName = conditions.providerName;
         impl->extraInputs = conditions.readsExtraInputs;
+        impl->distortionField = conditions.readsDistortionField;
 
         state->setId = ++lastSetId;
         state->count = impl->count;
@@ -540,8 +549,8 @@ void FGOverlapCore_Dx12::Evaluate::BeforeProvider()
     {
         std::string error;
 
-        if (!Snapshot(state, InputsList(), impl.captureList != nullptr, impl.extraInputs, impl.parameters, impl.host,
-                      error))
+        if (!Snapshot(state, InputsList(), impl.captureList != nullptr, impl.extraInputs, impl.distortionField,
+                      impl.parameters, impl.host, error))
         {
             impl.tier = FGOverlapTier::None;
             impl.reason = std::format("the generic capture failed: {}", error);
