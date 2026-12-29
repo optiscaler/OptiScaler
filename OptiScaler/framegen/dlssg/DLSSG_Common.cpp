@@ -3,6 +3,7 @@
 #include "DLSSG_Common.h"
 
 #include <hooks/Reflex_Hooks.h>
+#include <framegen/CameraProjection.h>
 #include <framegen/IFGFeature_Dx12.h>
 #include <framegen/nvngx/Nvngx_FG.h>
 #include <framegen/overlap/FGOverlapStreamlineHost_Dx12.h>
@@ -286,8 +287,8 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
 
         float vFov = _cameraVFov[fIndex];
 
-        // XMMatrixPerspectiveFovRH will fail if input values are incorrect
-        if (cameraNear > 0.f && std::isfinite(cameraFar) && !XMScalarNearEqual(vFov, 0.0f, 0.00001f) &&
+        // Can't be built from invalid values
+        if (cameraNear > 0.f && std::isfinite(cameraNear) && !XMScalarNearEqual(vFov, 0.0f, 0.00001f) &&
             !XMScalarNearEqual(_cameraAspectRatio[fIndex], 0.0f, 0.00001f))
         {
             if (XMScalarNearEqual(cameraNear, cameraFar, 0.00001f))
@@ -299,7 +300,7 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
             auto projectionFar = IsInvertedDepth() ? cameraNear : cameraFar;
 
             cameraViewToClip =
-                XMMatrixPerspectiveFovRH(vFov, _cameraAspectRatio[fIndex], projectionNear, projectionFar);
+                CameraProjection::Perspective(vFov, _cameraAspectRatio[fIndex], projectionNear, projectionFar, true);
             clipToCameraView = XMMatrixInverse(nullptr, cameraViewToClip);
         }
         else
@@ -338,9 +339,8 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
     constData.motionVectorsDilated = IsLowResMV() ? sl::Boolean::eFalse : sl::Boolean::eTrue;
     constData.motionVectorsJittered = IsJitteredMVs() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 
-    // Real DLSSG gets what it would get from the game directly. The rebuilt projection doesn't always match the depth,
-    // Unreal's near and far aren't the ones it renders with. The nvngx replacements keep the rebuilt one, they read
-    // near and far out of it.
+    // Real DLSSG gets what it would get from the game directly. The nvngx replacements keep the rebuilt projection,
+    // they read near and far out of it and not all of them can do that with every game's.
     if (gameConstants != nullptr && State::Instance().activeFgNvngx == FGNvngxReplacement::None)
     {
         const auto cameraPos = constData.cameraPos;

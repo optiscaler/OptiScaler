@@ -2,6 +2,7 @@
 #include "FlipMeterFG_Dx12.h"
 #include "FlipMeterSwapChain.h"
 
+#include <framegen/CameraProjection.h>
 #include <framegen/nvngx/Nvngx_FG.h>
 #include <framegen/nvngx/NvngxReprojection_Dx12.h>
 #include <framegen/overlap/FGOverlapFlipMeterHost_Dx12.h>
@@ -580,15 +581,16 @@ void FlipMeterFG_Dx12::SetFrameParameters(int fIndex, ID3D12Resource* backbuffer
     memset(_cameraViewToClip, 0, sizeof(_cameraViewToClip));
     memset(_clipToCameraView, 0, sizeof(_clipToCameraView));
 
-    // XMMatrixPerspectiveFovRH fails on invalid values, the replacements fall back to near, far and FOV without it
-    if (cameraNear > 0.0f && std::isfinite(cameraFar) && !XMScalarNearEqual(vFov, 0.0f, 0.00001f) &&
+    // Can't be built from invalid values, the replacements fall back to near, far and FOV without it
+    if (cameraNear > 0.0f && std::isfinite(cameraNear) && !XMScalarNearEqual(vFov, 0.0f, 0.00001f) &&
         !XMScalarNearEqual(aspectRatio, 0.0f, 0.00001f))
     {
         const float matrixFar = XMScalarNearEqual(cameraNear, cameraFar, 0.00001f) ? cameraFar + 1.0f : cameraFar;
 
         // A reverse-Z projection for inverted depth, replacements read near and far back out of it
-        const auto viewToClip = XMMatrixPerspectiveFovRH(vFov, aspectRatio, IsInvertedDepth() ? matrixFar : cameraNear,
-                                                         IsInvertedDepth() ? cameraNear : matrixFar);
+        const auto viewToClip =
+            CameraProjection::Perspective(vFov, aspectRatio, IsInvertedDepth() ? matrixFar : cameraNear,
+                                          IsInvertedDepth() ? cameraNear : matrixFar, true);
 
         XMStoreFloat4x4((XMFLOAT4X4*) _cameraViewToClip, viewToClip);
         XMStoreFloat4x4((XMFLOAT4X4*) _clipToCameraView, XMMatrixInverse(nullptr, viewToClip));

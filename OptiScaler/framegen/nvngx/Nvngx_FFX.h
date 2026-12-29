@@ -78,6 +78,7 @@ struct Nvngx_FFX_Setup
     uint32_t maxRenderHeight = 0;
     uint32_t backbufferFormat = 0;
     uint32_t hudlessFormat = 0; // hudless format besides the backbuffer one, 0 for none
+    int fgIndex = 0;            // FFX FG version, FfxFGIndex
 
     bool operator==(const Nvngx_FFX_Setup&) const = default;
 };

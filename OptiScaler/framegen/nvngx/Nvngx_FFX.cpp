@@ -10,6 +10,7 @@
 #include <numbers>
 #include <misc/IdentifyGpu.h>
 #include <hooks/Vulkan_Hooks.h>
+#include <framegen/CameraProjection.h>
 #include <framegen/ffx/FSRFG_Vk.h>
 #include <fsr4/FSR4DriverProviderVk.h>
 #include <framegen/overlap/FGOverlap.h>
@@ -688,78 +689,21 @@ static uint32_t GetHudlessTargetFormat(int precisionGroup)
     }
 }
 
-struct CameraFrustum
+static CameraFrustum GetFrustum(NVSDK_NGX_Parameter* InParameters)
 {
-    float nearPlane = 0.0f;
-    float farPlane = 0.0f;
-    float verticalFov = 0.0f;
-    bool infinite = false;
-};
+    using CameraProjection::IsSet;
 
-// Values the game left unset come as 0 or FLT_MAX
-static bool IsSet(float value) { return std::isfinite(value) && value > 0.0f && value < 1.0e30f; }
+    CameraFrustum frustum {};
 
-// Past this the depth has no precision left to tell the far plane from an infinite one
-static constexpr float InfiniteFarRatio = 1.0e6f;
-
-static bool GetFrustumFromProjection(NVSDK_NGX_Parameter* InParameters, bool depthInverted, CameraFrustum& frustum)
-{
     uint32_t orthographic = 0;
     InParameters->Get("DLSSG.OrthoProjection", &orthographic);
 
     void* viewToClip = nullptr;
+    InParameters->Get("DLSSG.CameraViewToClip", &viewToClip);
 
-    if (orthographic != 0 || InParameters->Get("DLSSG.CameraViewToClip", &viewToClip) != NVSDK_NGX_Result_Success ||
-        viewToClip == nullptr)
-    {
-        return false;
-    }
-
-    // a 0 0 0
-    // 0 b 0 0
-    // 0 0 c e
-    // 0 0 d 0
-    float m[4][4];
-    memcpy(m, viewToClip, sizeof(m));
-
-    const double b = m[1][1];
-    const double c = m[2][2];
-    const double d = m[3][2];
-    const double e = m[2][3];
-
-    // Also turns down the empty and identity matrices of RTX Remix games
-    if (std::abs(e) != 1.0 || m[3][3] != 0.0f || !std::isfinite(b) || b == 0.0 || !std::isfinite(c) ||
-        !std::isfinite(d) || d == 0.0)
-    {
-        return false;
-    }
-
-    // Distances at which the depth is 0 and 1, an infinite plane is where the division fails
-    const double atZero = c != 0.0 ? -d / (c * e) : INFINITY;
-    const double atOne = (1.0 - c * e) != 0.0 ? d / (1.0 - c * e) : INFINITY;
-
-    const double nearPlane = depthInverted ? atOne : atZero;
-    const double farPlane = depthInverted ? atZero : atOne;
-
-    // Not the case when the matrix doesn't match the depth
-    if (!IsSet((float) nearPlane))
-        return false;
-
-    frustum.nearPlane = (float) nearPlane;
-    frustum.infinite = !std::isfinite(farPlane) || farPlane <= 0.0 || farPlane > nearPlane * InfiniteFarRatio;
-    frustum.farPlane = frustum.infinite ? 0.0f : (float) farPlane;
-    frustum.verticalFov = (float) (2.0 * std::atan(1.0 / std::abs(b)));
-
-    return frustum.infinite || farPlane > nearPlane;
-}
-
-static CameraFrustum GetFrustum(NVSDK_NGX_Parameter* InParameters, bool depthInverted)
-{
-    CameraFrustum frustum {};
-
-    // The projection is what the game renders with. The separate values are of no use to DLSSG and often wrong:
-    // Unreal's near and far aren't the ones of its projection, and its FOV is the horizontal one
-    if (!GetFrustumFromProjection(InParameters, depthInverted, frustum))
+    // The projection is what the game renders with, the separate values don't have to match it. Unreal's near and far
+    // are settings of its Streamline plugin, and its FOV can be the horizontal one.
+    if (orthographic != 0 || viewToClip == nullptr || !CameraProjection::GetFrustum(viewToClip, frustum))
     {
         InParameters->Get("DLSSG.CameraNear", &frustum.nearPlane);
         InParameters->Get("DLSSG.CameraFar", &frustum.farPlane);
@@ -780,13 +724,12 @@ static CameraFrustum GetFrustum(NVSDK_NGX_Parameter* InParameters, bool depthInv
         if (!IsSet(frustum.nearPlane))
             frustum.nearPlane = 0.1f;
 
-        frustum.infinite =
-            !IsSet(frustum.farPlane) || (double) frustum.farPlane > (double) frustum.nearPlane * InfiniteFarRatio;
+        if (!IsSet(frustum.farPlane) ||
+            (double) frustum.farPlane > (double) frustum.nearPlane * CameraProjection::InfiniteFarRatio)
+        {
+            frustum.farPlane = std::numeric_limits<float>::infinity();
+        }
     }
-
-    // FFX's setupDeviceDepthToViewSpaceDepthParams needs a far plane behind the near one even if it isn't used
-    if (frustum.infinite || frustum.farPlane <= frustum.nearPlane)
-        frustum.farPlane = frustum.nearPlane + 1.0f;
 
     return frustum;
 }
@@ -1039,7 +982,7 @@ NVSDK_NGX_Result Nvngx_FFX::Evaluate(const Nvngx_FFX_Api& api, ffxApiHeader* bac
 
     note(problem);
 
-    const auto frustum = GetFrustum(InParameters, depthInverted != 0);
+    const auto frustum = GetFrustum(InParameters);
 
     Nvngx_FFX_Setup setup {};
     setup.displayWidth = displayRect.width;
@@ -1071,7 +1014,7 @@ NVSDK_NGX_Result Nvngx_FFX::Evaluate(const Nvngx_FFX_Api& api, ffxApiHeader* bac
     if (depthInverted)
         setup.flags |= FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;
 
-    if (frustum.infinite)
+    if (frustum.IsInfinite())
         setup.flags |= FFX_FRAMEGENERATION_ENABLE_DEPTH_INFINITE;
 
     if (uint32_t mvsJittered = 0;
@@ -1088,6 +1031,9 @@ NVSDK_NGX_Result Nvngx_FFX::Evaluate(const Nvngx_FFX_Api& api, ffxApiHeader* bac
 
     if (spdlog::default_logger()->level() == SPDLOG_LEVEL_TRACE)
         setup.flags |= FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING;
+
+    // Not left to fgChanged, the FG outputs that run this provider clear it before it gets here
+    setup.fgIndex = Config::Instance()->FfxFGIndex.value_or_default();
 
     // FFX can have a limit of contexts, 3.1 on Vulkan takes two. One that didn't fit gets its chance when a replaced
     // one is gone.
@@ -1163,7 +1109,10 @@ NVSDK_NGX_Result Nvngx_FFX::Evaluate(const Nvngx_FFX_Api& api, ffxApiHeader* bac
         {
             if (Config::Instance()->FfxFGIndex.value_or_default() < 0 ||
                 Config::Instance()->FfxFGIndex.value_or_default() >= State::Instance().ffxFGVersionIds.size())
+            {
                 Config::Instance()->FfxFGIndex.set_volatile_value(0);
+                InOurHandle->setup.fgIndex = 0;
+            }
 
             ffxOverrideVersion override = { 0 };
             override.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
@@ -1276,18 +1225,21 @@ NVSDK_NGX_Result Nvngx_FFX::Evaluate(const Nvngx_FFX_Api& api, ffxApiHeader* bac
     dispatchPrepareDesc.viewSpaceToMetersFactor = 1.0f; // TODO: try query
     dispatchPrepareDesc.frameTimeDelta = (float) frameTime;
 
+    // FFX's setupDeviceDepthToViewSpaceDepthParams needs a far plane behind the near one even if it isn't used
+    const bool farUsable = !frustum.IsInfinite() && frustum.farPlane > frustum.nearPlane;
+
     dispatchPrepareDesc.cameraNear = frustum.nearPlane;
-    dispatchPrepareDesc.cameraFar = frustum.farPlane;
+    dispatchPrepareDesc.cameraFar = farUsable ? frustum.farPlane : frustum.nearPlane + 1.0f;
     dispatchPrepareDesc.cameraFovAngleVertical = frustum.verticalFov;
 
     dispatchPrepareDesc.motionVectors = motionVectors;
     dispatchPrepareDesc.depth = depth;
 
-    LOG_TRACE("render: {}x{}, velocity: {}x{}, scale: {} {}, near: {}, far: {}{}, fov: {}, hudless: {}, camera: {}, "
+    LOG_TRACE("render: {}x{}, velocity: {}x{}, scale: {} {}, near: {}, far: {}, fov: {}, hudless: {}, camera: {}, "
               "reset: {}",
               renderRect.width, renderRect.height, velocityRect.width, velocityRect.height, velocityScale[0],
-              velocityScale[1], frustum.nearPlane, frustum.farPlane, frustum.infinite ? " (infinite)" : "",
-              frustum.verticalFov, hudless.resource != nullptr, cameraSuccess, reset);
+              velocityScale[1], frustum.nearPlane, frustum.farPlane, frustum.verticalFov, hudless.resource != nullptr,
+              cameraSuccess, reset);
     LOG_TRACE("backbuffer: {}x{}, used: {}x{} at {},{}, distortion field: {}x{}, used: {}x{} at {},{}",
               backbuffer.description.width, backbuffer.description.height, backbufferRect.width, backbufferRect.height,
               backbufferRect.x, backbufferRect.y, field.description.width, field.description.height, fieldRect.width,

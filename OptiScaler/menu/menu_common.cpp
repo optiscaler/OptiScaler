@@ -6739,6 +6739,250 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         }
     }
 
+    const FGNvngxReplacement activeNvngxFg = state.activeFgNvngx;
+
+    bool nvngxLoaded = false;
+    if (state.swapchainApi == Vulkan)
+        nvngxLoaded = Nvngx_FG::isVulkanAvailable();
+    if (state.swapchainApi == DX12)
+        nvngxLoaded = Nvngx_FG::isDx12Available();
+
+    // Status and the shared settings are in the Frame Generation card, skip a card with only a title
+    const bool nvngxHasSettings =
+        activeNvngxFg == FGNvngxReplacement::Arturs ||
+        (activeNvngxFg == FGNvngxReplacement::Nukems && !state.nukemsFgFileAvailable) ||
+        (nvngxLoaded && (Nvngx_FG::supportsDispatchFlags() || activeNvngxFg == FGNvngxReplacement::Nukems ||
+                         activeNvngxFg == FGNvngxReplacement::FFX));
+
+    if (ScopedCard::Shows("fg_nvngx") && activeNvngxFg != FGNvngxReplacement::None && nvngxHasSettings)
+    {
+        ScopedCard card;
+
+        if (activeNvngxFg == FGNvngxReplacement::Nukems)
+        {
+            SeparatorWithHelpMarker("Frame Generation (FSR3-FG via Nukem's DLSSG)",
+                                    "Requires Nukem's dlssg_to_fsr3 dll");
+
+            if (!state.nukemsFgFileAvailable)
+            {
+                ImGui::TextColored(StatusError(), "Please put dlssg_to_fsr3_amd_is_better.dll into OptiScaler folder");
+            }
+        }
+        else if (activeNvngxFg == FGNvngxReplacement::Arturs)
+        {
+            SeparatorWithHelpMarker("Frame Generation (FSR3-MFG via DLSS Enabler)",
+                                    "DLSS Enabler as dlss-enabler-headless.dll");
+
+            if (!state.artursFgFileAvailable)
+            {
+                ImGui::TextColored(StatusError(), "Please put dlss-enabler-headless.dll into OptiScaler folder");
+            }
+
+            ImGui::TextColored(StatusWarn(), "Using a subset of features from DLSS Enabler");
+        }
+        else if (activeNvngxFg == FGNvngxReplacement::FFX)
+        {
+            SeparatorWithHelpMarker("Frame Generation (FSRFG via FFX)", "FFX using the DLSSG swapchain");
+        }
+        else if (activeNvngxFg == FGNvngxReplacement::Custom)
+        {
+            SeparatorWithHelpMarker(StrFmt("Frame Generation (%s)", ActiveNvngxCustomName(state).c_str()).c_str(),
+                                    "Custom DLSSG from the custom folder");
+        }
+
+        if (nvngxLoaded)
+        {
+            // DLSS Enabler's own, or any custom provider reporting its antighosting version
+            if (Nvngx_FG::supportsDispatchFlags())
+            {
+                auto antighostingVer = Nvngx_FG::extraVersion();
+
+                if (activeNvngxFg == FGNvngxReplacement::Arturs)
+                {
+                    auto featureVer = Nvngx_FG::version();
+                    ImGui::Text("DE Ver: %d.%d.%d.%d   GB Ver: %d.%d", featureVer.major, featureVer.minor,
+                                featureVer.patch, featureVer.reserved, antighostingVer.major, antighostingVer.minor);
+                }
+                else
+                {
+                    ImGui::Text("GB Ver: %d.%d", antighostingVer.major, antighostingVer.minor);
+                }
+
+                static std::vector<FlagDefinition> common_flags = {
+                    { "Antighosting (GB)", 0x00100000, "Enable anti-ghosting correction" },
+                    { "Temporal HUD pin", 0x04000000, "Enable temporal HUD pinning (present-backbuffer stability)" }
+                };
+
+                static std::vector<FlagDefinition> uncommon_flags = {
+                    //{ "Hudless UI mask", 0x02000000, "Use HUD-less as UI mask (DL2 inverted semantics)" },
+                    { "HUD interpolation", 0x08000000, "HUD OF interpolation (0=legacy pin-present, 1=OF warp)" },
+                    { "Ignore UI texture", 0x10000000, "Ignore dedicated DLSSG.UI texture (force legacy HUD path)" },
+                    //{ "Dp4a active", 0x20000000, "OF pipeline using dp4a-accelerated SSD (SM 6.4+)" },
+                    { "Pin backbuffer", 0x40000000, "Pin DLSSG.Backbuffer to subframe-1 snapshot across MFG frame" }
+                };
+
+                static std::vector<FlagDefinition> debug_flags = {
+                    { "Antighosting red tint", 0x00200000, "Debug: red tint on corrected pixels" },
+                    { "Antighosting split screen", 0x00400000, "Debug: split screen comparison" },
+                    { "Frame index line", 0x00010000, "" },
+                    { "HUD detection", 0x00020000, "" },
+                    { "Disocclusion tint", 0x00040000, "" },
+                    { "Artifacts detection", 0x00080000, "" },
+                    { "Camera MV debug", 0x00800000, "Debug: blue tint where camera MV fallback is used" },
+                    { "Generic visualization", 0x01000000, "Debug: trapezoid zone visualization" }
+                };
+
+                uint32_t temp_flags = config->NvngxFGDispatchFlags.value_or_default();
+                bool changed = false;
+
+                ImGui::Text("Raw DispatchFlags:");
+                changed |= ImGui::InputScalar("##RawFlags", ImGuiDataType_U32, &temp_flags, NULL, NULL, "%08X",
+                                              ImGuiInputTextFlags_CharsHexadecimal);
+
+                ImGui::SameLine(0.0f, 20.0f * menuResScale);
+                if (bool showDebug = config->NvngxFGShowDebug.value_or_default();
+                    ImGui::Checkbox("Show Debug", &showDebug))
+                {
+                    config->NvngxFGShowDebug = showDebug;
+                }
+                ShowTooltip("Required for Debug flags to work correctly");
+
+                ImGui::Spacing();
+
+                if (auto ch = ScopedCollapsingHeader("Active DispatchFlags"); ch.IsHeaderOpen())
+                {
+                    ScopedIndent indent {};
+
+                    auto render_flags = [&](const std::vector<FlagDefinition>& flags)
+                    {
+                        for (const auto& flag : flags)
+                        {
+                            changed |= ImGui::CheckboxFlags(flag.name.c_str(), &temp_flags, flag.mask);
+
+                            if (ImGui::IsItemHovered() && !flag.description.empty())
+                            {
+                                ImGui::SetTooltip("%s", flag.description.c_str());
+                            }
+                        }
+                    };
+
+                    ImGui::TextDisabled("Common");
+                    render_flags(common_flags);
+
+                    ImGui::Spacing();
+                    ImGui::TextDisabled("Uncommon");
+                    render_flags(uncommon_flags);
+
+                    if (config->NvngxFGShowDebug.value_or_default())
+                    {
+                        ImGui::Spacing();
+                        ImGui::TextDisabled("Debug");
+                        render_flags(debug_flags);
+                    }
+                }
+
+                if (changed)
+                {
+                    config->NvngxFGDispatchFlags = temp_flags;
+                }
+            }
+
+            if (activeNvngxFg == FGNvngxReplacement::Nukems)
+            {
+                if (ImGui::Checkbox("Enable Debug View", &state.dlssgDebugView))
+                {
+                    Nvngx_FG::setDebugView(state.dlssgDebugView);
+                }
+                if (ImGui::Checkbox("Interpolated frames only", &state.dlssgInterpolatedOnly))
+                {
+                    Nvngx_FG::setInterpolatedOnly(state.dlssgInterpolatedOnly);
+                }
+            }
+
+            if (activeNvngxFg == FGNvngxReplacement::FFX)
+            {
+                if (_ffxFGIndex < 0 || _ffxFGIndex >= (int) state.ffxFGVersionNames.size())
+                    _ffxFGIndex = config->FfxFGIndex.value_or_default();
+
+                if (state.ffxFGVersionNames.size() > 0)
+                {
+                    ImGui::PushItemWidth(135.0f * menuResScale);
+
+                    auto currentName = StrFmt("FSR %s", state.ffxFGVersionNames[_ffxFGIndex]);
+                    if (ImGui::BeginCombo("FFX FG", currentName.c_str()))
+                    {
+                        for (int n = 0; n < state.ffxFGVersionIds.size(); n++)
+                        {
+                            auto name = StrFmt("FSR %s", state.ffxFGVersionNames[n]);
+                            if (ImGui::Selectable(name.c_str(), config->FfxFGIndex.value_or_default() == n) &&
+                                n != config->FfxFGIndex.value_or_default())
+                            {
+                                _ffxFGIndex = n;
+                                config->FfxFGIndex = n;
+                                state.fgChanged = true;
+                            }
+                        }
+
+                        ImGui::EndCombo();
+                    }
+                    ImGui::PopItemWidth();
+
+                    ShowTooltip("List of FGs reported by FFX SDK");
+                }
+
+                bool fgAsync = config->FGAsync.value_or_default();
+                if (ImGui::Checkbox("Allow Async##2", &fgAsync))
+                {
+                    config->FGAsync = fgAsync;
+
+                    if (config->IsFGEnabled())
+                    {
+                        state.fgChanged = true;
+                        LOG_DEBUG("Async set FGChanged");
+                    }
+                }
+                ShowTooltip("Enable Async for better FG performance\nMight cause crashes, especially with HUD Fix!");
+
+                ImGui::SameLine(0.0f, 20.0f * menuResScale);
+                bool fgDV = config->FGDebugView.value_or_default();
+                if (ImGui::Checkbox("Debug View##3", &fgDV))
+                {
+                    config->FGDebugView = fgDV;
+
+                    if (config->IsFGEnabled())
+                    {
+                        state.fgChanged = true;
+                        LOG_DEBUG("DebugView set FGChanged");
+                    }
+                }
+                ShowTooltip("Enable FSR3.1-FG Debug view\n\n"
+                            "Top left: Game Motion Vectors\n"
+                            "Top middle: GMV Depth\n"
+                            "Top right: Optical Flow MV\n"
+                            "Middle: Interpolated frame only\n"
+                            "Bottom left: Disocclusion mask\n"
+                            "Bottom middle: Interpolation source (w/o UI)\n"
+                            "Bottom right: HUDless resource");
+
+                if (Nvngx_FG::version().major > 3)
+                {
+                    ImGui::SameLine(0.0f, 20.0f * menuResScale);
+                    if (bool fgwm = config->FSRFGEnableWatermark.value_or_default();
+                        ImGui::Checkbox("Enable Watermark", &fgwm))
+                    {
+                        LOG_DEBUG("FSRFGEnableWatermark set FGWatermark: {}", fgwm);
+                        config->FSRFGEnableWatermark = fgwm;
+                        Util::SetFlagEnvVar(L"MLFI-WATERMARK", fgwm);
+
+                        // The driver reads the variable on context creation
+                        if (config->IsFGEnabled())
+                            state.fgChanged = true;
+                    }
+                }
+            }
+        }
+    }
+
     // The Reprojection FG output, or the reprojection over the frames of an Nvngx FG replacement
     auto reprojectionOutput = state.CurrentFG();
     const bool outputReprojection = reprojectionOutput && reprojectionOutput->HasReprojection();
@@ -6929,7 +7173,8 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             ShowTooltip("How far things are in the game's own units.\n"
                         "Needed to keep up with walking, not just with turning.\n"
                         "A wrong value makes the image wobble while you walk.\n"
-                        "Unreal Engine is usually around 1000");
+                        "Unreal Engine is usually around 1, or 1000\n"
+                        "when only its DLSSG is replaced");
 
             ImGui::SeparatorText("Mouse");
 
@@ -7466,253 +7711,6 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         if (ImGui::Checkbox("Flip Use Offset", &resourceFlipOffset))
             config->FGResourceFlipOffset = resourceFlipOffset;
         ShowTooltip("Use height difference as offset");
-    }
-
-    const FGNvngxReplacement activeNvngxFg = state.activeFgNvngx;
-
-    bool nvngxLoaded = false;
-    if (state.swapchainApi == Vulkan)
-        nvngxLoaded = Nvngx_FG::isVulkanAvailable();
-    if (state.swapchainApi == DX12)
-        nvngxLoaded = Nvngx_FG::isDx12Available();
-
-    // Status and the shared settings are in the Frame Generation card, skip a card with only a title
-    const bool nvngxHasSettings =
-        activeNvngxFg == FGNvngxReplacement::Arturs ||
-        (activeNvngxFg == FGNvngxReplacement::Nukems && !state.nukemsFgFileAvailable) ||
-        (nvngxLoaded && (Nvngx_FG::supportsDispatchFlags() || activeNvngxFg == FGNvngxReplacement::Nukems ||
-                         activeNvngxFg == FGNvngxReplacement::FFX));
-
-    if (ScopedCard::Shows("fg_nvngx") && activeNvngxFg != FGNvngxReplacement::None && nvngxHasSettings)
-    {
-        ScopedCard card;
-
-        if (activeNvngxFg == FGNvngxReplacement::Nukems)
-        {
-            SeparatorWithHelpMarker("Frame Generation (FSR3-FG via Nukem's DLSSG)",
-                                    "Requires Nukem's dlssg_to_fsr3 dll");
-
-            if (!state.nukemsFgFileAvailable)
-            {
-                ImGui::TextColored(StatusError(), "Please put dlssg_to_fsr3_amd_is_better.dll into OptiScaler folder");
-            }
-        }
-        else if (activeNvngxFg == FGNvngxReplacement::Arturs)
-        {
-            SeparatorWithHelpMarker("Frame Generation (FSR3-MFG via DLSS Enabler)",
-                                    "DLSS Enabler as dlss-enabler-headless.dll");
-
-            if (!state.artursFgFileAvailable)
-            {
-                ImGui::TextColored(StatusError(), "Please put dlss-enabler-headless.dll into OptiScaler folder");
-            }
-
-            ImGui::TextColored(StatusWarn(), "Using a subset of features from DLSS Enabler");
-        }
-        else if (activeNvngxFg == FGNvngxReplacement::FFX)
-        {
-            SeparatorWithHelpMarker("Frame Generation (FSRFG via FFX)", "FFX using the DLSSG swapchain");
-        }
-        else if (activeNvngxFg == FGNvngxReplacement::Custom)
-        {
-            SeparatorWithHelpMarker(StrFmt("Frame Generation (%s)", ActiveNvngxCustomName(state).c_str()).c_str(),
-                                    "Custom DLSSG from the custom folder");
-        }
-
-        if (nvngxLoaded)
-        {
-            // DLSS Enabler's own, or any custom provider reporting its antighosting version
-            if (Nvngx_FG::supportsDispatchFlags())
-            {
-                auto antighostingVer = Nvngx_FG::extraVersion();
-
-                if (activeNvngxFg == FGNvngxReplacement::Arturs)
-                {
-                    auto featureVer = Nvngx_FG::version();
-                    ImGui::Text("DE Ver: %d.%d.%d.%d   GB Ver: %d.%d", featureVer.major, featureVer.minor,
-                                featureVer.patch, featureVer.reserved, antighostingVer.major, antighostingVer.minor);
-                }
-                else
-                {
-                    ImGui::Text("GB Ver: %d.%d", antighostingVer.major, antighostingVer.minor);
-                }
-
-                static std::vector<FlagDefinition> common_flags = {
-                    { "Antighosting (GB)", 0x00100000, "Enable anti-ghosting correction" },
-                    { "Temporal HUD pin", 0x04000000, "Enable temporal HUD pinning (present-backbuffer stability)" }
-                };
-
-                static std::vector<FlagDefinition> uncommon_flags = {
-                    //{ "Hudless UI mask", 0x02000000, "Use HUD-less as UI mask (DL2 inverted semantics)" },
-                    { "HUD interpolation", 0x08000000, "HUD OF interpolation (0=legacy pin-present, 1=OF warp)" },
-                    { "Ignore UI texture", 0x10000000, "Ignore dedicated DLSSG.UI texture (force legacy HUD path)" },
-                    //{ "Dp4a active", 0x20000000, "OF pipeline using dp4a-accelerated SSD (SM 6.4+)" },
-                    { "Pin backbuffer", 0x40000000, "Pin DLSSG.Backbuffer to subframe-1 snapshot across MFG frame" }
-                };
-
-                static std::vector<FlagDefinition> debug_flags = {
-                    { "Antighosting red tint", 0x00200000, "Debug: red tint on corrected pixels" },
-                    { "Antighosting split screen", 0x00400000, "Debug: split screen comparison" },
-                    { "Frame index line", 0x00010000, "" },
-                    { "HUD detection", 0x00020000, "" },
-                    { "Disocclusion tint", 0x00040000, "" },
-                    { "Artifacts detection", 0x00080000, "" },
-                    { "Camera MV debug", 0x00800000, "Debug: blue tint where camera MV fallback is used" },
-                    { "Generic visualization", 0x01000000, "Debug: trapezoid zone visualization" }
-                };
-
-                uint32_t temp_flags = config->NvngxFGDispatchFlags.value_or_default();
-                bool changed = false;
-
-                ImGui::Text("Raw DispatchFlags:");
-                changed |= ImGui::InputScalar("##RawFlags", ImGuiDataType_U32, &temp_flags, NULL, NULL, "%08X",
-                                              ImGuiInputTextFlags_CharsHexadecimal);
-
-                ImGui::SameLine(0.0f, 20.0f * menuResScale);
-                if (bool showDebug = config->NvngxFGShowDebug.value_or_default();
-                    ImGui::Checkbox("Show Debug", &showDebug))
-                {
-                    config->NvngxFGShowDebug = showDebug;
-                }
-                ShowTooltip("Required for Debug flags to work correctly");
-
-                ImGui::Spacing();
-
-                if (auto ch = ScopedCollapsingHeader("Active DispatchFlags"); ch.IsHeaderOpen())
-                {
-                    ScopedIndent indent {};
-
-                    auto render_flags = [&](const std::vector<FlagDefinition>& flags)
-                    {
-                        for (const auto& flag : flags)
-                        {
-                            changed |= ImGui::CheckboxFlags(flag.name.c_str(), &temp_flags, flag.mask);
-
-                            if (ImGui::IsItemHovered() && !flag.description.empty())
-                            {
-                                ImGui::SetTooltip("%s", flag.description.c_str());
-                            }
-                        }
-                    };
-
-                    ImGui::TextDisabled("Common");
-                    render_flags(common_flags);
-
-                    ImGui::Spacing();
-                    ImGui::TextDisabled("Uncommon");
-                    render_flags(uncommon_flags);
-
-                    if (config->NvngxFGShowDebug.value_or_default())
-                    {
-                        ImGui::Spacing();
-                        ImGui::TextDisabled("Debug");
-                        render_flags(debug_flags);
-                    }
-                }
-
-                if (changed)
-                {
-                    config->NvngxFGDispatchFlags = temp_flags;
-                }
-            }
-
-            if (activeNvngxFg == FGNvngxReplacement::Nukems)
-            {
-                if (ImGui::Checkbox("Enable Debug View", &state.dlssgDebugView))
-                {
-                    Nvngx_FG::setDebugView(state.dlssgDebugView);
-                }
-                if (ImGui::Checkbox("Interpolated frames only", &state.dlssgInterpolatedOnly))
-                {
-                    Nvngx_FG::setInterpolatedOnly(state.dlssgInterpolatedOnly);
-                }
-            }
-
-            if (activeNvngxFg == FGNvngxReplacement::FFX)
-            {
-                if (_ffxFGIndex < 0 || _ffxFGIndex >= (int) state.ffxFGVersionNames.size())
-                    _ffxFGIndex = config->FfxFGIndex.value_or_default();
-
-                if (state.ffxFGVersionNames.size() > 0)
-                {
-                    ImGui::PushItemWidth(135.0f * menuResScale);
-
-                    auto currentName = StrFmt("FSR %s", state.ffxFGVersionNames[_ffxFGIndex]);
-                    if (ImGui::BeginCombo("FFX FG", currentName.c_str()))
-                    {
-                        for (int n = 0; n < state.ffxFGVersionIds.size(); n++)
-                        {
-                            auto name = StrFmt("FSR %s", state.ffxFGVersionNames[n]);
-                            if (ImGui::Selectable(name.c_str(), config->FfxFGIndex.value_or_default() == n))
-                                _ffxFGIndex = n;
-                        }
-
-                        ImGui::EndCombo();
-                    }
-                    ImGui::PopItemWidth();
-
-                    ShowTooltip("List of FGs reported by FFX SDK");
-
-                    ImGui::SameLine(0.0f, 6.0f);
-
-                    if (ImGui::Button("Change FG") && _ffxFGIndex != config->FfxFGIndex.value_or_default())
-                    {
-                        config->FfxFGIndex = _ffxFGIndex;
-                        state.fgChanged = true;
-                    }
-                }
-
-                bool fgAsync = config->FGAsync.value_or_default();
-                if (ImGui::Checkbox("Allow Async##2", &fgAsync))
-                {
-                    config->FGAsync = fgAsync;
-
-                    if (config->IsFGEnabled())
-                    {
-                        state.fgChanged = true;
-                        LOG_DEBUG("Async set FGChanged");
-                    }
-                }
-                ShowTooltip("Enable Async for better FG performance\nMight cause crashes, especially with HUD Fix!");
-
-                ImGui::SameLine(0.0f, 20.0f * menuResScale);
-                bool fgDV = config->FGDebugView.value_or_default();
-                if (ImGui::Checkbox("Debug View##3", &fgDV))
-                {
-                    config->FGDebugView = fgDV;
-
-                    if (config->IsFGEnabled())
-                    {
-                        state.fgChanged = true;
-                        LOG_DEBUG("DebugView set FGChanged");
-                    }
-                }
-                ShowTooltip("Enable FSR3.1-FG Debug view\n\n"
-                            "Top left: Game Motion Vectors\n"
-                            "Top middle: GMV Depth\n"
-                            "Top right: Optical Flow MV\n"
-                            "Middle: Interpolated frame only\n"
-                            "Bottom left: Disocclusion mask\n"
-                            "Bottom middle: Interpolation source (w/o UI)\n"
-                            "Bottom right: HUDless resource");
-
-                if (Nvngx_FG::version().major > 3)
-                {
-                    ImGui::SameLine(0.0f, 20.0f * menuResScale);
-                    if (bool fgwm = config->FSRFGEnableWatermark.value_or_default();
-                        ImGui::Checkbox("Enable Watermark", &fgwm))
-                    {
-                        LOG_DEBUG("FSRFGEnableWatermark set FGWatermark: {}", fgwm);
-                        config->FSRFGEnableWatermark = fgwm;
-                        Util::SetFlagEnvVar(L"MLFI-WATERMARK", fgwm);
-
-                        // The driver reads the variable on context creation
-                        if (config->IsFGEnabled())
-                            state.fgChanged = true;
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -11040,9 +11038,9 @@ const MenuCommon::MenuBox* MenuCommon::GetMenuBoxes(size_t& count)
         { "fg_xefg", "Frame Gen", "XeFG Settings", nullptr, RenderFrameGenerationRuntimeSettings },
         { "fg_dlssg", "Frame Gen", "DLSSG Settings", nullptr, RenderFrameGenerationRuntimeSettings },
         { "fg_flipmeter", "Frame Gen", "Flip Meter Settings", nullptr, RenderFrameGenerationRuntimeSettings },
+        { "fg_nvngx", "Frame Gen", "Nvngx FG replacement", nullptr, RenderFrameGenerationRuntimeSettings },
         { "fg_reprojection", "Frame Gen", "Reprojection Settings", nullptr, RenderFrameGenerationRuntimeSettings },
         { "fg_optifg", "Frame Gen", "OptiFG Settings", nullptr, RenderFrameGenerationRuntimeSettings },
-        { "fg_nvngx", "Frame Gen", "Nvngx FG replacement", nullptr, RenderFrameGenerationRuntimeSettings },
 
         { "framerate", "Latency", "Framerate", [](RenderMenuContext& c) { RenderCard(c, RenderFramerateSettings); } },
         { "low_latency", "Latency", "Low Latency", [](RenderMenuContext& c) { RenderCard(c, RenderLowLatencySettings); } },
