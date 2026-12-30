@@ -53,7 +53,13 @@ float SnapFontSize(float size);
 
 // Adds the fonts to the atlas of the current context when they aren't there yet, returns the regular one
 // The optional fallback (compressed, base85) has the characters the theme's own font is missing
-ImFont* EnsureFonts(const char* fallbackFontBase85 = nullptr);
+// OPTISCALER_I18N: Optional extra UTF-8 fallback TTF/OTF/TTC paths merged behind fallbackFontBase85.
+// RebuildFonts() replaces existing ModernTheme fonts cleanly (updating io.FontDefault if it pointed
+// to the old regular font before calling RemoveFont) and returns the new regular font.
+ImFont* EnsureFonts(const char* fallbackFontBase85 = nullptr, const char* const* extraFallbackFontPaths = nullptr,
+                    int extraFallbackFontCount = 0);
+ImFont* RebuildFonts(const char* fallbackFontBase85 = nullptr, const char* const* extraFallbackFontPaths = nullptr,
+                     int extraFallbackFontCount = 0);
 void ForgetFonts();
 
 // Sets sizes (already scaled, don't use ScaleAllSizes on top) and colors
@@ -88,6 +94,7 @@ struct TabItem
 {
     const char* label;
     const char* tooltip = nullptr;
+    bool translate = true; // OPTISCALER_I18N: false for third-party plugin tabs
 };
 
 // Returns the index of the clicked tab or -1

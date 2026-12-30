@@ -1123,6 +1123,7 @@ CODE
 // System includes
 #include <stdio.h>      // vsnprintf, sscanf, printf
 #include <stdint.h>     // intptr_t
+#include <atomic>       // OPTISCALER_I18N: thread-safe hook pointer
 
 // [Windows] On non-Visual Studio compilers, we default to IMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS unless explicitly enabled
 #if defined(_WIN32) && !defined(_MSC_VER) && !defined(IMGUI_ENABLE_WIN32_DEFAULT_IME_FUNCTIONS) && !defined(IMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS)
@@ -3695,12 +3696,21 @@ const char* ImGui::FindRenderedTextEnd(const char* text, const char* text_end)
     return text_display_end;
 }
 
+// OPTISCALER_I18N: Optional zero-overhead UI text translation hooks (nullptr when disabled).
+static std::atomic<const ImGuiTextTranslateHooks*> g_TextTranslateHooks{ NULL };
+void ImGui::SetTextTranslateHooks(const ImGuiTextTranslateHooks* hooks) { g_TextTranslateHooks.store(hooks, std::memory_order_release); }
+const ImGuiTextTranslateHooks* ImGui::GetTextTranslateHooks() { return g_TextTranslateHooks.load(std::memory_order_acquire); }
+
 // Internal ImGui functions to render text
 // RenderText***() functions calls ImDrawList::AddText() calls ImBitmapFont::RenderText()
 void ImGui::RenderText(ImVec2 pos, const char* text, const char* text_end, bool hide_text_after_hash)
 {
     ImGuiContext& g = *GImGui;
     ImGuiWindow* window = g.CurrentWindow;
+
+    // OPTISCALER_I18N: Translate display text before stripping ## so context-qualified keys work.
+    if (TranslateTextHook(text, text_end, hide_text_after_hash))
+        hide_text_after_hash = false;
 
     // Hide anything after a '##' string
     const char* text_display_end;
@@ -3730,6 +3740,8 @@ void ImGui::RenderTextWrapped(ImVec2 pos, const char* text, const char* text_end
 {
     ImGuiContext& g = *GImGui;
     ImGuiWindow* window = g.CurrentWindow;
+
+    TranslateTextHook(text, text_end, false); // OPTISCALER_I18N
 
     if (!text_end)
         text_end = text + ImStrlen(text); // FIXME-OPT
@@ -3783,14 +3795,16 @@ void ImGui::RenderTextClippedEx(ImDrawList* draw_list, const ImVec2& pos_min, co
 
 void ImGui::RenderTextClipped(const ImVec2& pos_min, const ImVec2& pos_max, const char* text, const char* text_end, const ImVec2* text_size_if_known, const ImVec2& align, const ImRect* clip_rect)
 {
-    // Hide anything after a '##' string
-    const char* text_display_end = FindRenderedTextEnd(text, text_end);
+    // OPTISCALER_I18N: Translate before stripping ##; suppress nested CalcTextSize when text_size_if_known is NULL.
+    const bool translated = TranslateTextHook(text, text_end, true);
+    const char* text_display_end = translated ? (text_end ? text_end : text + ImStrlen(text)) : FindRenderedTextEnd(text, text_end);
     const int text_len = (int)(text_display_end - text);
     if (text_len == 0)
         return;
 
     ImGuiContext& g = *GImGui;
     ImGuiWindow* window = g.CurrentWindow;
+    ImGuiTextTranslateSuppressGuard suppress(GetTextTranslateHooks(), text_size_if_known == NULL); // OPTISCALER_I18N
     RenderTextClippedEx(window->DrawList, pos_min, pos_max, text, text_display_end, text_size_if_known, align, clip_rect);
     if (g.LogEnabled)
         LogRenderedText(&pos_min, text, text_display_end);
@@ -3802,9 +3816,18 @@ void ImGui::RenderTextClipped(const ImVec2& pos_min, const ImVec2& pos_max, cons
 void ImGui::RenderTextEllipsis(ImDrawList* draw_list, const ImVec2& pos_min, const ImVec2& pos_max, float ellipsis_max_x, const char* text, const char* text_end_full, const ImVec2* text_size_if_known)
 {
     ImGuiContext& g = *GImGui;
+    // OPTISCALER_I18N: Translate display text before stripping ## / measuring for ellipsis.
+    const bool translated = TranslateTextHook(text, text_end_full, text_end_full == NULL);
     if (text_end_full == NULL)
-        text_end_full = FindRenderedTextEnd(text);
-    const ImVec2 text_size = text_size_if_known ? *text_size_if_known : CalcTextSize(text, text_end_full, false, 0.0f);
+        text_end_full = translated ? (text + ImStrlen(text)) : FindRenderedTextEnd(text);
+    ImVec2 text_size;
+    if (text_size_if_known)
+        text_size = *text_size_if_known;
+    else
+    {
+        ImGuiTextTranslateSuppressGuard suppress(GetTextTranslateHooks());
+        text_size = CalcTextSize(text, text_end_full, false, 0.0f);
+    }
 
     //draw_list->AddLine(ImVec2(pos_max.x, pos_min.y - 4), ImVec2(pos_max.x, pos_max.y + 6), IM_COL32(0, 0, 255, 255));
     //draw_list->AddLine(ImVec2(ellipsis_max_x, pos_min.y - 2), ImVec2(ellipsis_max_x, pos_max.y + 3), IM_COL32(0, 255, 0, 255));
@@ -6163,6 +6186,10 @@ void ImGui::Render()
 ImVec2 ImGui::CalcTextSize(const char* text, const char* text_end, bool hide_text_after_double_hash, float wrap_width)
 {
     ImGuiContext& g = *GImGui;
+
+    // OPTISCALER_I18N: Translate display text before stripping ## so context-qualified keys work.
+    if (TranslateTextHook(text, text_end, hide_text_after_double_hash))
+        hide_text_after_double_hash = false;
 
     const char* text_display_end;
     if (hide_text_after_double_hash)

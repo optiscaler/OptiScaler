@@ -48,7 +48,7 @@ extern "C"
 {
 #endif
 
-#define OPTI_PLUGIN_API_VERSION 3
+#define OPTI_PLUGIN_API_VERSION 4
 
     // Handle of the calling plugin, given to OptiPluginInit
     typedef struct OptiPlugin OptiPlugin;
@@ -180,6 +180,17 @@ extern "C"
         // starts. Check with OPTI_API_HAS(api, RegisterProvider).
         bool (*RegisterProvider)(OptiPlugin* plugin, const char* name, OptiProviderKind kind, OptiGetProcFn getProc,
                                  void* userData);
+
+        // Localization (version 4) ------------------------------------------------------------------------------
+
+        // Active UI language code (the file stem of lang/<name>.txt, e.g. "zh-CN"), or "" for English
+        // (including when OptiScaler temporarily falls back to English because the active font lacks glyphs for it).
+        // Always returns a valid null-terminated UTF-8 string. Call inside a tab draw callback (or copy the string
+        // if kept across frames), as the pointer may be invalidated when the language changes.
+        // OptiScaler automatically loads a fallback font for non-Latin languages, so plugins drawing localized
+        // UTF-8 text in their tabs do not need to edit OptiScaler.ini or restart the game.
+        // Check with OPTI_API_HAS(api, GetLanguage).
+        const char* (*GetLanguage)(void);
 
     } OptiPluginApi;
 

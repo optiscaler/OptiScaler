@@ -115,23 +115,27 @@ private:
     std::function<void()>						onButtonPress = nullptr; // A lambda variable, which will be executed when button in notification is pressed
     char 										buttonLabel[NOTIFY_MAX_MSG_LENGTH];
     int id = 0; // Unique ID to prevent ImGui cache collisions
+    // OPTISCALER_I18N: Track fields already translated/formatted via TranslateFormat.
+    bool										suppressTitleTranslate = false;
+    bool										suppressContentTranslate = false;
+    bool										suppressButtonLabelTranslate = false;
 
 private:
     // Setters
 
     inline void setTitle(const char* format, va_list args)
     {
-        vsnprintf(this->title, sizeof(this->title), format, args);
+        ImGui::FormatTextVHook(this->title, sizeof(this->title), format, args, &this->suppressTitleTranslate); // OPTISCALER_I18N
     }
 
     inline void setContent(const char* format, va_list args)
     {
-        vsnprintf(this->content, sizeof(this->content), format, args);
+        ImGui::FormatTextVHook(this->content, sizeof(this->content), format, args, &this->suppressContentTranslate); // OPTISCALER_I18N
     }
 
     inline void setButtonLabel(const char* format, va_list args)
     {
-        vsnprintf(this->buttonLabel, sizeof(this->buttonLabel), format, args);
+        ImGui::FormatTextVHook(this->buttonLabel, sizeof(this->buttonLabel), format, args, &this->suppressButtonLabelTranslate); // OPTISCALER_I18N
     }
 
     inline ImVec4 toneMapColor(const ImVec4& color)
@@ -406,6 +410,11 @@ public:
         return this->buttonLabel;
     }
 
+    // OPTISCALER_I18N: Query whether a field was already translated/formatted via TranslateFormat.
+    inline bool shouldSuppressTitleTranslate() const { return this->suppressTitleTranslate; }
+    inline bool shouldSuppressContentTranslate() const { return this->suppressContentTranslate; }
+    inline bool shouldSuppressButtonLabelTranslate() const { return this->suppressButtonLabelTranslate; }
+
 public:
     // Constructors
 
@@ -671,7 +680,10 @@ namespace ImGui
                         SameLine();
 
                     //Text("%s", title); // Render title text
-                    TextColored(textColor, "%s", title);
+                    {
+                        ImGuiTextTranslateSuppressGuard suppress(ImGui::GetTextTranslateHooks(), currentToast->shouldSuppressTitleTranslate()); // OPTISCALER_I18N
+                        TextColored(textColor, "%s", title);
+                    }
                     wasTitleRendered = true;
                 } else 
                 if (!NOTIFY_NULL_OR_EMPTY(defaultTitle))
@@ -698,9 +710,10 @@ namespace ImGui
                     // NEEDS TO BE REWORKED
                     float scale = 0.8f;
 
-                    if (CalcTextSize(content).x > GetContentRegionAvail().x)
                     {
-                        scale = 0.8f;
+                        ImGuiTextTranslateSuppressGuard suppress(ImGui::GetTextTranslateHooks(), currentToast->shouldSuppressContentTranslate()); // OPTISCALER_I18N
+                        if (CalcTextSize(content).x > GetContentRegionAvail().x)
+                            scale = 0.8f;
                     }
 
                     SetCursorPosX(GetCursorPosX() + (GetWindowSize().x - GetCursorPosX()) * scale);
@@ -728,14 +741,22 @@ namespace ImGui
                         #endif
                     }
 
-                    Text("%s", content); // Render content text
+                    {
+                        ImGuiTextTranslateSuppressGuard suppress(ImGui::GetTextTranslateHooks(), currentToast->shouldSuppressContentTranslate()); // OPTISCALER_I18N
+                        Text("%s", content); // Render content text
+                    }
                 }
 
                 // If a button is set
                 if (currentToast->getOnButtonPress() != nullptr)
                 {
+                    bool buttonPressed = false;
+                    {
+                        ImGuiTextTranslateSuppressGuard suppress(ImGui::GetTextTranslateHooks(), currentToast->shouldSuppressButtonLabelTranslate()); // OPTISCALER_I18N
+                        buttonPressed = Button(currentToast->getButtonLabel());
+                    }
                     // If the button is pressed, we want to execute the lambda function
-                    if (Button(currentToast->getButtonLabel()))
+                    if (buttonPressed)
                     {
                         currentToast->getOnButtonPress()();
                     }

@@ -574,6 +574,7 @@ class Config
         "upscaler,sharpness,fg_selection,fg_fsrfg,fg_xefg,fg_dlssg,fg_flipmeter,"
         "fg_reprojection,fg_optifg,fg_nvngx,fg_fsrfg_inputs,fg_sl_inputs,framerate"
     }; // Comma separated ids of the boxes
+    CustomOptional<std::string, NoDefault> Language;
 
     // Hooks
     CustomOptional<bool> HookOriginalNvngxOnly { false };
