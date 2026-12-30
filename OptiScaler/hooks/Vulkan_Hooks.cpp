@@ -1345,20 +1345,27 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
         const auto createdInstance = GetCreatedInstance(physicalDeviceInstance);
         bool created = false;
 
-        const auto trackDevice = [&](const VkDeviceCreateInfo& createInfo, std::vector<CustomVulkan::SetState> sets)
+        // customInfo is null when the device was created without it
+        const auto trackDevice = [&](const VkDeviceCreateInfo& createInfo,
+                                     const std::shared_ptr<const CustomVulkan::DeviceCreateInfo>& customInfo)
         {
+            auto sets = customInfo != nullptr ? customInfo->Sets() : std::vector<CustomVulkan::SetState> {};
+
             // Those that were left out can still find what they need on the device
             for (const auto& custom : customs)
             {
-                if (std::ranges::any_of(sets, [&custom](const auto& set)
-                                        { return set.provider == custom.name && set.kind == custom.kind; }))
-                {
+                if (std::ranges::any_of(sets, [&custom](const auto& set) { return set.owner == custom.owner; }))
                     continue;
-                }
 
                 const CustomVulkan::DeviceCreateInfo check(physicalDevice, createInfo, createdInstance,
                                                            getPhysicalDeviceFeatures2, { custom });
                 sets.append_range(check.RefusedSets());
+            }
+
+            if (vkd3dDevice)
+            {
+                CustomVulkan::InteropDeviceCreated(*pDevice, std::move(sets), customInfo);
+                return;
             }
 
             TrackGameDevice(physicalDeviceInstance, physicalDevice, *pDevice, &createInfo);
@@ -1378,19 +1385,14 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             const auto customInfo = std::make_shared<const CustomVulkan::DeviceCreateInfo>(
                 physicalDevice, localCreateInfo, createdInstance, getPhysicalDeviceFeatures2, wanted);
 
-            // vkd3d-proton's still gets the states of the sets logged
-            if (!customInfo->Changes() && !vkd3dDevice)
+            if (!customInfo->Changes())
                 break;
 
             result = o_vkCreateDevice(physicalDevice, &customInfo->Info(), pAllocator, pDevice);
 
             if (result == VK_SUCCESS)
             {
-                if (vkd3dDevice)
-                    CustomVulkan::InteropDeviceCreated(*pDevice, customInfo);
-                else
-                    trackDevice(customInfo->Info(), customInfo->Sets());
-
+                trackDevice(customInfo->Info(), customInfo);
                 created = true;
                 break;
             }
@@ -1412,8 +1414,8 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
         }
 
-        if (result == VK_SUCCESS && gameDevice && !created)
-            trackDevice(localCreateInfo, {});
+        if (result == VK_SUCCESS && (gameDevice || vkd3dDevice) && !created)
+            trackDevice(localCreateInfo, nullptr);
     }
 
     if (result == VK_SUCCESS && !State::Instance().creatingD3DDevice &&

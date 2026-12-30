@@ -20,6 +20,7 @@ namespace CustomVulkan
 namespace
 {
 constexpr auto RequirementsFile = L"vulkan_requirements.ini";
+constexpr auto PluginRequirementsFile = L".vulkan_requirements.ini"; // After the plugin's name
 
 // Features that are only in a combined struct, and the extension that is the same as enabling them. When both are
 // there, the feature has to be on.
@@ -160,9 +161,12 @@ void AddName(std::vector<std::string>& list, const std::string& name)
 
 bool IsBase(const std::string& set) { return _stricmp(set.c_str(), BaseSet) == 0; }
 
-std::string Label(const std::string& name, CustomProviders::Kind kind)
+std::string Label(const Owner& owner)
 {
-    return name + " (" + wstring_to_string(CustomProviders::Info(kind).folder) + ")";
+    if (!owner.kind.has_value())
+        return "Plugin " + owner.name;
+
+    return "Custom " + owner.name + " (" + wstring_to_string(CustomProviders::Info(*owner.kind).folder) + ")";
 }
 
 bool RunsOn(const std::string& name, CustomProviders::Kind kind, API api)
@@ -198,9 +202,50 @@ bool IsSelected(const std::string& name, CustomProviders::Kind kind, API api)
     }
 }
 
-// Empty when there's no file or the provider can't use it
-std::vector<VulkanRequirements> ReadRequirements(const std::string& name, CustomProviders::Kind kind,
-                                                 const std::filesystem::path& path)
+bool IsPluginSelected(const std::string& plugin, API api)
+{
+    std::vector<CustomProviders::PluginProvider> registered;
+    {
+        std::scoped_lock lock(CustomProviders::pluginMutex);
+        registered = CustomProviders::pluginProviders;
+    }
+
+    return std::ranges::any_of(registered,
+                               [&](const auto& provider)
+                               {
+                                   return _stricmp(provider.plugin.c_str(), plugin.c_str()) == 0 &&
+                                          IsSelected(provider.name, provider.kind, api);
+                               });
+}
+
+// The ASI plugins that are or will be loaded, with their files
+std::vector<std::pair<std::string, std::filesystem::path>> FindPluginFiles()
+{
+    if (!Config::Instance()->LoadAsiPlugins.value_or_default())
+        return {};
+
+    const std::filesystem::path folder(Config::Instance()->PluginPath.value_or(L"plugins"));
+    std::vector<std::pair<std::string, std::filesystem::path>> plugins;
+    std::error_code error;
+
+    for (const auto& entry : std::filesystem::directory_iterator(folder, error))
+    {
+        if (_wcsicmp(entry.path().extension().c_str(), L".asi") != 0)
+            continue;
+
+        const auto name = PluginApi::AsiName(entry.path());
+        const auto file = folder / (string_to_wstring(name) + PluginRequirementsFile);
+        const auto sameName = [&name](const auto& other) { return _stricmp(other.first.c_str(), name.c_str()) == 0; };
+
+        if (std::filesystem::exists(file, error) && !std::ranges::any_of(plugins, sameName))
+            plugins.emplace_back(name, file);
+    }
+
+    return plugins;
+}
+
+// Empty when there's no file or the owner can't use it
+std::vector<VulkanRequirements> ReadRequirements(const Owner& owner, const std::filesystem::path& path)
 {
     constexpr std::uintmax_t maxSize = 65536;
     std::error_code error;
@@ -208,11 +253,12 @@ std::vector<VulkanRequirements> ReadRequirements(const std::string& name, Custom
     if (!std::filesystem::exists(path, error))
         return {};
 
-    const auto label = Label(name, kind);
+    const auto label = Label(owner);
 
-    if (!RunsOn(name, kind, API::Vulkan) && !RunsOn(name, kind, API::DX12))
+    if (owner.kind.has_value() && !RunsOn(owner.name, *owner.kind, API::Vulkan) &&
+        !RunsOn(owner.name, *owner.kind, API::DX12))
     {
-        LOG_WARN("Ignoring the Vulkan requirements of custom {}, it has no Vulkan support", label);
+        LOG_WARN("Ignoring the Vulkan requirements of {}, it has no Vulkan support", label);
         return {};
     }
 
@@ -224,12 +270,12 @@ std::vector<VulkanRequirements> ReadRequirements(const std::string& name, Custom
     else
         sets = parse_vulkan_requirements(std::string { std::istreambuf_iterator<char>(in), {} });
 
-    LOG_INFO("Custom {} has {} sets of Vulkan requirements", label, sets.size());
+    LOG_INFO("{} has {} sets of Vulkan requirements", label, sets.size());
 
     for (const auto& set : sets)
     {
         if (!set.error.empty())
-            LOG_WARN("Custom {} [{}] can't be used: {}", label, set.name, set.error);
+            LOG_WARN("{} [{}] can't be used: {}", label, set.name, set.error);
     }
 
     return sets;
@@ -238,21 +284,26 @@ std::vector<VulkanRequirements> ReadRequirements(const std::string& name, Custom
 std::mutex devicesMutex;
 std::vector<std::pair<VkDevice, std::vector<SetState>>> devices; // The newest last
 
-// Those of vkd3d-proton that something was added to
-std::map<VkDevice, std::shared_ptr<const DeviceCreateInfo>> interopDevices;
+struct InteropDevice
+{
+    std::vector<SetState> sets;
+    std::shared_ptr<const DeviceCreateInfo> createInfo; // Null when nothing was added
+};
+
+std::map<VkDevice, InteropDevice> interopDevices; // Those of vkd3d-proton
 
 void LogSets(const std::vector<SetState>& sets)
 {
     for (const auto& set : sets)
     {
-        const auto label = Label(set.provider, set.kind);
+        const auto label = Label(set.owner);
 
         if (set.missing.empty())
-            LOG_INFO("Custom {} [{}] is on", label, set.set);
+            LOG_INFO("{} [{}] is on", label, set.set);
         else if (IsBase(set.set))
-            LOG_WARN("Custom {} [{}] is off, missing: {}", label, set.set, set.missing);
+            LOG_WARN("{} [{}] is off, missing: {}", label, set.set, set.missing);
         else
-            LOG_INFO("Custom {} [{}] is off, missing: {}", label, set.set, set.missing);
+            LOG_INFO("{} [{}] is off, missing: {}", label, set.set, set.missing);
     }
 }
 
@@ -275,7 +326,7 @@ std::shared_ptr<const DeviceCreateInfo> FindInteropDevice(ID3D12DXVKInteropDevic
 
     std::scoped_lock lock(devicesMutex);
     const auto it = interopDevices.find(device);
-    return it != interopDevices.end() ? it->second : nullptr;
+    return it != interopDevices.end() ? it->second.createInfo : nullptr;
 }
 
 // vkd3d-proton's names are literals, callers may keep the pointers
@@ -343,7 +394,18 @@ std::vector<Provider> Providers(API api)
     static std::map<std::filesystem::path, std::vector<VulkanRequirements>> files;
 
     std::scoped_lock lock(mutex);
+    static const auto pluginFiles = FindPluginFiles();
     std::vector<Provider> providers;
+
+    const auto requirements = [](const Owner& owner, const std::filesystem::path& path) -> const auto&
+    {
+        auto it = files.find(path);
+
+        if (it == files.end())
+            it = files.emplace(path, ReadRequirements(owner, path)).first;
+
+        return it->second;
+    };
 
     for (uint32_t k = 0; k < (uint32_t) CustomProviders::Kind::Count; k++)
     {
@@ -356,14 +418,19 @@ std::vector<Provider> Providers(API api)
                 continue;
 
             const auto path = CustomProviders::Folder(name) / CustomProviders::Info(kind).folder / RequirementsFile;
-            auto it = files.find(path);
+            const auto& sets = requirements({ name, kind }, path);
 
-            if (it == files.end())
-                it = files.emplace(path, ReadRequirements(name, kind, path)).first;
-
-            if (!it->second.empty() && RunsOn(name, kind, api))
-                providers.push_back({ name, kind, IsSelected(name, kind, api), it->second });
+            if (!sets.empty() && RunsOn(name, kind, api))
+                providers.push_back({ { name, kind }, IsSelected(name, kind, api), sets });
         }
+    }
+
+    for (const auto& [name, path] : pluginFiles)
+    {
+        const auto& sets = requirements({ name }, path);
+
+        if (!sets.empty())
+            providers.push_back({ { name }, IsPluginSelected(name, api), sets });
     }
 
     std::ranges::stable_partition(providers, &Provider::selected);
@@ -410,7 +477,7 @@ std::vector<std::string> InstanceExtensions(const std::vector<Provider>& provide
                 if (Contains(available, name))
                     AddName(needed, name);
                 else
-                    LOG_WARN("There is no {}, which custom {} asks for", name, Label(provider.name, provider.kind));
+                    LOG_WARN("There is no {}, which {} asks for", name, Label(provider.owner));
             }
         }
     }
@@ -700,7 +767,7 @@ struct DeviceCreateInfo::Impl
 
         const auto add = [&](const VulkanRequirements& set)
         {
-            SetState state { provider.name, provider.kind, set.name };
+            SetState state { provider.owner, set.name };
             state.missing = baseMissing.empty() ? AddSet(set, state.changes) : "[" + std::string(BaseSet) + "]";
 
             if (IsBase(set.name))
@@ -837,10 +904,7 @@ std::vector<SetState> DeviceCreateInfo::RefusedSets() const
     for (auto& set : sets)
     {
         const auto isMissingBase = [&set](const SetState& other)
-        {
-            return other.provider == set.provider && other.kind == set.kind && IsBase(other.set) &&
-                   !other.missing.empty();
-        };
+        { return other.owner == set.owner && IsBase(other.set) && !other.missing.empty(); };
 
         if (set.missing.empty() && std::ranges::any_of(sets, isMissingBase))
             set.missing = "[" + std::string(BaseSet) + "]";
@@ -865,19 +929,19 @@ void DeviceDestroyed(VkDevice device)
     std::erase_if(devices, [device](const auto& entry) { return entry.first == device; });
 }
 
-void InteropDeviceCreated(VkDevice device, std::shared_ptr<const DeviceCreateInfo> createInfo)
+void InteropDeviceCreated(VkDevice device, std::vector<SetState> sets,
+                          std::shared_ptr<const DeviceCreateInfo> createInfo)
 {
-    LogSets(createInfo->Sets());
+    LogSets(sets);
 
-    for (const auto& name : createInfo->AddedExtensions())
-        LOG_INFO("Added {} to vkd3d-proton's device", name);
+    if (createInfo != nullptr)
+    {
+        for (const auto& name : createInfo->AddedExtensions())
+            LOG_INFO("Added {} to vkd3d-proton's device", name);
+    }
 
     std::scoped_lock lock(devicesMutex);
-
-    if (createInfo->Changes())
-        interopDevices.insert_or_assign(device, std::move(createInfo));
-    else
-        interopDevices.erase(device);
+    interopDevices.insert_or_assign(device, InteropDevice { std::move(sets), std::move(createInfo) });
 }
 
 void HookInterop(ID3D12DXVKInteropDevice* device)
@@ -907,6 +971,16 @@ void HookInterop(ID3D12DXVKInteropDevice* device)
 
 std::string Missing(const std::string& name, CustomProviders::Kind kind)
 {
+    Owner owner { name, kind };
+
+    if (const auto registered = CustomProviders::FindPlugin(name, kind))
+    {
+        if (registered->plugin.empty())
+            return {};
+
+        owner = { registered->plugin };
+    }
+
     std::scoped_lock lock(devicesMutex);
 
     if (devices.empty())
@@ -914,10 +988,24 @@ std::string Missing(const std::string& name, CustomProviders::Kind kind)
 
     for (const auto& set : devices.back().second)
     {
-        if (set.kind == kind && IsBase(set.set) && _stricmp(set.provider.c_str(), name.c_str()) == 0)
+        if (set.owner == owner && IsBase(set.set))
             return set.missing;
     }
 
     return {};
+}
+
+bool IsSetEnabled(VkDevice device, const Owner& owner, const std::string& set)
+{
+    const auto isOn = [&](const SetState& state)
+    { return state.owner == owner && state.missing.empty() && _stricmp(state.set.c_str(), set.c_str()) == 0; };
+
+    std::scoped_lock lock(devicesMutex);
+
+    if (const auto it = interopDevices.find(device); it != interopDevices.end())
+        return std::ranges::any_of(it->second.sets, isOn);
+
+    const auto it = std::ranges::find(devices, device, &decltype(devices)::value_type::first);
+    return it != devices.end() && std::ranges::any_of(it->second, isOn);
 }
 } // namespace CustomVulkan

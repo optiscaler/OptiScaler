@@ -4,7 +4,8 @@
 // bin/Release/SamplePlugin.asi to the plugins folder next to OptiScaler and set LoadAsiPlugins=true
 // in OptiScaler.ini. Two tabs show up under PLUGINS in the menu and
 // the settings are kept in the [Plugin.SamplePlugin] section of OptiScaler.ini.
-// It also registers two upscalers, "Sample FSR" and "Sample DLSS", that always fail.
+// It also registers two upscalers, "Sample FSR" and "Sample DLSS", that always fail. What they would need from a Vulkan
+// game is in SamplePlugin.vulkan_requirements.ini, the build puts it next to the plugin.
 
 #include <Windows.h>
 
@@ -239,7 +240,15 @@ uint32_t FfxFailWith2(void*, void*) { return FfxReturnError; }
 uint32_t FfxFailWith3(void*, void*, void*) { return FfxReturnError; }
 uint32_t NgxFailWith4(void*, void*, void*, void*) { return NgxResultFail; }
 uint32_t NgxFailWith5(void*, void*, void*, void*, void*) { return NgxResultFail; }
-uint32_t NgxFailWith7(void*, void*, void*, void*, void*, void*, void*) { return NgxResultFail; }
+
+// The device was created before the provider runs, this tells what it can use of vulkan_requirements.ini
+uint32_t NgxVulkanInit(void*, void*, void*, void*, void* device, void*, void*)
+{
+    const bool fp16 = OPTI_API_HAS(api, IsVulkanSetEnabled) && api->IsVulkanSetEnabled(self, device, "FP16 model");
+    api->Log(self, OptiLog_Info, fp16 ? "Would use the FP16 model" : "Would use the FP32 model");
+
+    return NgxResultFail;
+}
 
 struct Export
 {
@@ -260,7 +269,7 @@ const Export ngxExports[] = {
     { "NVSDK_NGX_D3D12_CreateFeature", (void*) NgxFailWith4 },
     { "NVSDK_NGX_D3D12_EvaluateFeature", (void*) NgxFailWith4 },
     { "NVSDK_NGX_D3D12_ReleaseFeature", (void*) NgxFailWith1 },
-    { "NVSDK_NGX_VULKAN_Init_Ext", (void*) NgxFailWith7 },
+    { "NVSDK_NGX_VULKAN_Init_Ext", (void*) NgxVulkanInit },
     { "NVSDK_NGX_VULKAN_CreateFeature", (void*) NgxFailWith4 },
     { "NVSDK_NGX_VULKAN_EvaluateFeature", (void*) NgxFailWith4 },
     { "NVSDK_NGX_VULKAN_ReleaseFeature", (void*) NgxFailWith1 },

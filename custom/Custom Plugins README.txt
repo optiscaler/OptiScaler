@@ -25,6 +25,7 @@ e.g. XMX-SR
 Select `xmxsr` under Upscalers, and FFX Upscaler subsection will have the different presets
 
 Some DLLs come with a "vulkan_requirements.ini", for Vulkan games and for DX12 games on Linux. It belongs next to the DLL, this goes for FG and RR DLLs too.
+The one of an ASI plugin is named after it and belongs next to it, e.g. `plugins\MyPlugin.vulkan_requirements.ini` for `MyPlugin.asi`.
 
 ---
 
