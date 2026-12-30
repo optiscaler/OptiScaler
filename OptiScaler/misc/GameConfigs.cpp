@@ -209,10 +209,10 @@ const std::vector<GameConfig> gameConfigs = {
         .quirks = { LoadD3D12Manually, ExactSwapchainImageCount },
     },
 
-    // Where Winds Meet
+    // Where Winds Meet (wwm.exe international client, yysls.exe CN client)
     // SL spoof enough to unlock everything DLSS, required to avoid forced DLSS dilated MVs
     {
-        .exes = { "wwm.exe" },
+        .exes = { "wwm.exe", "yysls.exe" },
         .defaults = { DxgiSpoofing = false },
         .quirks = { ForceFGRenderSizeMVs },
     },
