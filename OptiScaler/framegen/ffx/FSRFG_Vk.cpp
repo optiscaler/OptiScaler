@@ -556,6 +556,7 @@ bool FSRFG_Vk::CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* 
     _swapchainAllocator = pAllocator;
     _swapchainFormat = pCreateInfo->imageFormat;
     _swapchainExtent = pCreateInfo->imageExtent;
+    _inputRenderSize = {};
     *pSwapchain = _swapchain;
 
     return true;
@@ -711,9 +712,17 @@ bool FSRFG_Vk::Shutdown()
         semaphore = VK_NULL_HANDLE;
     }
 
-    for (auto& copy : _hudlessCopies)
-        DestroyCopy(copy);
+    for (int i = 0; i < BUFFER_COUNT; i++)
+    {
+        DestroyCopy(_hudlessCopies[i]);
+        DestroyCopy(_hudlessStored[i]);
 
+        for (auto& copy : _viewCopies[i])
+            DestroyCopy(copy);
+    }
+
+    _depthConvert.reset();
+    _velocityConvert.reset();
     _hudCopy.reset();
     _hudlessCompare.reset();
 
@@ -786,7 +795,12 @@ void FSRFG_Vk::CreateContext()
     else
         createFg.maxRenderSize = createFg.displaySize;
 
+    createFg.maxRenderSize.width = std::max(createFg.maxRenderSize.width, _inputRenderSize.width);
+    createFg.maxRenderSize.height = std::max(createFg.maxRenderSize.height, _inputRenderSize.height);
+    _maxRenderSize = createFg.maxRenderSize;
+
     auto flags = _constants.flags;
+    _contextFlags = flags;
 
     if (flags & FG_Flags::Hdr)
         createFg.flags |= FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE;
@@ -797,7 +811,7 @@ void FSRFG_Vk::CreateContext()
     if (flags & FG_Flags::JitteredMVs)
         createFg.flags |= FFX_FRAMEGENERATION_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION;
 
-    if ((flags & FG_Flags::DisplayResolutionMVs) && !(state.gameQuirks & GameQuirk::ForceFGRenderSizeMVs))
+    if (TakesDisplayResVelocity())
         createFg.flags |= FFX_FRAMEGENERATION_ENABLE_DISPLAY_RESOLUTION_MOTION_VECTORS;
 
     if (flags & FG_Flags::Async)
@@ -855,7 +869,6 @@ void FSRFG_Vk::CreateContext()
 
     LOG_INFO("FG context creation result: {}", FfxApiProxy::ReturnCodeToString(result));
 
-    _contextFlags = flags;
     _isActive = result == FFX_API_RETURN_OK;
     _lastDispatchedFrame = 0;
 
@@ -1065,6 +1078,121 @@ bool FSRFG_Vk::Present()
     return false;
 }
 
+bool FSRFG_Vk::TakesDisplayResVelocity() const
+{
+    return (_contextFlags & FG_Flags::DisplayResolutionMVs) &&
+           !(State::Instance().gameQuirks & GameQuirk::ForceFGRenderSizeMVs);
+}
+
+InputRect FSRFG_Vk::UsedRect(const VkFGResource& resource)
+{
+    return InputRect::Within(resource.left, resource.top, resource.width, resource.height, resource.imageWidth,
+                             resource.imageHeight);
+}
+
+bool FSRFG_Vk::PrepareInputs(VkCommandBuffer cmdBuffer, int fIndex, VkFGResource& depth, VkFGResource& velocity,
+                             float (&velocityScale)[2])
+{
+    // The other inputs give them as FFX takes them
+    if (!InputHasSubrects())
+        return true;
+
+    auto distortion = GetResource(FG_ResourceType::Distortion, fIndex);
+    std::optional<DistortionInput> field;
+
+    if (distortion.has_value() && distortion->distortion.has_value())
+    {
+        field = DistortionInput { UsedRect(distortion.value()), distortion->distortion->scale,
+                                  distortion->distortion->bias };
+
+        LOG_TRACE("Distortion field: {:X}, used: {}x{} at {},{}, scale: {}, bias: {}", (size_t) distortion->image,
+                  field->rect.width, field->rect.height, field->rect.x, field->rect.y, field->scale, field->bias);
+    }
+
+    const auto inputs = FfxInputs::GetPrepareInputs(
+        UsedRect(depth), UsedRect(velocity), velocityScale,
+        TakesDisplayResVelocity()
+            ? std::optional(FfxApiDimensions2D { _swapchainExtent.width, _swapchainExtent.height })
+            : std::nullopt,
+        field);
+
+    velocityScale[0] = inputs.velocityScale[0];
+    velocityScale[1] = inputs.velocityScale[1];
+
+    if (!inputs.depth.has_value() && !inputs.velocity.has_value())
+        return true;
+
+    constexpr auto readLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    // The shader can only read images with a view
+    auto addView = [&](VkFGResource& resource)
+    {
+        return resource.view != VK_NULL_HANDLE ||
+               CopyImage(cmdBuffer, resource, _viewCopies[fIndex][resource.type], resource.format);
+    };
+
+    auto convert = [&](std::unique_ptr<RegionConvert_Vk>& shader, const char* name, VkFGResource& input,
+                       const std::optional<RegionConvertParams>& params, FfxApiDimensions2D size, VkFormat format)
+    {
+        if (!params.has_value())
+            return true;
+
+        if (shader == nullptr)
+            shader = std::make_unique<RegionConvert_Vk>(name, _device, _physicalDevice);
+
+        if (!shader->IsInit() || !addView(input))
+        {
+            LOG_ERROR("Couldn't convert {}", name);
+            return false;
+        }
+
+        ImageBarrier(cmdBuffer, input.image, input.format, input.layout, readLayout);
+
+        const bool converted =
+            shader->Dispatch(cmdBuffer, input.view, field.has_value() ? distortion->view : VK_NULL_HANDLE,
+                             params.value(), size.width, size.height, format);
+
+        ImageBarrier(cmdBuffer, input.image, input.format, readLayout, input.layout);
+
+        if (!converted)
+        {
+            LOG_ERROR("Couldn't convert {}", name);
+            return false;
+        }
+
+        input.image = shader->GetImage();
+        input.view = shader->GetImageView();
+        input.format = format;
+        input.layout = readLayout;
+        input.imageWidth = size.width;
+        input.imageHeight = size.height;
+        input.left = 0;
+        input.top = 0;
+        input.width = size.width;
+        input.height = size.height;
+
+        return true;
+    };
+
+    if (field.has_value())
+    {
+        if (!addView(distortion.value()))
+            return false;
+
+        ImageBarrier(cmdBuffer, distortion->image, distortion->format, distortion->layout, readLayout);
+    }
+
+    const bool result =
+        convert(_depthConvert, "FSRFG_Depth", depth, inputs.depth, inputs.renderSize, VK_FORMAT_R32_SFLOAT) &&
+        convert(_velocityConvert, "FSRFG_Velocity", velocity, inputs.velocity, inputs.velocitySize,
+                VK_FORMAT_R16G16_SFLOAT);
+
+    if (field.has_value())
+        ImageBarrier(cmdBuffer, distortion->image, distortion->format, readLayout, distortion->layout);
+
+    return result;
+}
+
 VkSemaphore FSRFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo)
 {
     if (_fgContext == nullptr)
@@ -1090,6 +1218,24 @@ VkSemaphore FSRFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo)
 
     auto& state = State::Instance();
     auto config = Config::Instance();
+    const bool subrects = InputHasSubrects();
+
+    if (subrects)
+    {
+        const auto rect = UsedRect(depth.value());
+
+        if (rect.width > _maxRenderSize.width || rect.height > _maxRenderSize.height)
+        {
+            LOG_INFO("Render size {}x{} is over the context's {}x{}, recreating it", rect.width, rect.height,
+                     _maxRenderSize.width, _maxRenderSize.height);
+
+            _inputRenderSize.width = std::max(_inputRenderSize.width, rect.width);
+            _inputRenderSize.height = std::max(_inputRenderSize.height, rect.height);
+            state.fgChanged = true;
+            state.scChanged = true;
+            return VK_NULL_HANDLE;
+        }
+    }
 
     if (_preparedSemaphore[fIndex] == VK_NULL_HANDLE)
     {
@@ -1147,16 +1293,50 @@ VkSemaphore FSRFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo)
         rectHeight = 0;
     }
 
+    const auto rectLeft = _interpolationLeft[fIndex].value_or((_swapchainExtent.width - rectWidth) / 2);
+    const auto rectTop = _interpolationTop[fIndex].value_or((_swapchainExtent.height - rectHeight) / 2);
+
     _hudlessInCopy[fIndex] = false;
 
     if (auto hudless = GetResource(FG_ResourceType::HudlessColor, fIndex); hudless && fitsSwapchain)
     {
+        // FFX compares it with the backbuffer pixel by pixel, a smaller one has to be put where the image is
+        const bool aligned = !subrects || (hudless->imageWidth == _swapchainExtent.width &&
+                                           hudless->imageHeight == _swapchainExtent.height);
+        const auto used = UsedRect(*hudless);
+        const CopyRegion region {
+            { used.x, used.y }, { (int32_t) rectLeft, (int32_t) rectTop }, { used.width, used.height }, _swapchainExtent
+        };
+
+        if (!aligned &&
+            (used.width != rectWidth || used.height != rectHeight || rectLeft + rectWidth > _swapchainExtent.width ||
+             rectTop + rectHeight > _swapchainExtent.height))
+        {
+            static bool warned = false;
+            if (!std::exchange(warned, true))
+            {
+                LOG_WARN("Skipping a hudless of {}x{}, it doesn't fit the {}x{} at {},{} image", used.width,
+                         used.height, rectWidth, rectHeight, rectLeft, rectTop);
+            }
+
+            hudless.reset();
+        }
+
+        // A blit decodes sRGB but the stored values are needed
+        if (hudless && WithoutSrgb(hudless->format) != hudless->format &&
+            WithoutSrgb(hudless->format) != WithoutSrgb(FfxFormat()) && FfxFormat() == WithoutSrgb(FfxFormat()) &&
+            !CopyImage(cmdBuffer, *hudless, _hudlessStored[fIndex], WithoutSrgb(hudless->format)))
+        {
+            hudless.reset();
+        }
+
         // FFX only accepts a few formats close to the swapchain's, converting avoids that.
         // The HUD shaders change and read our copy.
-        if (hudless->format != FfxFormat() || HudCutoffThreshold().has_value() || state.fgHudlessCompare)
+        if (hudless &&
+            (!aligned || hudless->format != FfxFormat() || HudCutoffThreshold().has_value() || state.fgHudlessCompare))
         {
             // Already copied by SetResource in the right format, no need for another one
-            if (auto own = OwnCopy(*hudless, (int) fIndex); own != nullptr && hudless->format == FfxFormat())
+            if (auto own = OwnCopy(*hudless, (int) fIndex); own != nullptr && aligned && hudless->format == FfxFormat())
             {
                 DestroyCopy(_hudlessCopies[fIndex]);
                 _hudlessTarget[fIndex] = *own;
@@ -1164,7 +1344,8 @@ VkSemaphore FSRFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo)
             }
             else
             {
-                _hudlessInCopy[fIndex] = CopyImage(cmdBuffer, *hudless, _hudlessCopies[fIndex], FfxFormat());
+                _hudlessInCopy[fIndex] =
+                    CopyImage(cmdBuffer, *hudless, _hudlessCopies[fIndex], FfxFormat(), aligned ? nullptr : &region);
                 _hudlessTarget[fIndex] = _hudlessCopies[fIndex];
             }
 
@@ -1178,10 +1359,8 @@ VkSemaphore FSRFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo)
             LOG_WARN("Hudless layout {} isn't supported", magic_enum::enum_name(hudless->layout));
     }
 
-    fgConfig.generationRect.left =
-        config->FGRectLeft.value_or(_interpolationLeft[fIndex].value_or((_swapchainExtent.width - rectWidth) / 2));
-    fgConfig.generationRect.top =
-        config->FGRectTop.value_or(_interpolationTop[fIndex].value_or((_swapchainExtent.height - rectHeight) / 2));
+    fgConfig.generationRect.left = config->FGRectLeft.value_or(rectLeft);
+    fgConfig.generationRect.top = config->FGRectTop.value_or(rectTop);
     fgConfig.generationRect.width = config->FGRectWidth.value_or(rectWidth);
     fgConfig.generationRect.height = config->FGRectHeight.value_or(rectHeight);
 
@@ -1208,21 +1387,30 @@ VkSemaphore FSRFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo)
     ffxDispatchDescFrameGenerationPrepare dfgPrepare {};
     dfgPrepare.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE;
 
-    // Hacky way but should do
-    const float* cameraDataRaw = dfgCameraData.cameraPosition;
-    bool cameraDataIsZeroed = std::all_of(cameraDataRaw, cameraDataRaw + 12, [](float v) { return v == 0.0f; });
-
-    // Don't link the camera struct if it's just all zeros
+    // Don't link the camera struct without a usable camera
     // Specifically the driver upgrade dll is looking at this and falling back to FSR 3 FG
-    if (!cameraDataIsZeroed)
+    if (FfxInputs::NormalizeCamera(dfgCameraData))
         dfgPrepare.header.pNext = &dfgCameraData.header;
 
     dfgPrepare.commandList = cmdBuffer;
     dfgPrepare.frameID = willDispatchFrame;
     dfgPrepare.flags = fgConfig.flags;
     dfgPrepare.renderSize = { depth->width, depth->height };
+
+    if (subrects)
+    {
+        const auto rect = UsedRect(depth.value());
+        dfgPrepare.renderSize = { rect.width, rect.height };
+    }
+
+    float velocityScale[2] = { _mvScaleX[fIndex], _mvScaleY[fIndex] };
+
+    // The begun command buffer is just reset on the next use
+    if (!PrepareInputs(cmdBuffer, fIndex, depth.value(), velocity.value(), velocityScale))
+        return VK_NULL_HANDLE;
+
     dfgPrepare.jitterOffset = { _jitterX[fIndex], _jitterY[fIndex] };
-    dfgPrepare.motionVectorScale = { _mvScaleX[fIndex], _mvScaleY[fIndex] };
+    dfgPrepare.motionVectorScale = { velocityScale[0], velocityScale[1] };
     dfgPrepare.cameraFar = _cameraFar[fIndex];
     dfgPrepare.cameraNear = _cameraNear[fIndex];
     dfgPrepare.cameraFovAngleVertical = _cameraVFov[fIndex];

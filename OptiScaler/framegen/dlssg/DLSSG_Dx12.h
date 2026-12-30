@@ -19,6 +19,9 @@ class DLSSG_Dx12 : public virtual IFGFeature_Dx12, public DLSSG_Common
 
     bool Dispatch();
 
+    // Makes a bidirectional field in the motion vectors' units out of an FFX one, before Dispatch tags it
+    void ConvertDistortion(int fIndex);
+
   protected:
     void ReleaseObjects() override final;
     void CreateObjects(ID3D12Device* InDevice) override final;

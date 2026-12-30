@@ -7,10 +7,10 @@
 #include "proxies/Nvngx_Proxy.h"
 #include "proxies/Ntdll_Proxy.h"
 #include <proxies/FfxApi_Proxy.h>
-#include <numbers>
 #include <misc/IdentifyGpu.h>
 #include <hooks/Vulkan_Hooks.h>
 #include <framegen/CameraProjection.h>
+#include <framegen/ffx/FfxInputs.h>
 #include <framegen/ffx/FSRFG_Vk.h>
 #include <fsr4/FSR4DriverProviderVk.h>
 #include <framegen/overlap/FGOverlap.h>
@@ -617,17 +617,6 @@ NVSDK_NGX_Result Nvngx_FFX::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InC
     return Evaluate(ApiDx12, &backendDesc.header, InOurHandle->device, InCmdList, InOurHandle, InParameters);
 }
 
-// Part of a DLSSG input the game wants used
-struct InputRect
-{
-    int32_t x = 0;
-    int32_t y = 0;
-    uint32_t width = 0;
-    uint32_t height = 0;
-
-    bool SameSize(const InputRect& other) const { return width == other.width && height == other.height; }
-};
-
 // The subrect of the first prefix that has a usable one, otherwise the whole resource
 static InputRect GetSubrect(NVSDK_NGX_Parameter* InParameters, std::initializer_list<std::string> prefixes,
                             const FfxApiResource& resource)
@@ -654,21 +643,6 @@ static InputRect GetSubrect(NVSDK_NGX_Parameter* InParameters, std::initializer_
     return { 0, 0, resource.description.width, resource.description.height };
 }
 
-static RegionConvertParams GetRegion(const InputRect& source, const InputRect& target)
-{
-    RegionConvertParams params {};
-    params.sourceOffset[0] = source.x;
-    params.sourceOffset[1] = source.y;
-    params.sourceSize[0] = (int32_t) source.width;
-    params.sourceSize[1] = (int32_t) source.height;
-    params.targetOffset[0] = target.x;
-    params.targetOffset[1] = target.y;
-    params.targetSize[0] = (int32_t) target.width;
-    params.targetSize[1] = (int32_t) target.height;
-
-    return params;
-}
-
 // Format a hudless is converted to when FFX can't take it with the backbuffer, 0 when it can't be stored
 static uint32_t GetHudlessTargetFormat(int precisionGroup)
 {
@@ -691,8 +665,6 @@ static uint32_t GetHudlessTargetFormat(int precisionGroup)
 
 static CameraFrustum GetFrustum(NVSDK_NGX_Parameter* InParameters)
 {
-    using CameraProjection::IsSet;
-
     CameraFrustum frustum {};
 
     uint32_t orthographic = 0;
@@ -709,26 +681,7 @@ static CameraFrustum GetFrustum(NVSDK_NGX_Parameter* InParameters)
         InParameters->Get("DLSSG.CameraFar", &frustum.farPlane);
         InParameters->Get("DLSSG.CameraFOV", &frustum.verticalFov);
 
-        // Some games give them swapped for inverted depth
-        if (IsSet(frustum.farPlane) && frustum.nearPlane > frustum.farPlane)
-            std::swap(frustum.nearPlane, frustum.farPlane);
-
-        // RTX Remix games give a FOV of 0
-        if (!IsSet(frustum.verticalFov))
-            frustum.verticalFov = 90.0f;
-
-        // Some games give degrees, some radians
-        if (frustum.verticalFov > 10.0f)
-            frustum.verticalFov *= std::numbers::pi_v<float> / 180.0f;
-
-        if (!IsSet(frustum.nearPlane))
-            frustum.nearPlane = 0.1f;
-
-        if (!IsSet(frustum.farPlane) ||
-            (double) frustum.farPlane > (double) frustum.nearPlane * CameraProjection::InfiniteFarRatio)
-        {
-            frustum.farPlane = std::numeric_limits<float>::infinity();
-        }
+        CameraProjection::FixSeparateValues(frustum);
     }
 
     return frustum;
@@ -740,26 +693,9 @@ static bool GetVector(NVSDK_NGX_Parameter* InParameters, const std::string& name
 
     for (int i = 0; i < 3; i++)
     {
-        if (InParameters->Get((name + axes[i]).c_str(), &out[i]) != NVSDK_NGX_Result_Success ||
-            !std::isfinite(out[i]) || std::abs(out[i]) >= 1.0e30f)
-        {
+        if (InParameters->Get((name + axes[i]).c_str(), &out[i]) != NVSDK_NGX_Result_Success)
             return false;
-        }
     }
-
-    return true;
-}
-
-// False when the vector has no direction
-static bool Normalize(float (&vector)[3])
-{
-    const float length = std::sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
-
-    if (!std::isfinite(length) || length < 1.0e-6f)
-        return false;
-
-    for (auto& value : vector)
-        value /= length;
 
     return true;
 }
@@ -853,84 +789,46 @@ NVSDK_NGX_Result Nvngx_FFX::Evaluate(const Nvngx_FFX_Api& api, ffxApiHeader* bac
     InParameters->Get("DLSSG.MvecScaleX", &velocityScale[0]);
     InParameters->Get("DLSSG.MvecScaleY", &velocityScale[1]);
 
-    const float velocityToUv[2] = { velocityScale[0] / velocityRect.width, velocityScale[1] / velocityRect.height };
-
     constexpr const char* fieldName = "DLSSG.BidirectionalDistortionField";
     const auto field = getInput(fieldName);
     const auto fieldRect = GetSubrect(InParameters, { fieldName }, field);
-    bool displayResVelocity = false;
+    std::optional<DistortionInput> distortion;
 
     if (field.resource)
     {
-        // The image is distorted, depth and motion vectors aren't. FFX has an input for the field, but only finds the
-        // motion vectors with it and uses them undistorted. Both get distorted here instead, to fit the image like
-        // without the effect. RG leads from a distorted pixel to its undistorted one, in the units of the motion
-        // vectors and possibly in a low precision format. BA, the way back, isn't needed.
+        distortion = DistortionInput { .rect = fieldRect };
+
         uint32_t lowPrecision = 0;
-        float precisionScale = 1.0f;
-        float precisionBias = 0.0f;
         InParameters->Get("DLSSG.BidirectionalDistortionFieldLowPrecision.IsLowPrecision", &lowPrecision);
 
         if (lowPrecision != 0)
         {
-            InParameters->Get("DLSSG.BidirectionalDistortionFieldLowPrecision.Scale", &precisionScale);
-            InParameters->Get("DLSSG.BidirectionalDistortionFieldLowPrecision.Bias", &precisionBias);
+            InParameters->Get("DLSSG.BidirectionalDistortionFieldLowPrecision.Scale", &distortion->scale);
+            InParameters->Get("DLSSG.BidirectionalDistortionFieldLowPrecision.Bias", &distortion->bias);
         }
-
-        auto depthParams = GetRegion(depthRect, renderRect);
-        depthParams.mode = RegionConvertMode::Distort;
-        depthParams.fieldOffset[0] = fieldRect.x;
-        depthParams.fieldOffset[1] = fieldRect.y;
-        depthParams.fieldSize[0] = (int32_t) fieldRect.width;
-        depthParams.fieldSize[1] = (int32_t) fieldRect.height;
-
-        auto velocityParams = GetRegion(velocityRect, renderRect);
-
-        for (int i = 0; i < 2; i++)
-        {
-            depthParams.fieldScale[i] = precisionScale * velocityToUv[i];
-            depthParams.fieldBias[i] = precisionBias * velocityToUv[i];
-            velocityParams.fieldOffset[i] = depthParams.fieldOffset[i];
-            velocityParams.fieldSize[i] = depthParams.fieldSize[i];
-            velocityParams.fieldScale[i] = depthParams.fieldScale[i];
-            velocityParams.fieldBias[i] = depthParams.fieldBias[i];
-            velocityParams.scale[i] = velocityToUv[i];
-            velocityScale[i] = 1.0f;
-        }
-
-        velocityParams.mode = RegionConvertMode::DistortVelocity;
-
-        depth =
-            api.Convert(InOurHandle, cmdList, InParameters, Nvngx_FFX_Input::Depth, "DLSSG.Depth", depth, fieldName,
-                        field, depthParams, { renderRect.width, renderRect.height }, FFX_API_SURFACE_FORMAT_R32_FLOAT);
-        motionVectors = api.Convert(InOurHandle, cmdList, InParameters, Nvngx_FFX_Input::Velocity, "DLSSG.MVecs",
-                                    motionVectors, fieldName, field, velocityParams,
-                                    { renderRect.width, renderRect.height }, FFX_API_SURFACE_FORMAT_R16G16_FLOAT);
     }
-    else
+
+    // FFX takes them at render or display resolution. When those are the same both ways are too, then it doesn't need a
+    // new context for a change of the render resolution. Distorted ones are always made at render resolution.
+    const bool displayResVelocity =
+        !field.resource && velocityRect.SameSize(displayRect) && !velocityRect.SameSize(renderRect);
+
+    const auto inputs = FfxInputs::GetPrepareInputs(
+        depthRect, velocityRect, velocityScale,
+        displayResVelocity ? std::optional(FfxApiDimensions2D { displayRect.width, displayRect.height }) : std::nullopt,
+        distortion);
+
+    if (inputs.depth.has_value())
     {
-        if (depthRect.x != 0 || depthRect.y != 0)
-        {
-            depth = api.Convert(InOurHandle, cmdList, InParameters, Nvngx_FFX_Input::Depth, "DLSSG.Depth", depth,
-                                nullptr, {}, GetRegion(depthRect, renderRect), { renderRect.width, renderRect.height },
-                                FFX_API_SURFACE_FORMAT_R32_FLOAT);
-        }
+        depth = api.Convert(InOurHandle, cmdList, InParameters, Nvngx_FFX_Input::Depth, "DLSSG.Depth", depth, fieldName,
+                            field, inputs.depth.value(), inputs.renderSize, FFX_API_SURFACE_FORMAT_R32_FLOAT);
+    }
 
-        // FFX takes them at render or display resolution. When those are the same both ways are too, then it doesn't
-        // need a new context for a change of the render resolution.
-        displayResVelocity = velocityRect.SameSize(displayRect) && !velocityRect.SameSize(renderRect);
-
-        if (velocityRect.x != 0 || velocityRect.y != 0 || (!displayResVelocity && !velocityRect.SameSize(renderRect)))
-        {
-            const auto& target = displayResVelocity ? displayRect : renderRect;
-
-            motionVectors = api.Convert(InOurHandle, cmdList, InParameters, Nvngx_FFX_Input::Velocity, "DLSSG.MVecs",
-                                        motionVectors, nullptr, {}, GetRegion(velocityRect, target),
-                                        { target.width, target.height }, FFX_API_SURFACE_FORMAT_R16G16_FLOAT);
-
-            velocityScale[0] = velocityToUv[0] * target.width;
-            velocityScale[1] = velocityToUv[1] * target.height;
-        }
+    if (inputs.velocity.has_value())
+    {
+        motionVectors = api.Convert(InOurHandle, cmdList, InParameters, Nvngx_FFX_Input::Velocity, "DLSSG.MVecs",
+                                    motionVectors, fieldName, field, inputs.velocity.value(), inputs.velocitySize,
+                                    FFX_API_SURFACE_FORMAT_R16G16_FLOAT);
     }
 
     if (!depth.resource || !motionVectors.resource)
@@ -961,7 +859,8 @@ NVSDK_NGX_Result Nvngx_FFX::Evaluate(const Nvngx_FFX_Api& api, ffxApiHeader* bac
 
             if ((aligned || sameArea) && targetFormat != FFX_API_SURFACE_FORMAT_UNKNOWN)
             {
-                auto params = aligned ? GetRegion(displayRect, displayRect) : GetRegion(hudlessRect, backbufferRect);
+                auto params = aligned ? FfxInputs::GetRegion(displayRect, displayRect)
+                                      : FfxInputs::GetRegion(hudlessRect, backbufferRect);
                 params.encodeSrgb = hudless.description.format == FFX_API_SURFACE_FORMAT_R8G8B8A8_SRGB ||
                                     hudless.description.format == FFX_API_SURFACE_FORMAT_B8G8R8A8_SRGB;
 
@@ -1201,8 +1100,7 @@ NVSDK_NGX_Result Nvngx_FFX::Evaluate(const Nvngx_FFX_Api& api, ffxApiHeader* bac
                                GetVector(InParameters, "DLSSG.CameraUp", dfgCameraData.cameraUp) &&
                                GetVector(InParameters, "DLSSG.CameraRight", dfgCameraData.cameraRight) &&
                                GetVector(InParameters, "DLSSG.CameraFwd", dfgCameraData.cameraForward) &&
-                               Normalize(dfgCameraData.cameraUp) && Normalize(dfgCameraData.cameraRight) &&
-                               Normalize(dfgCameraData.cameraForward);
+                               FfxInputs::NormalizeCamera(dfgCameraData);
 
     ffxDispatchDescFrameGenerationPrepare dispatchPrepareDesc {};
     dispatchPrepareDesc.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE;
@@ -1220,7 +1118,7 @@ NVSDK_NGX_Result Nvngx_FFX::Evaluate(const Nvngx_FFX_Api& api, ffxApiHeader* bac
     InParameters->Get("DLSSG.JitterOffsetX", &dispatchPrepareDesc.jitterOffset.x);
     InParameters->Get("DLSSG.JitterOffsetY", &dispatchPrepareDesc.jitterOffset.y);
 
-    dispatchPrepareDesc.motionVectorScale = { velocityScale[0], velocityScale[1] };
+    dispatchPrepareDesc.motionVectorScale = { inputs.velocityScale[0], inputs.velocityScale[1] };
 
     dispatchPrepareDesc.viewSpaceToMetersFactor = 1.0f; // TODO: try query
     dispatchPrepareDesc.frameTimeDelta = (float) frameTime;
@@ -1237,9 +1135,9 @@ NVSDK_NGX_Result Nvngx_FFX::Evaluate(const Nvngx_FFX_Api& api, ffxApiHeader* bac
 
     LOG_TRACE("render: {}x{}, velocity: {}x{}, scale: {} {}, near: {}, far: {}, fov: {}, hudless: {}, camera: {}, "
               "reset: {}",
-              renderRect.width, renderRect.height, velocityRect.width, velocityRect.height, velocityScale[0],
-              velocityScale[1], frustum.nearPlane, frustum.farPlane, frustum.verticalFov, hudless.resource != nullptr,
-              cameraSuccess, reset);
+              renderRect.width, renderRect.height, velocityRect.width, velocityRect.height, inputs.velocityScale[0],
+              inputs.velocityScale[1], frustum.nearPlane, frustum.farPlane, frustum.verticalFov,
+              hudless.resource != nullptr, cameraSuccess, reset);
     LOG_TRACE("backbuffer: {}x{}, used: {}x{} at {},{}, distortion field: {}x{}, used: {}x{} at {},{}",
               backbuffer.description.width, backbuffer.description.height, backbufferRect.width, backbufferRect.height,
               backbufferRect.x, backbufferRect.y, field.description.width, field.description.height, fieldRect.width,

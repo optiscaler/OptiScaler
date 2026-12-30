@@ -127,6 +127,9 @@ bool Sl1_Inputs_Dx12::applyConstants(const sl1::Constants& values, uint32_t fram
     if (frustum.nearPlane != 0.0f && frustum.farPlane == 0.0f)
         frustum.farPlane = std::numeric_limits<float>::infinity();
 
+    if (!fromProjection)
+        CameraProjection::FixSeparateValues(frustum);
+
     LOG_TRACE("SL1 Camera near: {}, far: {}, vertical FOV: {}, from the projection: {}, game sent: {}, {}, {}, "
               "frameIndex: {}, id: {}",
               frustum.nearPlane, frustum.farPlane, frustum.verticalFov, fromProjection, data.cameraNear, data.cameraFar,
@@ -239,6 +242,8 @@ bool Sl1_Inputs_Dx12::reportCachedResource(const CachedTag& tag, ID3D12GraphicsC
     Dx12Resource res {};
     res.resource = d3dRes;
     res.cmdList = cmdBuffer;
+    res.left = tag.hasExtent ? tag.extent.left : 0;
+    res.top = tag.hasExtent ? tag.extent.top : 0;
     res.width = tag.hasExtent ? tag.extent.width : desc.Width;
     res.height = tag.hasExtent ? tag.extent.height : desc.Height;
     res.state = static_cast<D3D12_RESOURCE_STATES>(tag.resource.state);
@@ -313,7 +318,16 @@ bool Sl1_Inputs_Dx12::reportCachedResource(const CachedTag& tag, ID3D12GraphicsC
             res.validity = FG_ResourceValidity::ValidNow;
 
         res.type = FG_ResourceType::HudlessColor;
-        fgOutput->SetInterpolationRect(res.width, res.height);
+        fgOutput->SetInterpolationRect(res.width, res.height, res.frameIndex);
+
+        // A texture like the backbuffer has the image at the same place, otherwise it's not known
+        const auto& backbuffer = state.currentSwapchainDesc.BufferDesc;
+
+        if (desc.Width == backbuffer.Width && desc.Height == backbuffer.Height)
+            fgOutput->SetInterpolationPos(res.left, res.top, res.frameIndex);
+        else
+            fgOutput->ClearInterpolationPos(res.frameIndex);
+
         fgOutput->SetResource(&res);
     }
     else

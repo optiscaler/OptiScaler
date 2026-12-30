@@ -46,7 +46,7 @@ ID3D12Resource* RegionConvert_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdLis
     if (!_init || InCmdList == nullptr || InResource == nullptr || InWidth == 0 || InHeight == 0)
         return nullptr;
 
-    if (InField == nullptr && InParams.mode != RegionConvertMode::Copy)
+    if (InField == nullptr && InParams.NeedsField())
         return nullptr;
 
     if (!EnsureBuffer(InWidth, InHeight, InFormat))
@@ -57,9 +57,13 @@ ID3D12Resource* RegionConvert_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdLis
 
     CreateShaderResourceView(_device, InResource, currentHeap.GetSrvCPU(0));
 
-    // Distortion fields are signed. A copy doesn't read one, but the table needs a valid view.
-    const bool typelessField = InField != nullptr && InField->GetDesc().Format == DXGI_FORMAT_R8G8B8A8_TYPELESS;
-    CreateShaderResourceView(_device, InField != nullptr ? InField : InResource, currentHeap.GetSrvCPU(1),
+    // Bidirectional has the field as its source. A copy doesn't read one, but the table needs a valid view.
+    ID3D12Resource* field = InField != nullptr ? InField : InResource;
+
+    // Distortion fields are signed
+    const bool typelessField =
+        InParams.mode != RegionConvertMode::Copy && field->GetDesc().Format == DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    CreateShaderResourceView(_device, field, currentHeap.GetSrvCPU(1),
                              typelessField ? DXGI_FORMAT_R8G8B8A8_SNORM : DXGI_FORMAT_UNKNOWN);
 
     CreateUnorderedAccessView(_device, _buffer, currentHeap.GetUavCPU(0), 0);

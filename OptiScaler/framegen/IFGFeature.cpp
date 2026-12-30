@@ -336,6 +336,21 @@ void IFGFeature::GetInterpolationPos(UINT& left, UINT& top, int index)
         top = 0;
 }
 
+void IFGFeature::ClearInterpolationPos(int index)
+{
+    if (index < 0)
+        index = GetIndex();
+
+    _interpolationLeft[index].reset();
+    _interpolationTop[index].reset();
+}
+
+bool IFGFeature::InputHasSubrects()
+{
+    const auto input = State::Instance().activeFgInput;
+    return input == FGInput::DLSSG || input == FGInput::XeFG;
+}
+
 void IFGFeature::ResetCounters() { _targetFrame = _frameCount; }
 
 void IFGFeature::UpdateTarget()

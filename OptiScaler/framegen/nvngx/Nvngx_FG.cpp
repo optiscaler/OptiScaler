@@ -1686,11 +1686,11 @@ void VkLayoutBarrier(VkCommandBuffer cmdBuffer, VkImage image, const VkImageSubr
                          nullptr, 0, nullptr, 1, &barrier);
 }
 
-// The frame set a handle moves in: callers laid DLSSG.Depth, MVecs and HUDLess out for the provider it ran on when
-// the set began (ProxyHandle::setInputLayout), the one it moved to may read them in another layout. An input whose
-// arrival layout is known to be that one goes to the provider's layout for its evaluate. The flip meter gives it in
-// Nvngx_FG::InputLayoutParameter, DLSSG_Vk per image through Nvngx_FG::vkInputTagged. Others, like a game's own images
-// tagged in its own layout, stay as they are.
+// The frame set a handle moves in: callers laid DLSSG.Depth, MVecs, HUDLess and the distortion field out for the
+// provider it ran on when the set began (ProxyHandle::setInputLayout), the one it moved to may read them in another
+// layout. An input whose arrival layout is known to be that one goes to the provider's layout for its evaluate. The
+// flip meter gives it in Nvngx_FG::InputLayoutParameter, DLSSG_Vk per image through Nvngx_FG::vkInputTagged. Others,
+// like a game's own images tagged in its own layout, stay as they are.
 std::vector<VkInputTransition> VkInputTransitions(NVSDK_NGX_Parameter* InParameters, VkImageLayout setLayout,
                                                   VkImageLayout providerLayout)
 {
@@ -1704,7 +1704,8 @@ std::vector<VkInputTransition> VkInputTransitions(NVSDK_NGX_Parameter* InParamet
     if (unsigned int layout = 0; InParameters->Get(Nvngx_FG::InputLayoutParameter, &layout) == NVSDK_NGX_Result_Success)
         callerLayout = (VkImageLayout) layout;
 
-    static constexpr const char* inputs[] = { "DLSSG.Depth", "DLSSG.MVecs", "DLSSG.HUDLess" };
+    static constexpr const char* inputs[] = { "DLSSG.Depth", "DLSSG.MVecs", "DLSSG.HUDLess",
+                                              "DLSSG.BidirectionalDistortionField" };
 
     for (auto name : inputs)
     {

@@ -4,6 +4,8 @@
 #include <proxies/FfxApi_Proxy.h>
 #include <shaders/hud_copy/HudCopy_Vk.h>
 #include <shaders/hudless_compare_compute/HCC_Vk.h>
+#include <shaders/region_convert/RegionConvert_Vk.h>
+#include "FfxInputs.h"
 
 // FSR 3.1 FG from the FFX SDK 1.1.4, the last one with Vulkan support,
 // or ML FG (FSR 4) with its swapchain from the AMD Vulkan driver
@@ -47,6 +49,20 @@ class FSRFG_Vk : public virtual IFGFeature_Vk
     // FFX takes these at context creation
     flag_set<FG_Flags> _contextFlags;
 
+    // Biggest render size of the context, games can render at more than the display size
+    FfxApiDimensions2D _maxRenderSize {};
+    FfxApiDimensions2D _inputRenderSize {};
+
+    // Depth and motion vectors with what FFX has no inputs for, like subrects, applied. Only read by the prepare
+    std::unique_ptr<RegionConvert_Vk> _depthConvert;
+    std::unique_ptr<RegionConvert_Vk> _velocityConvert;
+
+    // Copies of inputs that come without a view
+    ImageCopy _viewCopies[BUFFER_COUNT][ResourceTypeCOUNT] {};
+
+    // Stored values of sRGB hudless, blits to another format would decode them
+    ImageCopy _hudlessStored[BUFFER_COUNT] {};
+
     // FFX wants hudless in the swapchain's format, the HUD shaders need it in our copy too
     ImageCopy _hudlessCopies[BUFFER_COUNT] {};
     bool _hudlessInCopy[BUFFER_COUNT] {};
@@ -80,6 +96,12 @@ class FSRFG_Vk : public virtual IFGFeature_Vk
     void ReleaseSwapchainContext();
     ffxReturnCode_t ConfigureEnabled(bool enabled);
     void ConfigureFramePaceTuning();
+
+    // Conversions of the frame's inputs, false when they failed. The results are in SHADER_READ_ONLY_OPTIMAL
+    bool PrepareInputs(VkCommandBuffer cmdBuffer, int fIndex, VkFGResource& depth, VkFGResource& velocity,
+                       float (&velocityScale)[2]);
+    static InputRect UsedRect(const VkFGResource& resource);
+    bool TakesDisplayResVelocity() const;
 
     VkSemaphore Dispatch(const VkPresentInfoKHR* pPresentInfo);
     ffxReturnCode_t DispatchCallback(ffxDispatchDescFrameGeneration* params);

@@ -547,6 +547,7 @@ static const std::pair<FG_ResourceType, sl::BufferType> tagTypes[] = {
     { FG_ResourceType::Velocity, sl::kBufferTypeMotionVectors },
     { FG_ResourceType::HudlessColor, sl::kBufferTypeHUDLessColor },
     { FG_ResourceType::UIColor, sl::kBufferTypeUIColorAndAlpha },
+    { FG_ResourceType::Distortion, sl::kBufferTypeBidirectionalDistortionField },
 };
 
 // Queue parallelism (Config::FGOverlap not Off, DLSSGQueueParallelismMode::eBlockNoClientQueues). By default Streamline
@@ -677,10 +678,21 @@ bool DLSSG_Vk::TagResources(int fIndex)
         slResource.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
 
         sl::Extent extent {};
+        extent.left = resource->left;
+        extent.top = resource->top;
         extent.width = resource->width;
         extent.height = resource->height;
 
         sl::ResourceTag tag { &slResource, bufferType, sl::ResourceLifecycle::eValidUntilPresent, &extent };
+        sl::PrecisionInfo precision(sl::PrecisionInfo::eLinearTransform, 0.0f, 1.0f);
+
+        if (const auto& format = resource->distortion;
+            format.has_value() && (format->scale != 1.0f || format->bias != 0.0f))
+        {
+            precision.scale = format->scale;
+            precision.bias = format->bias;
+            tag.next = &precision;
+        }
 
         auto result =
             StreamlineProxy::Call(StreamlineProxy::SetTagForFrame(), *_frameToken, _viewport, &tag, 1, nullptr);
@@ -748,8 +760,7 @@ bool DLSSG_Vk::CopyGameInputs(int fIndex)
         if (!CopyImage(cmdBuffer, *resource, _presentCopies[fIndex][type], resource->format))
             return fail("the game's own images can't be copied at the present");
 
-        const bool hasCopyLayout = type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity ||
-                                   type == FG_ResourceType::HudlessColor;
+        const bool hasCopyLayout = type != FG_ResourceType::UIColor;
 
         if (hasCopyLayout && copyLayout != VK_IMAGE_LAYOUT_UNDEFINED && resource->layout != copyLayout)
         {

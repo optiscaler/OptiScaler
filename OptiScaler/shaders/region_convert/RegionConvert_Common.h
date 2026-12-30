@@ -5,8 +5,9 @@
 enum class RegionConvertMode : uint32_t
 {
     Copy,
-    Distort,        // Moved to where the distortion field puts it
-    DistortVelocity // Same for motion vectors, scale has to turn them into UVs, the result is in pixels of the target
+    Distort,         // Moved to where the distortion field puts it
+    DistortVelocity, // Same for motion vectors, scale has to turn them into UVs, the result is in pixels of the target
+    Bidirectional // The field as source: RG as it is and in BA the way back, from undistorted to distorted, times scale
 };
 
 // The source region resampled (nearest) into the target region: value * scale + bias. The rest of the target is 0.
@@ -27,6 +28,8 @@ struct RegionConvertParams
 
     uint32_t encodeSrgb = 0; // The source view decodes sRGB, the target holds encoded values
     RegionConvertMode mode = RegionConvertMode::Copy;
+
+    bool NeedsField() const { return mode == RegionConvertMode::Distort || mode == RegionConvertMode::DistortVelocity; }
 };
 
 inline static std::string regionConvertCode = R"(
@@ -66,6 +69,32 @@ float2 DistortionField(float2 uv)
     return lerp(lerp(a, b, weight.x), lerp(c, d, weight.x), weight.y) * fieldScale + fieldBias;
 }
 
+// The distorted position that shows an undistorted one, the field only leads the other way. Newton's method, just
+// following the field runs away where it changes faster than the position, like in the corners of a strong effect
+float2 FindDistorted(float2 undistorted, float2 distorted, int steps)
+{
+    for (int i = 0; i < steps; i++)
+    {
+        float2 field = DistortionField(distorted);
+        float2 error = distorted + field - undistorted;
+
+        // Inwards, outside of the field it doesn't change
+        float2 texel = float2(distorted.x < 0.5 ? 1.0 : -1.0, distorted.y < 0.5 ? 1.0 : -1.0) / float2(fieldSize);
+        float2 dx = (DistortionField(distorted + float2(texel.x, 0.0)) - field) / texel.x + float2(1.0, 0.0);
+        float2 dy = (DistortionField(distorted + float2(0.0, texel.y)) - field) / texel.y + float2(0.0, 1.0);
+        float determinant = dx.x * dy.y - dy.x * dx.y;
+
+        // A field that folds the image has no single answer
+        float2 change = error;
+        if (determinant > 0.05)
+            change = float2(dy.y * error.x - dy.x * error.y, dx.x * error.y - dx.y * error.x) / determinant;
+
+        distorted -= clamp(change, -0.25, 0.25);
+    }
+
+    return distorted;
+}
+
 float3 LinearToSrgb(float3 color)
 {
     float3 low = color * 12.92;
@@ -74,6 +103,7 @@ float3 LinearToSrgb(float3 color)
 }
 
 // mode: 0 copy, 1 moved to where the distortion puts it, 2 the same for motion vectors, which get distorted too
+// 3 the field itself with the way back added, times scale
 [numthreads(16, 16, 1)]
 void CSMain(uint3 dispatchThreadID : SV_DispatchThreadID)
 {
@@ -88,6 +118,15 @@ void CSMain(uint3 dispatchThreadID : SV_DispatchThreadID)
     float2 uv = (float2(position) + 0.5) / float2(targetSize);
     float2 undistorted = uv;
 
+    if (mode == 3)
+    {
+        float2 toUndistorted = DistortionField(uv);
+        float2 distorted = FindDistorted(uv, uv - toUndistorted, 6);
+
+        DestinationTexture[dispatchThreadID.xy] = float4(toUndistorted, distorted - uv) * scale;
+        return;
+    }
+
     if (mode != 0)
         undistorted += DistortionField(uv);
 
@@ -96,12 +135,8 @@ void CSMain(uint3 dispatchThreadID : SV_DispatchThreadID)
 
     if (mode == 2)
     {
-        // The distorted position that shows the previous undistorted one, the field only leads the other way
-        float2 previous = undistorted + value.xy;
-        float2 distorted = uv + value.xy;
-
-        for (int i = 0; i < 4; i++)
-            distorted = previous - DistortionField(distorted);
+        // Both ends of the vector moved to where the distortion puts them
+        float2 distorted = FindDistorted(undistorted + value.xy, uv + value.xy, 3);
 
         value = float4((distorted - uv) * float2(targetSize), 0.0, 0.0);
     }
