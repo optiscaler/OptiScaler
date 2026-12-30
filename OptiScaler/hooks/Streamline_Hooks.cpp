@@ -14,6 +14,7 @@
 #include <upscalers/nvngx/Nvngx_RR.h>
 #include <framegen/xefg/XeFG_Dx12.h>
 #include <proxies/KernelBase_Proxy.h>
+#include <proxies/Streamline_Proxy.h>
 #include <imgui/ImGuiNotify.hpp>
 
 #include <json.hpp>
@@ -1285,6 +1286,14 @@ bool StreamlineHooks::hkdlssg_slOnPluginLoad(sl::param::IParameters* params, con
 {
     LOG_FUNC();
 
+    // OptiScaler's own Streamline is loading a plugin that is shared with the game (driver OTA override).
+    // It gets the plugin's own answer, without the game specific SystemCaps and JSON changes below.
+    if (StreamlineProxy::IsOwnCallOnCurrentThread())
+    {
+        LOG_DEBUG("Called during OptiScaler's Streamline init, skipping the game specific changes");
+        return o_dlssg_slOnPluginLoad != nullptr && o_dlssg_slOnPluginLoad(params, loaderJSON, pluginJSON);
+    }
+
     // TODO: do it better than "static" and hoping for the best
     static std::string config;
 
@@ -2483,6 +2492,8 @@ void StreamlineHooks::hookInterposer(HMODULE slInterposer)
         return;
     }
 
+    State::Instance().TrackGameSlModule(slInterposer);
+
     // Interposer needs this or it might end in an infinite loop calling itself
     if (hookedInterposerModule == slInterposer)
     {
@@ -2790,20 +2801,35 @@ HMODULE& StreamlineHooks::activePluginModule(SlPlugin plugin)
 
 template <StreamlineHooks::SlPlugin P, size_t I> void* StreamlineHooks::slotGetPluginFunction(const char* functionName)
 {
-    auto original = pluginSlots[(size_t) P][I].original;
+    const auto& slot = pluginSlots[(size_t) P][I];
+    auto original = slot.original;
 
     // Can't happen while the module is mapped, but don't crash if it somehow does
     if (original == nullptr)
         return nullptr;
 
-    return dispatchGetPluginFunction(P, original, functionName, _ReturnAddress());
+    return dispatchGetPluginFunction(P, original, functionName, _ReturnAddress(),
+                                     slot.shared.load(std::memory_order_acquire));
 }
 
 void* StreamlineHooks::dispatchGetPluginFunction(SlPlugin plugin, PFN_slGetPluginFunction original,
-                                                 const char* functionName, void* caller)
+                                                 const char* functionName, void* caller, bool shared)
 {
     if (functionName == nullptr)
         return original(functionName);
+
+    // OptiScaler must not cache the game's callbacks or run its per-game policy, even if the
+    // game loaded the exact same DLL first. Only its own DLSS-G replacement policy is applicable.
+    if (StreamlineProxy::IsOwnCallOnCurrentThread())
+    {
+        if ((plugin == SlPlugin::Dlssg || plugin == SlPlugin::LocalDlssg) &&
+            State::Instance().activeFgOutput == FGOutput::DLSSG)
+        {
+            return hklocal_dlssg_slGetPluginFunction(original, functionName, caller);
+        }
+
+        return original(functionName);
+    }
 
     switch (plugin)
     {
@@ -2812,6 +2838,8 @@ void* StreamlineHooks::dispatchGetPluginFunction(SlPlugin plugin, PFN_slGetPlugi
     case SlPlugin::Dlssg:
         return hkdlssg_slGetPluginFunction(original, functionName, caller);
     case SlPlugin::LocalDlssg:
+        if (shared)
+            return hkdlssg_slGetPluginFunction(original, functionName, caller);
         return hklocal_dlssg_slGetPluginFunction(original, functionName, caller);
     case SlPlugin::Reflex:
         return hkreflex_slGetPluginFunction(original, functionName, caller);
@@ -2859,7 +2887,7 @@ bool StreamlineHooks::isSlotAlive(const PluginHookSlot& slot)
     if (slot.module == nullptr || slot.target == nullptr || slot.path.empty())
         return false;
 
-    const auto current = GetMappedPath(slot.module);
+    const auto current = GetMappedPath(slot.module.load(std::memory_order_acquire));
     if (current.empty() || _wcsicmp(current.c_str(), slot.path.c_str()) != 0)
         return false;
 
@@ -2910,45 +2938,70 @@ void StreamlineHooks::clearPluginPointersInRange(uintptr_t base, size_t size)
     clear(o_common_slHookVkAfterPresent, "o_common_slHookVkAfterPresent");
 }
 
-// Caller holds pluginMutex(plugin)
+// Caller holds pluginMutex(plugin) (and both DLSS-G mutexes for Dlssg/LocalDlssg)
 void StreamlineHooks::releaseSlot(SlPlugin plugin, size_t index)
 {
     auto& slot = pluginSlots[(size_t) plugin][index];
 
-    if (slot.module == nullptr)
+    const auto releasedModule = slot.module.load(std::memory_order_acquire);
+    if (releasedModule == nullptr)
         return;
 
     if (!isSlotAlive(slot))
     {
         // Never touch the memory, it's gone or belongs to another image now
-        LOG_DEBUG("{} at {:X} is no longer loaded, releasing its hook slot", pluginName(plugin), (size_t) slot.module);
+        LOG_DEBUG("{} at {:X} is no longer loaded, releasing its hook slot", pluginName(plugin),
+                  (size_t) releasedModule);
 
-        clearPluginPointersInRange(reinterpret_cast<uintptr_t>(slot.module), slot.imageSize);
+        clearPluginPointersInRange(reinterpret_cast<uintptr_t>(releasedModule), slot.imageSize);
     }
 
-    const auto releasedModule = slot.module;
+    const bool wasShared = slot.shared.exchange(false, std::memory_order_acq_rel);
 
+    slot.module.store(nullptr, std::memory_order_release);
     slot.original = nullptr;
     slot.target = nullptr;
-    slot.module = nullptr;
     slot.imageSize = 0;
     slot.path.clear();
     memset(slot.patchBytes, 0, sizeof(slot.patchBytes));
 
-    // Point "active" module to another live copy, if any
-    auto& active = activePluginModule(plugin);
-    if (active == releasedModule)
+    auto updateActive = [releasedModule](SlPlugin targetPlugin)
     {
+        auto& active = activePluginModule(targetPlugin);
+        if (active != releasedModule)
+            return;
+
         active = nullptr;
 
-        for (auto& other : pluginSlots[(size_t) plugin])
+        for (const auto& other : pluginSlots[(size_t) targetPlugin])
         {
             if (other.module != nullptr)
             {
                 active = other.module;
-                break;
+                return;
             }
         }
+
+        if (const auto peer = dlssgPeer(targetPlugin); peer != SlPlugin::Count)
+        {
+            for (const auto& other : pluginSlots[(size_t) peer])
+            {
+                if (other.module != nullptr && other.shared.load(std::memory_order_acquire))
+                {
+                    active = other.module;
+                    return;
+                }
+            }
+        }
+    };
+
+    // Point "active" module to another live copy, if any
+    updateActive(plugin);
+
+    if (wasShared)
+    {
+        if (const auto peer = dlssgPeer(plugin); peer != SlPlugin::Count)
+            updateActive(peer);
     }
 }
 
@@ -2964,7 +3017,7 @@ void StreamlineHooks::releaseDeadSlots(SlPlugin plugin)
     }
 }
 
-// Caller holds pluginMutex(plugin)
+// Caller holds pluginMutex(plugin) (and both DLSS-G mutexes for Dlssg/LocalDlssg)
 void StreamlineHooks::hookPlugin(SlPlugin plugin, HMODULE module)
 {
     const auto name = pluginName(plugin);
@@ -2975,8 +3028,16 @@ void StreamlineHooks::hookPlugin(SlPlugin plugin, HMODULE module)
         return;
     }
 
+    // Record game use even if all slots are occupied or attaching a hook fails.
+    if (plugin != SlPlugin::LocalDlssg)
+        State::Instance().TrackGameSlModule(module);
+
     // Drop copies that Streamline already unloaded (e.g. a rejected OTA plugin)
     releaseDeadSlots(plugin);
+
+    const auto peer = dlssgPeer(plugin);
+    if (peer != SlPlugin::Count)
+        releaseDeadSlots(peer);
 
     auto& slots = pluginSlots[(size_t) plugin];
 
@@ -2987,6 +3048,23 @@ void StreamlineHooks::hookPlugin(SlPlugin plugin, HMODULE module)
             LOG_TRACE("{} at {:X} is already hooked", name, (size_t) module);
             activePluginModule(plugin) = module;
             return;
+        }
+    }
+
+    // Never attach a second detour onto the same sl.dlss_g module: overwriting the target prologue
+    // invalidates the first slot's patchBytes and breaks isSlotAlive()/slGetPluginFunction.
+    if (peer != SlPlugin::Count)
+    {
+        for (auto& peerSlot : pluginSlots[(size_t) peer])
+        {
+            if (peerSlot.module == module)
+            {
+                peerSlot.shared.store(true, std::memory_order_release);
+                activePluginModule(plugin) = module;
+                LOG_TRACE("{} at {:X} is already hooked as {}, sharing hook slot", name, (size_t) module,
+                          pluginName(peer));
+                return;
+            }
         }
     }
 
@@ -3044,10 +3122,11 @@ void StreamlineHooks::hookPlugin(SlPlugin plugin, HMODULE module)
     }
 
     slot.target = reinterpret_cast<void*>(target);
-    slot.module = module;
     slot.imageSize = imageSize;
     slot.path = GetMappedPath(module);
+    slot.shared.store(false, std::memory_order_release);
     memcpy(slot.patchBytes, slot.target, kPatchBytes);
+    slot.module.store(module, std::memory_order_release);
 
     activePluginModule(plugin) = module;
 
@@ -3060,6 +3139,15 @@ bool StreamlineHooks::isPluginHooked(SlPlugin plugin)
     {
         if (slot.module != nullptr)
             return true;
+    }
+
+    if (const auto peer = dlssgPeer(plugin); peer != SlPlugin::Count)
+    {
+        for (const auto& slot : pluginSlots[(size_t) peer])
+        {
+            if (slot.module != nullptr && slot.shared.load(std::memory_order_acquire))
+                return true;
+        }
     }
 
     return false;
@@ -3097,6 +3185,18 @@ void StreamlineHooks::onModuleFreed(PVOID module)
 
         // try_lock: never block here, FreeLibrary can be called from places we don't control.
         // If it's busy, the hook call holding it will release dead slots itself.
+        if (dlssgPeer(plugin) != SlPlugin::Count)
+        {
+            // Lock in the same order as LibraryLoad_Hooks (Dlssg, then LocalDlssg)
+            std::unique_lock lockDlssg(mutexHookDlssg, std::try_to_lock);
+            std::unique_lock lockLocalDlssg(mutexHookLocalDlssg, std::try_to_lock);
+            if (!lockDlssg.owns_lock() || !lockLocalDlssg.owns_lock())
+                continue;
+
+            releaseDeadSlots(plugin);
+            continue;
+        }
+
         std::unique_lock lock(pluginMutex(plugin), std::try_to_lock);
         if (!lock.owns_lock())
             continue;

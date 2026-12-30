@@ -2,6 +2,8 @@
 #include "input_reflex.h"
 #include <nvapi/NvApiHooks.h>
 #include <hooks/Vulkan_Hooks.h>
+#include <hooks/FG_Hooks.h>
+#include <proxies/Streamline_Proxy.h>
 #include <low_latency/low_latency_tech/ll_reflex_vk.h>
 
 #include <intrin.h>
@@ -12,12 +14,10 @@
 // Streamline's own threads (the async markers of the generated frames' presents)
 bool InputReflex::FromOptiScaler(void* returnAddress)
 {
-    if (ReflexHooks::optiScalerCall)
+    if (ReflexHooks::optiScalerCall || StreamlineProxy::IsOwnCallOnCurrentThread())
         return true;
 
-    auto& state = State::Instance();
-
-    return state.optiSlInterposer != nullptr && state.IsOptiStreamlineModule(Util::GetCallerModule(returnAddress));
+    return State::Instance().IsExclusiveOptiStreamlineModule(Util::GetCallerModule(returnAddress));
 }
 
 // With NVIDIA's nvapi OptiScaler's Streamline reaches the driver, with fakenvapi it's the OptiScaler input
@@ -195,6 +195,10 @@ NvAPI_Status InputReflex::D3D12_SetAsyncFrameMarker(ID3D12CommandQueue* pCommand
         return NVAPI_INVALID_ARGUMENT;
 
     bool own = FromOptiScaler(_ReturnAddress());
+
+    // A shared DLL does not identify the worker's role, but the output's separate present queue does.
+    if (!own && FGHooks::IsDedicatedDLSSGPresentQueue(pCommandQueue))
+        own = State::Instance().IsOptiStreamlineModule(Util::GetCallerModule(_ReturnAddress()));
 
     if (own)
     {

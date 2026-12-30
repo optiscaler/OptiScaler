@@ -345,6 +345,12 @@ VOID WINAPI KernelHooks::hk_K32_OutputDebugStringA(LPCSTR lpOutputString)
 
 // Load Library checks
 
+static inline HMODULE FinishLoad(HMODULE result, std::wstring_view name)
+{
+    LibraryLoadHooks::TrackStreamlineLoad(result, name);
+    return result;
+}
+
 VALIDATE_HOOK(hk_K32_LoadLibraryW, Kernel32Proxy::PFN_LoadLibraryW)
 HMODULE KernelHooks::hk_K32_LoadLibraryW(LPCWSTR lpLibFileName)
 {
@@ -360,10 +366,10 @@ HMODULE KernelHooks::hk_K32_LoadLibraryW(LPCWSTR lpLibFileName)
     auto result = CheckLoad(name);
 
     if (result != nullptr)
-        return result != (HMODULE) 1337 ? result : nullptr;
+        return result != (HMODULE) 1337 ? FinishLoad(result, name) : nullptr;
 
     CheckedLoadScope scope(name);
-    return o_K32_LoadLibraryW(lpLibFileName);
+    return FinishLoad(o_K32_LoadLibraryW(lpLibFileName), name);
 }
 
 VALIDATE_HOOK(hk_K32_LoadLibraryA, Kernel32Proxy::PFN_LoadLibraryA)
@@ -382,10 +388,10 @@ HMODULE KernelHooks::hk_K32_LoadLibraryA(LPCSTR lpLibFileName)
     auto result = CheckLoad(name);
 
     if (result != nullptr)
-        return result != (HMODULE) 1337 ? result : nullptr;
+        return result != (HMODULE) 1337 ? FinishLoad(result, name) : nullptr;
 
     CheckedLoadScope scope(name);
-    return o_K32_LoadLibraryA(lpLibFileName);
+    return FinishLoad(o_K32_LoadLibraryA(lpLibFileName), name);
 }
 
 VALIDATE_HOOK(hk_K32_LoadLibraryExW, Kernel32Proxy::PFN_LoadLibraryExW)
@@ -406,10 +412,10 @@ HMODULE KernelHooks::hk_K32_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, 
     auto result = CheckLoad(name);
 
     if (result != nullptr)
-        return result != (HMODULE) 1337 ? result : nullptr;
+        return result != (HMODULE) 1337 ? FinishLoad(result, name) : nullptr;
 
     CheckedLoadScope scope(name);
-    return o_K32_LoadLibraryExW(lpLibFileName, hFile, dwFlags);
+    return FinishLoad(o_K32_LoadLibraryExW(lpLibFileName, hFile, dwFlags), name);
 }
 
 VALIDATE_HOOK(hk_K32_LoadLibraryExA, Kernel32Proxy::PFN_LoadLibraryExA)
@@ -431,10 +437,10 @@ HMODULE KernelHooks::hk_K32_LoadLibraryExA(LPCSTR lpLibFileName, HANDLE hFile, D
     auto result = CheckLoad(name);
 
     if (result != nullptr)
-        return result != (HMODULE) 1337 ? result : nullptr;
+        return result != (HMODULE) 1337 ? FinishLoad(result, name) : nullptr;
 
     CheckedLoadScope scope(name);
-    return o_K32_LoadLibraryExA(lpLibFileName, hFile, dwFlags);
+    return FinishLoad(o_K32_LoadLibraryExA(lpLibFileName, hFile, dwFlags), name);
 }
 
 VALIDATE_HOOK(hk_KB_LoadLibraryExW, KernelBaseProxy::PFN_LoadLibraryExW)
@@ -452,13 +458,19 @@ HMODULE KernelHooks::hk_KB_LoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, D
     // LOG_TRACE("{}, caller: {}", wstring_to_string(name.data()), Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
 
-    auto result = CheckLoad(name);
+    const bool alreadyChecked = _checkedName != nullptr && *_checkedName == name;
 
-    if (result != nullptr)
-        return result != (HMODULE) 1337 ? result : nullptr;
+    if (!alreadyChecked)
+    {
+        auto result = CheckLoad(name);
+
+        if (result != nullptr)
+            return result != (HMODULE) 1337 ? FinishLoad(result, name) : nullptr;
+    }
 
     CheckedLoadScope scope(name);
-    return o_KB_LoadLibraryExW(lpLibFileName, hFile, dwFlags);
+    auto result = o_KB_LoadLibraryExW(lpLibFileName, hFile, dwFlags);
+    return alreadyChecked ? result : FinishLoad(result, name);
 }
 
 VALIDATE_HOOK(hk_K32_FreeLibrary, Kernel32Proxy::PFN_FreeLibrary)

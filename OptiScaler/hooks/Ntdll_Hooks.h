@@ -83,7 +83,10 @@ class NtdllHooks
                 LibraryLoadHooks::EndsWithInsensitive(name, std::wstring(skip + L".dll")))
             {
                 LOG_TRACE("Skip checks for: {}", wstring_to_string(std::wstring(name)));
-                return o_LdrLoadDll(PathToFile, Flags, ModuleFileName, ModuleHandle);
+                const auto result = o_LdrLoadDll(PathToFile, Flags, ModuleFileName, ModuleHandle);
+                if (NT_SUCCESS(result))
+                    LibraryLoadHooks::TrackStreamlineLoad((HMODULE) *ModuleHandle, name);
+                return result;
             }
         }
 
@@ -102,7 +105,7 @@ class NtdllHooks
             {
                 LOG_TRACE("{}, caller: {}", wstring_to_string(nameStr), Util::WhoIsTheCaller(_ReturnAddress()));
                 *ModuleHandle = (HANDLE) moduleHandle;
-                LibraryLoadHooks::AfterLoadLibrary(moduleHandle);
+                LibraryLoadHooks::AfterLoadLibrary(moduleHandle, name);
                 return (NTSTATUS) 0x00000000L;
             }
         }
@@ -110,7 +113,7 @@ class NtdllHooks
         auto result = o_LdrLoadDll(PathToFile, Flags, ModuleFileName, ModuleHandle);
 
         if (NT_SUCCESS(result))
-            LibraryLoadHooks::AfterLoadLibrary((HMODULE) *ModuleHandle);
+            LibraryLoadHooks::AfterLoadLibrary((HMODULE) *ModuleHandle, name);
 
         return result;
     }

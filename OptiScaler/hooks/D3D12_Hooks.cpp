@@ -1488,7 +1488,7 @@ static HRESULT hkD3D12CreateDevice(IUnknown* pAdapter, D3D_FEATURE_LEVEL Minimum
                 reflexConst.useMarkersToOptimize = false;
 
                 ScopedOptiScalerReflex optiScalerCall {};
-                auto result = StreamlineProxy::ReflexSetOptions()(reflexConst);
+                auto result = StreamlineProxy::Call(StreamlineProxy::ReflexSetOptions(), reflexConst);
                 LOG_TRACE("ReflexSetOptions");
             }
 

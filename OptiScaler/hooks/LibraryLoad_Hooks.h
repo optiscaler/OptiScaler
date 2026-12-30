@@ -17,7 +17,9 @@ class LibraryLoadHooks
 
     // Call after the original FreeLibrary / LdrUnloadDll returned
     static void AfterFreeLibrary(PVOID library);
-    static void AfterLoadLibrary(HMODULE library);
+    static void AfterLoadLibrary(HMODULE library, std::wstring_view requestedName);
+    static void TrackStreamlineLoad(HMODULE library, std::wstring_view requestedName);
+    static void ResumeDeferredStreamlineScan();
 
     static HMODULE LoadNvApi(LPCWSTR requestedName = L"nvapi64.dll");
     static HMODULE LoadNvngxDlss(std::wstring originalPath);

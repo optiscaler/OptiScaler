@@ -55,7 +55,13 @@ bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
     IDXGIFactory* slFactory = nullptr;
     if (!Util::CheckForRealObject(__FUNCTION__, factory, (IUnknown**) &slFactory))
     {
-        StreamlineProxy::UpgradeInterface()((void**) &factory);
+        auto upgrade = StreamlineProxy::UpgradeInterface();
+        if (upgrade == nullptr || StreamlineProxy::Call(upgrade, (void**) &factory) != sl::Result::eOk)
+        {
+            LOG_ERROR("Streamline factory upgrade failed");
+            return false;
+        }
+
         DxgiFactoryHooks::HookToDLSSGFactory(factory);
     }
     else
@@ -63,7 +69,8 @@ bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
         slFactory->Release();
     }
 
-    StreamlineProxy::SetFeatureLoaded()(sl::kFeatureDLSS_G, true);
+    if (!StreamlineProxy::SetOwnFeatureLoaded(sl::kFeatureDLSS_G, true))
+        return false;
 
     desc->Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 
@@ -74,6 +81,7 @@ bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
 
     {
         ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+        StreamlineProxy::ScopedOwnCall ownCall;
         result = factory->CreateSwapChain(cmdQueue, desc, swapChain);
     }
 
@@ -114,7 +122,13 @@ bool DLSSG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQu
         IDXGIFactory* slFactory = nullptr;
         if (!Util::CheckForRealObject(__FUNCTION__, factory, (IUnknown**) &slFactory))
         {
-            StreamlineProxy::UpgradeInterface()((void**) &factory);
+            auto upgrade = StreamlineProxy::UpgradeInterface();
+            if (upgrade == nullptr || StreamlineProxy::Call(upgrade, (void**) &factory) != sl::Result::eOk)
+            {
+                LOG_ERROR("Streamline factory upgrade failed");
+                return false;
+            }
+
             DxgiFactoryHooks::HookToDLSSGFactory(factory);
         }
         else
@@ -126,13 +140,18 @@ bool DLSSG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQu
         if (factory->QueryInterface(IID_PPV_ARGS(&factory2)) != S_OK)
             return false;
 
-        StreamlineProxy::SetFeatureLoaded()(sl::kFeatureDLSS_G, true);
+        if (!StreamlineProxy::SetOwnFeatureLoaded(sl::kFeatureDLSS_G, true))
+        {
+            factory2->Release();
+            return false;
+        }
 
         desc->Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 
         if (State::Instance().gameQuirks & GameQuirk::DLSSGFrameLatencyWaitable)
             desc->Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
+        StreamlineProxy::ScopedOwnCall ownCall;
         auto result = factory2->CreateSwapChainForHwnd(cmdQueue, hwnd, desc, pFullscreenDesc, nullptr, swapChain);
 
         factory2->Release();
@@ -185,8 +204,8 @@ bool DLSSG_Dx12::Shutdown()
 
     DestroyFGContext();
 
-    if (State::Instance().isShuttingDown)
-        StreamlineProxy::Shutdown()();
+    if (State::Instance().isShuttingDown && StreamlineProxy::Shutdown() != nullptr)
+        StreamlineProxy::Call(StreamlineProxy::Shutdown());
 
     return true;
 }
@@ -893,7 +912,7 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
         {
             auto frameId = static_cast<uint32_t>(_frameCount - indexDiff);
 
-            auto tokenResult = StreamlineProxy::GetNewFrameToken()(_frameToken, &frameId);
+            auto tokenResult = StreamlineProxy::Call(StreamlineProxy::GetNewFrameToken(), _frameToken, &frameId);
             if (tokenResult != sl::Result::eOk)
             {
                 LOG_ERROR("GetNewFrameToken error: {} ({})", magic_enum::enum_name(tokenResult), (UINT) tokenResult);
@@ -902,8 +921,8 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
 
             FGOverlapStreamlineHost_Dx12::ReportTag(resourceTag);
 
-            auto result =
-                StreamlineProxy::SetTagForFrame()(*_frameToken, _viewport, &resourceTag, 1, fResource->cmdList);
+            auto result = StreamlineProxy::Call(StreamlineProxy::SetTagForFrame(), *_frameToken, _viewport,
+                                                &resourceTag, 1, fResource->cmdList);
             LOG_DEBUG("SetTagForFrame, frameId: {}, type: {} result: {} ({})", frameId, magic_enum::enum_name(type),
                       magic_enum::enum_name(result), (int32_t) result);
 

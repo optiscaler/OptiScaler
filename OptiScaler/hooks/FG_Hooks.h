@@ -38,6 +38,9 @@ class FGHooks
     // their Vulkan swapchain's present mode
     static void ApplyForcedVsync(IDXGISwapChain* pSwapChain, UINT& SyncInterval, UINT& Flags);
 
+    // Streamline's own DLSS-G present queue, when it differs from the game's
+    static bool IsDedicatedDLSSGPresentQueue(ID3D12CommandQueue* queue);
+
   private:
     using PFN_Present = rewrite_signature<decltype(&IDXGISwapChain::Present)>::type;
     using PFN_Present1 = rewrite_signature<decltype(&IDXGISwapChain1::Present1)>::type;
