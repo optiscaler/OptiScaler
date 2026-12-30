@@ -212,7 +212,7 @@ const std::vector<GameConfig> gameConfigs = {
     // Where Winds Meet
     // SL spoof enough to unlock everything DLSS, required to avoid forced DLSS dilated MVs
     {
-        .exes = { "wwm.exe" },
+        .exes = { "wwm.exe", "yysls.exe" },
         .defaults = { DxgiSpoofing = false },
         .quirks = { ForceFGRenderSizeMVs },
     },
