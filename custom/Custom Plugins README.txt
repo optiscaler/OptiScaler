@@ -24,7 +24,7 @@ e.g. XMX-SR
 `\custom\xmxsr\ffx\amd_fidelityfx_upscaler_dx12.dll` where the DLL is the XMX upscaler
 Select `xmxsr` under Upscalers, and FFX Upscaler subsection will have the different presets
 
-Some DLLs that run natively on Vulkan come with a "vulkan_requirements.ini". It belongs next to the DLL, this goes for FG and RR DLLs too.
+Some DLLs come with a "vulkan_requirements.ini", for Vulkan games and for DX12 games on Linux. It belongs next to the DLL, this goes for FG and RR DLLs too.
 
 ---
 

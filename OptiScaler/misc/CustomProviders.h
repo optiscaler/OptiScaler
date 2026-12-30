@@ -22,8 +22,8 @@
 // The dll can have any name. When the folder has more dlls, like ones the dll loads itself, the standard name of the
 // kind is used (amd_fidelityfx_upscaler_dx12.dll, nvngx.dll...), else the first one with the kind's entry points, else
 // the first one. A Vulkan FFX dll other than amd_fidelityfx_vk.dll takes the V2 backend type of FFX SDK 2.x.
-// What a provider that runs on Vulkan needs from the game's device is in vulkan_requirements.ini next to the dll, see
-// CustomVulkan.h.
+// What a provider needs from the game's Vulkan device, or from vkd3d-proton's, is in vulkan_requirements.ini next to
+// the dll, see CustomVulkan.h.
 namespace CustomProviders
 {
 // Same values as OptiProviderKind
@@ -247,6 +247,24 @@ inline bool RunsOnVulkan(const std::string& name, Kind kind)
     case Kind::Dlssd:
         return HasExport(name, kind, "NVSDK_NGX_VULKAN_CreateFeature") ||
                HasExport(name, kind, "NVSDK_NGX_VULKAN_CreateFeature1");
+    default:
+        return false;
+    }
+}
+
+// Whether the name's provider of that kind runs on D3D12 devices
+inline bool RunsOnD3D12(const std::string& name, Kind kind)
+{
+    switch (kind)
+    {
+    case Kind::Ffx:
+    case Kind::FfxFg:
+        return Has(name, kind);
+    case Kind::Dlss:
+    case Kind::Dlssd:
+        return HasExport(name, kind, "NVSDK_NGX_D3D12_CreateFeature");
+    case Kind::Dlssg:
+        return HasExport(name, kind, "NVSDK_NGX_D3D12_Init");
     default:
         return false;
     }

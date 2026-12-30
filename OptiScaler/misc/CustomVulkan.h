@@ -7,8 +7,12 @@
 
 #include <memory>
 
+struct ID3D12DXVKInteropDevice;
+
 // Custom providers that run on the game's Vulkan device can have a vulkan_requirements.ini next to their dll. The game
 // creates its device long before they are loaded, so what they need is added to it from there.
+// Under Wine, D3D12 ones can use the Vulkan device of vkd3d-proton through ID3D12DXVKInteropDevice. It's created with
+// what they need too, and the interface reports what was added.
 // The format is described in plugin_sdk/README.md.
 namespace CustomVulkan
 {
@@ -23,8 +27,9 @@ struct Provider
     std::vector<VulkanFeatures::VulkanRequirements> sets;
 };
 
-// The ones with a vulkan_requirements.ini, the selected ones first. Doesn't load their dlls, the files are read once.
-std::vector<Provider> Providers();
+// The ones with a vulkan_requirements.ini that run on the API, Vulkan or DX12, the selected ones first. Doesn't load
+// their dlls, the files are read once.
+std::vector<Provider> Providers(API api);
 
 // INSTANCE
 // The highest version a set needs
@@ -71,6 +76,11 @@ class DeviceCreateInfo
     // false when it would be the same device as with the original
     bool Changes() const;
 
+    // What the original didn't have. The features are all of the device's, nullptr when none were added. Their chain
+    // can continue in the original's.
+    const std::vector<std::string>& AddedExtensions() const;
+    const VkPhysicalDeviceFeatures2* Features() const;
+
     // The sets, with the ones that aren't already in the original off because the driver refused the device with them
     std::vector<SetState> RefusedSets() const;
 
@@ -82,6 +92,14 @@ class DeviceCreateInfo
 // The states of all providers on a device of the game, logs them
 void DeviceCreated(VkDevice device, std::vector<SetState> sets);
 void DeviceDestroyed(VkDevice device);
+
+// VKD3D-PROTON
+// A device of vkd3d-proton, logs the states of the sets. Providers aren't refused for missing sets there, they can have
+// other ways to run on D3D12.
+void InteropDeviceCreated(VkDevice device, std::shared_ptr<const DeviceCreateInfo> createInfo);
+
+// vkd3d-proton only knows what it asked for itself, makes its devices report the added extensions and features as well
+void HookInterop(ID3D12DXVKInteropDevice* device);
 
 // What the game's newest device lacks to run the provider, empty when it can or the provider doesn't say what it needs
 std::string Missing(const std::string& name, CustomProviders::Kind kind);

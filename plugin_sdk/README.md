@@ -83,6 +83,8 @@ if (OPTI_API_HAS(api, RegisterProvider))
 
 The game creates its Vulkan device long before a custom dll is loaded. What the dll needs from that device goes into a file next to it, `custom/<name>/<kind>/vulkan_requirements.ini`. The dll is never loaded to find out. This works for every kind that runs on Vulkan natively: `ffx_vk`, `ffx_fg_vk`, and `dlss`, `dlssg` and `dlssd` when the dll has the Vulkan NGX exports. NativeScaler reads the same files.
 
+D3D12 dlls that use vkd3d-proton's Vulkan device on Linux can have the file too, see [below](#d3d12-dlls-on-vkd3d-proton).
+
 ```ini
 [Base]
 ApiVersion=1.3
@@ -103,6 +105,16 @@ Features=VkPhysicalDeviceCooperativeMatrixFeaturesKHR::cooperativeMatrix, VkPhys
 - Sets of the selected dlls go before others that exclude them. If the driver refuses the device, it is created with only the selected ones, then with none.
 - Without the file, a dll gets what OptiScaler enables for its own upscalers. ASI plugins that register a provider can't ask for more.
 - There is no way to ask for more queues.
+
+### D3D12 dlls on vkd3d-proton
+
+Under Wine a D3D12 dll can get the Vulkan device behind the game's `ID3D12Device` with `ID3D12DXVKInteropDevice`. vkd3d-proton only enables what it needs itself, the rest comes from the same `vulkan_requirements.ini`. This works for `ffx`, `ffx_fg`, and `dlss`, `dlssg` and `dlssd` when the dll has the D3D12 NGX exports.
+
+- `GetDeviceExtensions` and `GetDeviceFeatures` report what was added, so the dll checks there what it can use.
+- OptiScaler uses the dll even when `[Base]` is off, it may have another way to run on D3D12.
+- `InstanceExtensions` and `ApiVersion` can't change vkd3d-proton's instance. A set that needs more than it has is off.
+- A dll with D3D12 and Vulkan exports has one file for both.
+- The file does nothing with other D3D12 drivers, like on Windows.
 
 ## Sample
 
