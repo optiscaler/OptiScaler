@@ -1245,12 +1245,13 @@ void MenuCommon::RenderUpscalerCombo(const API api, Upscaler currentUpscaler, co
     if (targetBackend == Upscaler::Reset)
         targetBackend = currentUpscaler;
 
-    // FSR names already include the version, others only know theirs once running
+    // FSR names already include the version, others only know theirs once running. A running custom one shares the
+    // upscaler type with the regular one, but not the name or the version.
     auto upscalerName = [&](Upscaler upscaler, int index)
     {
         auto feature = State::Instance().currentFeature;
 
-        if (upscaler == currentUpscaler && !IsFsr(upscaler) && feature != nullptr)
+        if (upscaler == currentUpscaler && !IsFsr(upscaler) && feature != nullptr && feature->CustomName().empty())
             return NameWithVersion(feature);
 
         return ShortUpscalerName(upscaler, api, index);
