@@ -686,7 +686,7 @@ class Config
     CustomOptional<bool> FsrNonLinearColorSpace { false };
     CustomOptional<bool> FsrNonLinearSRGB { false };
     CustomOptional<bool> FsrNonLinearPQ { false };
-    CustomOptional<bool> FsrAgilitySDKUpgrade { false };
+    CustomOptional<bool, SoftDefault> FsrAgilitySDKUpgrade { false };
 
     // Stability preset values
     CustomOptional<float> FsrVelocity { 0.5f };
