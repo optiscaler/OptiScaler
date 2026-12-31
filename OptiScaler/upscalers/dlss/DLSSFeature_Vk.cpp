@@ -93,7 +93,7 @@ bool DLSSFeatureVk::InitInternal(VkCommandBuffer InCmdList, NVSDK_NGX_Parameter*
             break;
         }
 
-        ReadVersion(_custom != nullptr ? _custom->module.filePath : L"");
+        ReadVersion(_custom);
 
         initResult = true;
 
