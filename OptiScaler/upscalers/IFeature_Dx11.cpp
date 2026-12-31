@@ -5,6 +5,8 @@
 #include <misc/DeferredRelease.h>
 #include <shaders/resource_copy/RC_Common.h>
 
+#include <d3d11_1.h>
+
 using Microsoft::WRL::ComPtr;
 
 ID3D11Resource* IFeature_Dx11::MaskInput(ID3D11Resource* InResource)
@@ -118,13 +120,24 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
     ID3D11RenderTargetView* rawRTVs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ComPtr<ID3D11DepthStencilView> restoreDSV = nullptr;
     ComPtr<ID3D11ComputeShader> restoreCS = nullptr;
+    constexpr UINT maxClassInstances = 256; // CSSetShader limit
+    ComPtr<ID3D11ClassInstance> restoreClassInstances[maxClassInstances] = {};
+    ID3D11ClassInstance* rawClassInstances[maxClassInstances] = {};
+    UINT classInstanceCount = maxClassInstances;
+    ComPtr<ID3D11DeviceContext1> context1;
+    InDeviceContext->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf()));
+    ID3D11Buffer* rawCBVs[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT] = {};
+    UINT cbOffsets[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT] = {};
+    UINT cbCounts[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT] = {};
 
     // Feature level 11.0 has 8 UAV slots, the others are invalid calls there
     const UINT uavSlots =
         Device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1 ? D3D11_1_UAV_SLOT_COUNT : D3D11_PS_CS_UAV_REGISTER_COUNT;
 
     // backup compute shader resources
-    InDeviceContext->CSGetShader(restoreCS.GetAddressOf(), nullptr, nullptr);
+    InDeviceContext->CSGetShader(restoreCS.GetAddressOf(), rawClassInstances, &classInstanceCount);
+    for (UINT i = 0; i < classInstanceCount; i++)
+        restoreClassInstances[i].Attach(rawClassInstances[i]);
 
     for (UINT i = 0; i < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; i++)
     {
@@ -136,10 +149,15 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
         InDeviceContext->CSGetSamplers(i, 1, restoreSamplerStates[i].GetAddressOf());
     }
 
+    // D3D11.1 subranges are part of the binding, not part of the buffer itself.
+    if (context1 != nullptr)
+        context1->CSGetConstantBuffers1(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, rawCBVs, cbOffsets,
+                                        cbCounts);
+    else
+        InDeviceContext->CSGetConstantBuffers(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, rawCBVs);
+
     for (UINT i = 0; i < D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT; i++)
-    {
-        InDeviceContext->CSGetConstantBuffers(i, 1, restoreCBVs[i].GetAddressOf());
-    }
+        restoreCBVs[i].Attach(rawCBVs[i]);
 
     for (UINT i = 0; i < uavSlots; i++)
     {
@@ -465,7 +483,8 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
     }
 
     // restore compute shader resources
-    InDeviceContext->CSSetShader(restoreCS.Get(), nullptr, 0);
+    InDeviceContext->CSSetShader(restoreCS.Get(), classInstanceCount > 0 ? rawClassInstances : nullptr,
+                                 classInstanceCount);
 
     for (UINT i = 0; i < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; i++)
     {
@@ -479,11 +498,11 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
         InDeviceContext->CSSetSamplers(i, 1, &raw);
     }
 
-    for (UINT i = 0; i < D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT; i++)
-    {
-        auto raw = restoreCBVs[i].Get();
-        InDeviceContext->CSSetConstantBuffers(i, 1, &raw);
-    }
+    if (context1 != nullptr)
+        context1->CSSetConstantBuffers1(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, rawCBVs, cbOffsets,
+                                        cbCounts);
+    else
+        InDeviceContext->CSSetConstantBuffers(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, rawCBVs);
 
     for (UINT i = 0; i < uavSlots; i++)
     {
