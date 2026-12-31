@@ -3,6 +3,7 @@
 
 #include "Config.h"
 #include "menu_common.h"
+#include "menu_state_dx11.h"
 #include <imgui/imgui_impl_dx11.h>
 #include <imgui/imgui_impl_win32.h>
 
@@ -117,6 +118,8 @@ bool Menu_Dx11::Render(ID3D11DeviceContext* pCmdList, ID3D11Resource* outTexture
 
     if (MenuDxBase::RenderMenu())
     {
+        MenuState_Dx11 restoreState(pCmdList);
+
         // Create RTV for out
         pCmdList->OMSetRenderTargets(1, &_renderTargetView, nullptr);
 

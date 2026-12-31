@@ -5,6 +5,8 @@
 #include <State.h>
 #include "precompile/MenuBlur_Shader_Dx11.h"
 
+#include <d3d11_1.h>
+
 using Microsoft::WRL::ComPtr;
 
 DXGI_FORMAT MenuBlur_Dx11::CopyFormat(DXGI_FORMAT InFormat)
@@ -192,12 +194,22 @@ bool MenuBlur_Dx11::Dispatch(ID3D11DeviceContext* InContext, ID3D11Texture2D* In
     ComPtr<ID3D11ShaderResourceView> restoreSrv;
     ComPtr<ID3D11UnorderedAccessView> restoreUav;
     ComPtr<ID3D11Buffer> restoreCb;
+    UINT restoreCbOffset = 0;
+    UINT restoreCbCount = 0;
+    ComPtr<ID3D11DeviceContext1> context1;
+    InContext->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf()));
     ComPtr<ID3D11SamplerState> restoreSampler;
 
     InContext->CSGetShader(restoreShader.GetAddressOf(), restoreInstances, &restoreInstanceCount);
     InContext->CSGetShaderResources(0, 1, restoreSrv.GetAddressOf());
     InContext->CSGetUnorderedAccessViews(0, 1, restoreUav.GetAddressOf());
-    InContext->CSGetConstantBuffers(0, 1, restoreCb.GetAddressOf());
+
+    // D3D11.1 subranges are part of the binding, not part of the buffer itself.
+    if (context1 != nullptr)
+        context1->CSGetConstantBuffers1(0, 1, restoreCb.GetAddressOf(), &restoreCbOffset, &restoreCbCount);
+    else
+        InContext->CSGetConstantBuffers(0, 1, restoreCb.GetAddressOf());
+
     InContext->CSGetSamplers(0, 1, restoreSampler.GetAddressOf());
 
     D3D11_TEXTURE2D_DESC blurDesc {};
@@ -229,7 +241,12 @@ bool MenuBlur_Dx11::Dispatch(ID3D11DeviceContext* InContext, ID3D11Texture2D* In
     InContext->CSSetShader(restoreShader.Get(), restoreInstances, restoreInstanceCount);
     InContext->CSSetShaderResources(0, 1, restoreSrv.GetAddressOf());
     InContext->CSSetUnorderedAccessViews(0, 1, restoreUav.GetAddressOf(), nullptr);
-    InContext->CSSetConstantBuffers(0, 1, restoreCb.GetAddressOf());
+
+    if (context1 != nullptr)
+        context1->CSSetConstantBuffers1(0, 1, restoreCb.GetAddressOf(), &restoreCbOffset, &restoreCbCount);
+    else
+        InContext->CSSetConstantBuffers(0, 1, restoreCb.GetAddressOf());
+
     InContext->CSSetSamplers(0, 1, restoreSampler.GetAddressOf());
 
     for (UINT i = 0; i < restoreInstanceCount; i++)

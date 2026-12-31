@@ -350,6 +350,9 @@
     <ClInclude Include="menu\menu_overlay_dx.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="menu\menu_state_dx11.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="menu\menu_overlay_vk.h">
       <Filter>Header Files</Filter>
     </ClInclude>

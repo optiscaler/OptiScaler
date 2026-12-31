@@ -12,6 +12,7 @@
 #include <imgui/imgui_impl_win32.h>
 
 #include "menu_common.h"
+#include "menu_state_dx11.h"
 #include <shaders/menu_blur/MenuBlur_Dx11.h>
 #include <shaders/menu_blur/MenuBlur_Dx12.h>
 
@@ -373,8 +374,12 @@ static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
                 ID3D11DepthStencilView* gameDsv = nullptr;
                 g_pd3dDeviceContext->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, gameRtvs, &gameDsv);
 
-                g_pd3dDeviceContext->OMSetRenderTargets(1, &g_pd3dRenderTarget, NULL);
-                ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                {
+                    MenuState_Dx11 restoreState(g_pd3dDeviceContext);
+
+                    g_pd3dDeviceContext->OMSetRenderTargets(1, &g_pd3dRenderTarget, NULL);
+                    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                }
 
                 // Game can rely on its bindings, a bound back buffer also fails its ResizeBuffers.
                 // Only the slots it used, UAVs share the output slots
