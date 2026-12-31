@@ -41,6 +41,9 @@ class FGHooks
     // Streamline's own DLSS-G present queue, when it differs from the game's
     static bool IsDedicatedDLSSGPresentQueue(ID3D12CommandQueue* queue);
 
+    // Present queue of the current FG swapchain. Overlays that (re)create a D3D11on12 device need it
+    static ID3D12CommandQueue* GetFGPresentQueue();
+
   private:
     using PFN_Present = rewrite_signature<decltype(&IDXGISwapChain::Present)>::type;
     using PFN_Present1 = rewrite_signature<decltype(&IDXGISwapChain1::Present1)>::type;

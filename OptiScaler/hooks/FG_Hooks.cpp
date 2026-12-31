@@ -158,6 +158,11 @@ bool FGHooks::IsDedicatedDLSSGPresentQueue(ID3D12CommandQueue* queue)
     return queue != nullptr && queue == dedicatedDLSSGPresentQueue.load(std::memory_order_acquire);
 }
 
+ID3D12CommandQueue* FGHooks::GetFGPresentQueue()
+{
+    return fgPresentQueue;
+}
+
 static bool WaitForQueueIdle(ID3D12CommandQueue* queue, ID3D12Fence* fence, HANDLE fenceEvent, UINT64& fenceValue)
 {
     if (queue == nullptr || fence == nullptr || fenceEvent == nullptr)

@@ -8,6 +8,7 @@
 
 #include <wrapped/wrapped_swapchain.h>
 #include <with_dx12/dx11_with_dx12_sc.h>
+#include <hooks/FG_Hooks.h>
 
 #include <resource_tracking/ResTrack_dx11.h>
 
@@ -174,17 +175,24 @@ static HRESULT hkD3D11On12CreateDevice(IUnknown* pDevice, UINT Flags, const D3D_
     if (ppCommandQueues && NumQueues > 0)
         copyCommandQueues.assign(ppCommandQueues, ppCommandQueues + NumQueues);
 
+    // RTSS has to render on the queue that presents the FG swapchain. With FG the state's
+    // currentCommandQueue can be the outer / interop queue (the nested FG swapchain creation
+    // keeps it now), which is not the queue RTSS gets from the wrapper. Handing that one to
+    // RTSS removes the device on the next Present (XeFG + RTSS in Dx11wDx12 games).
+    ID3D12CommandQueue* rtssQueue = State::Instance().currentCommandQueue;
+    if (auto* fgPresentQueue = FGHooks::GetFGPresentQueue(); fgPresentQueue != nullptr)
+        rtssQueue = fgPresentQueue;
+
     // Assuming RTSS is creating a D3D11on12 device, not sure why but sometimes RTSS tries to create
     // it's D3D11on12 device with old CommandQueue which results crash
-    // I am changing it's CommandQueue with current swapchain's command queue
-    if (State::Instance().currentCommandQueue != nullptr && !copyCommandQueues.empty() &&
-        copyCommandQueues[0] != State::Instance().currentCommandQueue &&
+    // I am changing it's CommandQueue with the queue that presents the current swapchain
+    if (rtssQueue != nullptr && !copyCommandQueues.empty() && copyCommandQueues[0] != rtssQueue &&
         GetModuleHandle(L"RTSSHooks64.dll") != nullptr && pDevice == State::Instance().currentD3D12Device)
     {
         LOG_INFO("Replaced RTSS CommandQueue with correct one {0:X} -> {1:X}", (UINT64) *ppCommandQueues,
-                 (UINT64) State::Instance().currentCommandQueue);
+                 (UINT64) rtssQueue);
 
-        copyCommandQueues[0] = State::Instance().currentCommandQueue;
+        copyCommandQueues[0] = rtssQueue;
 
         rtss = true;
     }
