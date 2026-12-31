@@ -63,6 +63,7 @@ class ScopedCard
     bool _hasTitle = false;
 };
 
+// Content belongs inside of the scope, the header has a window of its own that ends with it
 class ScopedCollapsingHeader
 {
   public:
@@ -70,10 +71,17 @@ class ScopedCollapsingHeader
     {
         ImGui::PushID(label);
 
-        ImGui::BeginChild("##CollapsingHeaderChild", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY,
-                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        const bool inView = ImGui::BeginChild("##CollapsingHeaderChild", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY,
+                                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
-        _headerOpen = ImGui::CollapsingHeader(label, flags);
+        // ImGui skips windows that are scrolled out of view and CollapsingHeader always returns false in them. An open
+        // header has to stay open there, otherwise the height of the page could change with the scroll position
+        if (inView)
+            _headerOpen = ImGui::CollapsingHeader(label, flags);
+        else
+            _headerOpen =
+                ImGui::GetStateStorage()->GetBool(ImGui::GetID(label), (flags & ImGuiTreeNodeFlags_DefaultOpen) != 0);
+
         _active = true;
     }
 

@@ -4858,7 +4858,9 @@ static void RenderFGOverlap(State& state, Config* config, float menuResScale)
     if (vulkan && !dlssgOutput)
         return;
 
-    if (auto ch = ScopedCollapsingHeader("FG Overlap (experimental)"); !ch.IsHeaderOpen())
+    // Kept until the return, everything below belongs inside of the header's window
+    auto ch = ScopedCollapsingHeader("FG Overlap (experimental)");
+    if (!ch.IsHeaderOpen())
         return;
 
     ScopedIndent indent {};
@@ -11323,6 +11325,60 @@ static std::vector<CompactStatus> GetCompactStatus(State& state, Config* config,
     return items;
 }
 
+// Call at the end of a scrolling page. Its height must not depend on the scroll position: when something is only drawn
+// while something else is in view, the page jumps and its end can't be reached. Logs the pages that do it.
+static void CheckPageHeight(const char* tab)
+{
+    static ImGuiID page = 0;
+    static float lastScroll = 0.0f;
+    static float lastHeight = 0.0f;
+    static int scrollFrame = 0; // Last frame the page was scrolled in
+    static int changes = 0;     // Height changes caused by scrolling, within a short time
+    static double firstChange = 0.0;
+    static ImVector<ImGuiID> reported;
+
+    const auto window = ImGui::GetCurrentWindow();
+    const float scroll = window->Scroll.y;
+    const float height = window->DC.CursorMaxPos.y - window->DC.CursorStartPos.y;
+    const int frame = ImGui::GetFrameCount();
+    const double time = ImGui::GetTime();
+
+    if (page != window->ID)
+    {
+        page = window->ID;
+        changes = 0;
+        scrollFrame = 0;
+    }
+    else
+    {
+        if (scroll != lastScroll)
+            scrollFrame = frame;
+
+        // Header windows resize one frame late. Something being clicked can change the height on its own
+        const bool scrolled = scrollFrame != 0 && frame - scrollFrame <= 1 && !ImGui::IsAnyItemActive();
+
+        if (scrolled && std::abs(height - lastHeight) > 1.0f)
+        {
+            if (changes == 0 || time - firstChange > 2.0)
+            {
+                changes = 0;
+                firstChange = time;
+            }
+
+            // Text that changes by itself can do it once or twice
+            if (++changes == 3 && !reported.contains(page))
+            {
+                reported.push_back(page);
+                LOG_WARN("Height of the {} tab changes with scrolling: {} -> {} at {}", tab, lastHeight, height,
+                         scroll);
+            }
+        }
+    }
+
+    lastScroll = scroll;
+    lastHeight = height;
+}
+
 void MenuCommon::RenderMainMenuTabs(RenderMenuContext& ctx)
 {
     auto& state = ctx.state;
@@ -11405,6 +11461,7 @@ void MenuCommon::RenderMainMenuTabs(RenderMenuContext& ctx)
         if (selectedMenuTab >= builtinTabCount)
         {
             PluginApi::DrawTab(selectedMenuTab - builtinTabCount, menuResScale, pluginTextColor);
+            CheckPageHeight(pluginTabs[selectedMenuTab - builtinTabCount].name.c_str());
             return;
         }
 
@@ -11435,6 +11492,8 @@ void MenuCommon::RenderMainMenuTabs(RenderMenuContext& ctx)
 
             lastSource = boxes[i].source;
         }
+
+        CheckPageHeight(tab.label);
     };
 
     // Tabs on top of the content instead of a sidebar
