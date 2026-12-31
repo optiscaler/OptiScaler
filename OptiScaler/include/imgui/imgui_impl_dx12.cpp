@@ -53,6 +53,10 @@
 
 #include "imgui.h"
 #include "SysUtils.h"
+#include <misc/DeferredRelease.h>
+#include <algorithm>
+#include <mutex>
+#include <vector>
 #ifndef IMGUI_DISABLE
 #include "imgui_impl_dx12.h"
 
@@ -390,9 +394,13 @@ void ImGui_ImplDX12_RenderDrawData(ImDrawData* draw_data, ID3D12GraphicsCommandL
                 command_list->RSSetScissorRects(1, &r);
 
                 // Bind texture, Draw
-                // A texture whose creation failed (UpdateTexture retries it) has no descriptor: skip, never bind 0.
-                // GetTexID() asserts on such a texture, so its ID is checked first.
+                // A texture that still waits for its creation or update after the pass above is skipped until the upload is
+                // done: it can have no descriptor yet, or a copy into it can still be running on the upload queue, which
+                // doesn't have to be the queue this list runs on.
                 const ImTextureData* tex_data = pcmd->TexRef._TexData;
+                if (tex_data != nullptr && (tex_data->Status == ImTextureStatus_WantCreate || tex_data->Status == ImTextureStatus_WantUpdates))
+                    continue;
+                // GetTexID() asserts on a texture without an ID, so that is checked first.
                 if ((tex_data != nullptr ? tex_data->TexID : pcmd->TexRef._TexID) == ImTextureID_Invalid)
                     continue;
                 D3D12_GPU_DESCRIPTOR_HANDLE texture_handle = {};
@@ -427,8 +435,7 @@ static void ImGui_ImplDX12_DestroyTexture(ImTextureData* tex)
 }
 
 // A submitted upload the GPU was not seen to finish, because the Signal or the wait on its fence failed. What it uses
-// stays referenced here until the fence completes or the device is removed, which the next upload checks. Not in
-// ImGui_ImplDX12_Data, so that it outlives a backend shutdown.
+// stays referenced here until the fence completes or the device is removed.
 struct ImGui_ImplDX12_HeldUpload
 {
     ID3D12Device*               Device;
@@ -440,40 +447,58 @@ struct ImGui_ImplDX12_HeldUpload
     ID3D12Resource*             UploadBuffer;
     ID3D12Resource*             Texture;
     bool                        Signaled;
-    ImGui_ImplDX12_HeldUpload*  Next;
 };
-static ImGui_ImplDX12_HeldUpload* g_HeldUploads = nullptr;
 
-// Frees the held uploads that are over. Returns false while one on this queue isn't: no new upload starts until then,
-// so there is never more than one held per queue.
-static bool ImGui_ImplDX12_FreeHeldUploads(ID3D12CommandQueue* queue)
+// Queues with a held upload. No new upload starts on them, so there is never more than one held per queue.
+// Not in ImGui_ImplDX12_Data: held uploads outlive a backend shutdown and are collected on other threads.
+static std::mutex g_HeldUploadQueuesMutex;
+static std::vector<ID3D12CommandQueue*> g_HeldUploadQueues;
+
+static bool ImGui_ImplDX12_HasHeldUpload(ID3D12CommandQueue* queue)
 {
-    bool queue_is_clear = true;
-    ImGui_ImplDX12_HeldUpload** link = &g_HeldUploads;
-    while (ImGui_ImplDX12_HeldUpload* held = *link)
+    std::lock_guard lock(g_HeldUploadQueuesMutex);
+    return std::find(g_HeldUploadQueues.begin(), g_HeldUploadQueues.end(), queue) != g_HeldUploadQueues.end();
+}
+
+// Runs from DeferredRelease, which goes on with every present and upscale, with or without this backend. Its age alone
+// doesn't tell that the GPU is done here, so an upload whose fence hasn't completed is queued again.
+static void ImGui_ImplDX12_CollectHeldUpload(ImGui_ImplDX12_HeldUpload* held)
+{
+    // A queue runs its work in order, so a Signal that only works now still comes after the upload.
+    if (!held->Signaled)
+        held->Signaled = SUCCEEDED(held->Queue->Signal(held->Fence, 1));
+    if (held->Fence->GetCompletedValue() < 1 && SUCCEEDED(held->Device->GetDeviceRemovedReason()))
     {
-        // A queue runs its work in order, so a Signal that only works now still comes after the upload.
-        if (!held->Signaled)
-            held->Signaled = SUCCEEDED(held->Queue->Signal(held->Fence, 1));
-        if (held->Fence->GetCompletedValue() < 1 && SUCCEEDED(held->Device->GetDeviceRemovedReason()))
-        {
-            if (held->Queue == queue)
-                queue_is_clear = false;
-            link = &held->Next;
-            continue;
-        }
-        *link = held->Next;
-        SafeRelease(held->CmdList);
-        SafeRelease(held->CmdAlloc);
-        ::CloseHandle(held->Event);
-        SafeRelease(held->Fence);
-        SafeRelease(held->UploadBuffer);
-        SafeRelease(held->Texture);
-        SafeRelease(held->Queue);
-        SafeRelease(held->Device);
-        IM_DELETE(held);
+        DeferredRelease::Enqueue([held]() { ImGui_ImplDX12_CollectHeldUpload(held); });
+        return;
     }
-    return queue_is_clear;
+    {
+        std::lock_guard lock(g_HeldUploadQueuesMutex);
+        std::erase(g_HeldUploadQueues, held->Queue);
+    }
+    SafeRelease(held->CmdList);
+    SafeRelease(held->CmdAlloc);
+    ::CloseHandle(held->Event);
+    SafeRelease(held->Fence);
+    SafeRelease(held->UploadBuffer);
+    SafeRelease(held->Texture);
+    SafeRelease(held->Queue);
+    SafeRelease(held->Device);
+    delete held;
+}
+
+static void ImGui_ImplDX12_HoldUpload(const ImGui_ImplDX12_HeldUpload& upload)
+{
+    // Not IM_NEW: it's freed on another thread, maybe after the ImGui context is gone.
+    ImGui_ImplDX12_HeldUpload* held = new ImGui_ImplDX12_HeldUpload(upload);
+    held->Device->AddRef();
+    held->Queue->AddRef();
+    held->Texture->AddRef();
+    {
+        std::lock_guard lock(g_HeldUploadQueuesMutex);
+        g_HeldUploadQueues.push_back(held->Queue);
+    }
+    DeferredRelease::Enqueue([held]() { ImGui_ImplDX12_CollectHeldUpload(held); });
 }
 
 // A failed upload is tried again every frame, so this logs at most once every 5 seconds.
@@ -498,7 +523,7 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
     bool need_barrier_before_copy = true; // Do we need a resource barrier before we copy new data in?
 
     if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates)
-        if (!ImGui_ImplDX12_FreeHeldUploads(bd->pCommandQueue))
+        if (ImGui_ImplDX12_HasHeldUpload(bd->pCommandQueue))
             return; // The request stands: tried again next frame
 
     // Any of the objects below can fail to be made (a removed device, no memory, an empty update rectangle), and release
@@ -777,12 +802,9 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
         }
         else
         {
-            // The GPU may still be reading these, so they move to the held uploads instead of being released.
-            bd->pd3dDevice->AddRef();
-            cmdQueue->AddRef();
-            backend_tex->pTextureResource->AddRef();
-            g_HeldUploads = IM_NEW(ImGui_ImplDX12_HeldUpload){ bd->pd3dDevice, cmdQueue, fence, event, cmdAlloc, cmdList,
-                uploadBuffer, backend_tex->pTextureResource, signaled, g_HeldUploads };
+            // The GPU may still be reading these, so they are held instead of being released.
+            ImGui_ImplDX12_HoldUpload({ bd->pd3dDevice, cmdQueue, fence, event, cmdAlloc, cmdList, uploadBuffer,
+                backend_tex->pTextureResource, signaled });
         }
         if (FAILED(hr))
         {
