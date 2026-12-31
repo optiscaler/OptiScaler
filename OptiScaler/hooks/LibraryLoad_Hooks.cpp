@@ -199,7 +199,12 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     // NvApi64.dll
     if (CheckDllNameW(&libName, &nvapiNamesW))
     {
-        LOG_INFO("{} call!", libNameA);
+        // Some games load nvapi hundreds of times per second
+        static std::atomic<bool> nvapiCallLogged = false;
+        if (!nvapiCallLogged.exchange(true))
+            LOG_INFO("{} call!", libNameA);
+        else
+            LOG_DEBUG("{} call!", libNameA);
 
         return LibraryLoadHooks::LoadNvApi(lpLibFullPath);
     }
@@ -1040,7 +1045,8 @@ HMODULE LibraryLoadHooks::LoadNvApi(LPCWSTR requestedName)
         nvapi = dllModule;
         fakenvapi::setUsingAsMainNvapi(true);
 
-        if (GetModuleHandleW(L"nvapi64.dll"))
+        static std::atomic<bool> realNvapiWarned = false;
+        if (GetModuleHandleW(L"nvapi64.dll") && !realNvapiWarned.exchange(true))
             LOG_WARN("nvapi64.dll is loaded when Nvidia is not the primary GPU");
     }
 
@@ -1051,7 +1057,10 @@ HMODULE LibraryLoadHooks::LoadNvApi(LPCWSTR requestedName)
     // Fallback for Nvidia and unknown vendors
     if (Config::Instance()->UseFakenvapi.value_or_default() && nvapi == nullptr)
     {
-        LOG_WARN("Real nvapi can't be loaded, using fakenvapi as the main nvapi");
+        static std::atomic<bool> fallbackWarned = false;
+        if (!fallbackWarned.exchange(true))
+            LOG_WARN("Real nvapi can't be loaded, using fakenvapi as the main nvapi");
+
         nvapi = dllModule;
         fakenvapi::setUsingAsMainNvapi(true);
     }
