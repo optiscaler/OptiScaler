@@ -25,6 +25,7 @@
 #include "detours/detours.h"
 #include <ankerl/unordered_dense.h>
 #include <misc/IdentifyGpu.h>
+#include <wrl/client.h>
 
 static ankerl::unordered_dense::map<unsigned int, ContextData<IFeature_Dx12>> Dx12Contexts;
 static std::unordered_map<unsigned int, NVSDK_NGX_Feature> HandleToFeature;
@@ -1159,6 +1160,11 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCom
 
     const uint32_t handleId = InFeatureHandle->Id;
     LOG_DEBUG("EvaluateFeature - Handle: {}, CmdList: {:p}", handleId, (void*) InCmdList);
+
+    // Upscalers and frame generation alike, nothing recorded for a removed device runs anymore
+    Microsoft::WRL::ComPtr<ID3D12Device> device;
+    if (SUCCEEDED(InCmdList->GetDevice(IID_PPV_ARGS(device.GetAddressOf()))) && Util::IsDeviceRemoved(device.Get()))
+        return NVSDK_NGX_Result_FAIL_PlatformError;
 
     const State& state = State::Instance();
     const Config& cfg = *Config::Instance();
