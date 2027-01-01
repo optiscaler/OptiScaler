@@ -42,6 +42,15 @@
 //    target, the refresh rate or the FPS limit) while the game didn't wait in OptiScaler: then it waits for V-Sync
 //    or a limiter elsewhere and its headroom can't be seen. A GPU bound game's waits also hold the CPU while the GPU
 //    works, so they promise more than the GPU gives; only the wait between tries limits those.
+//  - Where a low latency sleep always runs (Sample::waitsAreHeadroom false: the DLSSG output) a GPU bound game sleeps
+//    away what the GPU takes, and one step less gives back the cost of one generated frame, not the sleep. There one
+//    step less is expected from the whole real frame time minus that cost, and the cost is learned from the whole
+//    real frame time. Until the cost is known a step down is tried, also at a cap the waits can't show the headroom
+//    of; once it is known only one expected at the bar itself is taken, or one tried at the FPS limit.
+//  - A limiter OptiScaler can't see (the driver's, an overlay's, the game's own) under the target shows by what it
+//    does: two counts hold the same presented rate. The rate each count last held steady is kept, and a count that
+//    holds the rate a lower one held gets a try one step down, with or without a cap seen otherwise. A GPU bound game
+//    presents less at the lower count; when the try fails that rate is forgotten.
 //  - Tries wait 3 s. Each step down keeps its own wait and the presented rate it failed at: after a failure the wait
 //    doubles (quadruples after falling more than 15% short or failing early, up to 60 s), and the step stays
 //    blocked while the game is no lighter (presents at most 8% more at that count). A step that holds at a lighter
@@ -74,6 +83,9 @@ class XeFG_DynamicCount
         int currentCount = 1;    // interpolated frames in use
         int rounding = 1;        // Rounding: 0 down, 1 nearest, 2 up
         int minCount = 1;        // fewest interpolated frames: 0 allows 1X (frame generation off)
+        // The waits are time one step less could use. False where a low latency sleep always runs (the DLSSG output):
+        // a GPU bound game's waits there don't shorten the frame.
+        bool waitsAreHeadroom = true;
     };
 
     enum class Rounding
@@ -151,7 +163,8 @@ class XeFG_DynamicCount
         // Presented at one step less: from 2X to 1X frame generation stops altogether, which saves more than a frame
         const bool toOff = count == 1;
         const double saved = toOff && _offSamples > 0 ? _offMs : _genMs;
-        const double lower = count * 1000.0 / std::max(_workMs - saved, 0.5);
+        // Only waits that are headroom shorten the frame
+        const double lower = count * 1000.0 / std::max((s.waitsAreHeadroom ? _workMs : _frameMs) - saved, 0.5);
         const double waitShare = 1.0 - _workMs / _frameMs;
         const double sinceChange = nowMs - _lastChangeMs;
         const auto atCap = [presented](double cap)
@@ -189,6 +202,15 @@ class XeFG_DynamicCount
             _tryHold = Hold {};
             _upHold = Hold {};
         }
+
+        // The rate this count holds, kept to compare with other counts
+        if (std::abs(presented - _steadyFps) > _steadyFps * kSameRate)
+        {
+            _steadyFps = presented;
+            _steadySinceMs = nowMs;
+        }
+
+        const bool steady = nowMs - _steadySinceMs >= kSteadyMs;
 
         // A change is judged on the frames after the ones still in flight for the old count; nothing else is decided
         // meanwhile.
@@ -243,6 +265,7 @@ class XeFG_DynamicCount
 
                     if (_check == Check::Down && count < maxCount)
                     {
+                        ForgetHeld(count);
                         FailedDown(count + 1, nowMs, !end, _checkBefore);
                         return Change(count + 1, nowMs, Reason::Undo, Check::None, presented);
                     }
@@ -282,7 +305,8 @@ class XeFG_DynamicCount
 
                 if (enough && count < maxCount && (mean < fail || (end && mean < pass)))
                 {
-                    Learn(count, mean);
+                    Learn(count, mean, s.waitsAreHeadroom);
+                    ForgetHeld(count);
                     // Far short, or short so clearly that it ended early: wait four times as long
                     FailedDown(count + 1, nowMs, mean < pass * 0.85 || !end, _checkBefore);
                     return Change(count + 1, nowMs, Reason::Undo, Check::None, presented);
@@ -291,7 +315,7 @@ class XeFG_DynamicCount
                 if (!end)
                     return count;
 
-                Learn(count, mean);
+                Learn(count, mean, s.waitsAreHeadroom);
                 DownHeld(count);
 
                 if (unreached)
@@ -316,15 +340,21 @@ class XeFG_DynamicCount
                     }
                 }
 
-                Learn(count, mean);
+                Learn(count, mean, s.waitsAreHeadroom);
                 UpHeld(count, mean, nowMs);
             }
 
             _check = Check::None;
         }
 
+        // Held at the rate a lower count held too: a limiter OptiScaler can't see
+        const bool sameRate = steady && HeldBelow(count, presented);
+
+        if (steady)
+            _heldFps[std::min(count, kSteps - 1)] = presented;
+
         if (_free)
-            return Free(s, count, minCount, maxCount, rounding, presented, nowMs, sinceChange);
+            return Free(s, count, minCount, maxCount, rounding, presented, nowMs, sinceChange, sameRate);
 
         // The game got lighter since a step down failed: the count it went back to now presents 15% more for 1 s.
         // (The waits can't tell: a GPU bound game's swing widely.)
@@ -379,7 +409,8 @@ class XeFG_DynamicCount
         // step less can raise the real frame rate by more than it shows), when the presented rate is held at a cap
         // the waits don't explain, or while the target can't be reached.
         const bool costKnown = (toOff ? _offSamples : _genSamples) > 0;
-        const double tryShare = costKnown ? kTryShareLearned : kTryShare;
+        // With waits that aren't headroom the expectation is the whole frame less the learned cost: no margin under it
+        const double tryShare = !costKnown ? kTryShare : s.waitsAreHeadroom ? kTryShareLearned : 1.0;
         const bool unreached = presented < s.targetFps * kReached;
 
         // While the target can't be reached, once the cost is learned and no cap hides the headroom, only a step
@@ -389,9 +420,15 @@ class XeFG_DynamicCount
         const bool tryDown = canDown && (capTest || hidden || worthTry || lower >= needed * tryShare);
 
         // Held at a cap the game's waits don't show (its own XeLL or AntiLag 2 sleep, a driver cap): try a step less
-        // now and then, as the cap controller does
-        const bool heldAtCap = atCap(target) || atCap(s.limitFps) || atCap(s.refreshFps);
-        const bool capProbe = canDown && heldAtCap && waitShare < kUnseenWaitShare && sinceChange >= kCapProbeMs;
+        // now and then, as the cap controller does. V-Sync's wait can show only in part, which keeps the expected rate
+        // under the bar for good (most of all when rounding up): at the refresh rate try whatever the waits show, but
+        // not down to 1X, which drops far below it
+        const bool heldAtCap = atCap(target) || atCap(s.limitFps) || atCap(s.refreshFps) || sameRate;
+        // Waits that aren't headroom can't show what a cap hides either: try until the cost of a frame is known, and
+        // after that where a limiter holds the rate
+        const bool waitsUnsure = waitShare < kUnseenWaitShare || (!toOff && atCap(s.refreshFps)) ||
+                                 (!s.waitsAreHeadroom && (!costKnown || atCap(s.limitFps) || sameRate));
+        const bool capProbe = canDown && heldAtCap && waitsUnsure && sinceChange >= kCapProbeMs;
 
         if (Held(_tryHold, (tryDown || capProbe) && !knownBad, nowMs) >= std::min(down.backoffMs, kTryHoldMs) &&
             sinceChange >= down.backoffMs)
@@ -416,6 +453,7 @@ class XeFG_DynamicCount
         _upHold = Hold {};
         _lastDownMs = -1.0;
         _check = Check::None;
+        _steadyFps = 0.0;
         _fresh = true;
         _hitchRun = 0;
     }
@@ -480,6 +518,8 @@ class XeFG_DynamicCount
     static constexpr double kTryHoldMs = 3000.0;   // a try's condition holds this long at most
     static constexpr double kCapProbeMs = 15000.0; // a try at a cap the waits don't explain, after the last change
     static constexpr double kUnseenWaitShare = 0.15; // waits this short at a cap aren't what holds the rate there
+    static constexpr double kSameRate = 0.015;       // presented rates this close are the same rate
+    static constexpr double kSteadyMs = 2000.0;      // a rate that stayed the same this long is held
 
     // A cap holds the presented rate: an FPS limit at or near the target (also while the rate dips under it), the
     // rate held at the FPS limit or the refresh rate (V-Sync), or at the target while the game didn't wait in
@@ -524,7 +564,7 @@ class XeFG_DynamicCount
     // holds the frame, so all of the real frame time is the game's (or the GPU's) work, waits included: a GPU bound
     // game's waits don't promise anything.
     int Free(const Sample& s, int count, int minCount, int maxCount, int rounding, double presented, double nowMs,
-             double sinceChange)
+             double sinceChange, bool sameRate)
     {
         const double genMs = _freeGenSamples > 0 ? _freeGenMs : _genMs;
         const double offMs = _freeOffSamples > 0 ? _freeOffMs : _offSamples > 0 ? _offMs : genMs;
@@ -576,8 +616,10 @@ class XeFG_DynamicCount
         // elsewhere may hold the rate under the target, which hides what one step less gives. Try it now and then.
         const bool probe =
             canDown && count == maxCount && unreached && _waitShare < kHiddenWaitShare && _freeGenSamples == 0;
+        // A limiter elsewhere holds it where a lower count held it as well: a step less keeps the rate
+        const bool limitProbe = canDown && sameRate && sinceChange >= std::max(kCapProbeMs, step.backoffMs);
 
-        if (Held(_tryHold, probe, nowMs) >= step.backoffMs)
+        if (Held(_tryHold, probe || limitProbe, nowMs) >= (limitProbe ? kTryHoldMs : step.backoffMs))
         {
             _checkExpected = lower;
             return Change(count - 1, nowMs, Reason::Probe, Check::Down, presented);
@@ -585,6 +627,21 @@ class XeFG_DynamicCount
 
         return count;
     }
+
+    // A lower count last held the presented rate this one holds now. Not 1X, it has no generated frames to spare.
+    bool HeldBelow(int count, double presented) const
+    {
+        for (int lower = 1; lower < std::min(count, kSteps); ++lower)
+        {
+            if (_heldFps[lower] > 0.0 && std::abs(presented - _heldFps[lower]) <= _heldFps[lower] * kSameRate)
+                return true;
+        }
+
+        return false;
+    }
+
+    // A step down to this count failed, what it held before was another load's rate and not a limiter's
+    void ForgetHeld(int count) { _heldFps[std::clamp(count, 0, kSteps - 1)] = 0.0; }
 
     // An up step that didn't earn its frame: no up step for the back-off while the rate doesn't drop
     void BlockUp(double nowMs)
@@ -665,22 +722,23 @@ class XeFG_DynamicCount
 
     // The cost of one interpolated frame: how the frame time without the waits moved with the count. Only when the
     // presented rate moved with the count too, or the waits were seen on both sides; under an unseen cap the frame
-    // time follows the cap instead.
-    void Learn(int count, double mean)
+    // time follows the cap instead. Where the waits aren't headroom, from the whole real frame time.
+    void Learn(int count, double mean, bool waitsAreHeadroom)
     {
         if (_checkCount < kCheckMinFrames || count == _checkBeforeCount || _checkBefore <= 0.0)
             return;
 
-        const double after = _checkWorkSumMs / _checkCount;
+        const double after = (waitsAreHeadroom ? _checkWorkSumMs : _checkSumMs) / _checkCount;
+        const double before = waitsAreHeadroom ? _checkBeforeWorkMs : _checkBeforeFrameMs;
         const double afterWaitShare = 1.0 - _checkWorkSumMs / _checkSumMs;
         const double expected = (count + 1.0) / (_checkBeforeCount + 1.0) - 1.0;
         const bool moved = std::abs(mean / _checkBefore - 1.0) >= std::abs(expected) * 0.25;
-        const bool seen = _checkBeforeWaitShare >= 0.1 && afterWaitShare >= 0.1;
+        const bool seen = waitsAreHeadroom && _checkBeforeWaitShare >= 0.1 && afterWaitShare >= 0.1;
 
         if (!moved && !seen)
             return;
 
-        const double perFrame = (after - _checkBeforeWorkMs) / (count - _checkBeforeCount);
+        const double perFrame = (after - before) / (count - _checkBeforeCount);
 
         // Noise or a load change (frame generation itself, 1X <-> 2X, can cost as much as the frame)
         const bool onOff = std::min(count, _checkBeforeCount) == 0;
@@ -760,6 +818,7 @@ class XeFG_DynamicCount
         // The real frame time changes with the count, start the averages over.
         _frameMs = 0.0;
         _workMs = 0.0;
+        _steadyFps = 0.0;
         return count;
     }
 
@@ -810,6 +869,9 @@ class XeFG_DynamicCount
     double _upBackoffMs = kMinBackoffMs;
     Step _steps[kSteps];
     double _shownBackoffMs = kMinBackoffMs;
+    double _steadyFps = 0.0; // the presented rate now, and since when it's the same
+    double _steadySinceMs = 0.0;
+    double _heldFps[kSteps] {}; // the rate each count last held, 0 if none
 
     double _presented = 0.0;
     double _lower = 0.0;
