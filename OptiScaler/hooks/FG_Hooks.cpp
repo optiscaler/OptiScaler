@@ -1105,15 +1105,18 @@ static void ResolveDlssgResizeSize(IDXGISwapChain* swapchain, UINT& width, UINT&
 
     // DXGI takes zero dimensions from the window, Streamline builds its proxy backbuffers from the arguments
     DXGI_SWAP_CHAIN_DESC desc {};
-    RECT client {};
-    if (swapchain->GetDesc(&desc) != S_OK || !desc.Windowed || desc.OutputWindow == nullptr ||
-        !GetClientRect(desc.OutputWindow, &client) || client.right <= client.left || client.bottom <= client.top)
+    if (swapchain->GetDesc(&desc) != S_OK || !desc.Windowed || desc.OutputWindow == nullptr)
         return;
 
+    // A minimized window has no client area, the buffers keep their size until it's restored
+    RECT client {};
+    const bool hasArea = !IsIconic(desc.OutputWindow) && GetClientRect(desc.OutputWindow, &client) &&
+                         client.right > client.left && client.bottom > client.top;
+
     if (width == 0)
-        width = static_cast<UINT>(client.right - client.left);
+        width = hasArea ? static_cast<UINT>(client.right - client.left) : desc.BufferDesc.Width;
     if (height == 0)
-        height = static_cast<UINT>(client.bottom - client.top);
+        height = hasArea ? static_cast<UINT>(client.bottom - client.top) : desc.BufferDesc.Height;
 }
 
 HRESULT FGHooks::hkResizeBuffers(IDXGISwapChain* This, UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat,
