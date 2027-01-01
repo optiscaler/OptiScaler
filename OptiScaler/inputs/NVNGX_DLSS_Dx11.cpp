@@ -14,6 +14,7 @@
 
 #include <with_dx12/with_dx12.h>
 #include "FG/Upscaler_Inputs_Dx11wDx12.h"
+#include "FG/Plugin_Inputs.h"
 #include <hudfix/Hudfix_Dx11.h>
 
 #include <ankerl/unordered_dense.h>
@@ -791,6 +792,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_EvaluateFeature(ID3D11DeviceConte
     if (suppressDx11HudfixTracking)
         Hudfix_Dx11::SetSkipStatus(true);
 
+    // An upscaler call of the game's, for the plugin FG input
+    PluginInputs::NoteGameUpscale();
     auto upscaleResult = deviceContext->Evaluate(InDevCtx, InParameters);
     activeContext->lastEvalFrame = state.frameCount;
 

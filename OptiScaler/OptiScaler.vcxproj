@@ -458,6 +458,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="include\sl.param\parameters.h" />
     <ClInclude Include="inputs\FG\FfxApi_Dx12_FG.h" />
     <ClInclude Include="inputs\FG\XeFG_Inputs_Dx12.h" />
+    <ClInclude Include="inputs\FG\Plugin_Inputs.h" />
     <ClInclude Include="inputs\FfxApi_Vk.h" />
     <ClInclude Include="inputs\FG\Upscaler_Inputs_Dx12.h" />
     <ClInclude Include="inputs\FG\Upscaler_Inputs.h" />
@@ -834,6 +835,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     </ClCompile>
     <ClCompile Include="inputs\FG\FfxApi_Dx12_FG.cpp" />
     <ClCompile Include="inputs\FG\XeFG_Inputs_Dx12.cpp" />
+    <ClCompile Include="inputs\FG\Plugin_Inputs.cpp" />
     <ClCompile Include="inputs\FfxApi_Vk.cpp" />
     <ClCompile Include="inputs\FG\Upscaler_Inputs_Dx12.cpp" />
     <ClCompile Include="inputs\FG\Upscaler_Inputs.cpp" />

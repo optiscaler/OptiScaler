@@ -19,6 +19,7 @@
 //                            DX12 interop
 //   custom/<name>/dlssg      nvngx_dlssg replacement, an FG Nvngx entry
 //   custom/<name>/dlssd      nvngx_dlssd replacement, a ray reconstruction (RRUpscaler) entry
+//   custom/<name>/fg_input   Plugin FG input, the OptiFgInput_* functions of plugin_sdk/optiscaler_plugin.h
 // The dll can have any name. When the folder has more dlls, like ones the dll loads itself, the standard name of the
 // kind is used (amd_fidelityfx_upscaler_dx12.dll, nvngx.dll...), else the first one with the kind's entry points, else
 // the first one. A Vulkan FFX dll other than amd_fidelityfx_vk.dll takes the V2 backend type of FFX SDK 2.x.
@@ -36,10 +37,12 @@ enum class Kind : uint32_t
     Dlss,
     Dlssg,
     Dlssd,
+    FgInput,
     Count
 };
 
 static_assert((uint32_t) Kind::Dlssd == OptiProvider_Dlssd);
+static_assert((uint32_t) Kind::FgInput == OptiProvider_FgInput);
 
 struct KindInfo
 {
@@ -61,6 +64,7 @@ inline const KindInfo& Info(Kind kind)
         { L"dlss", { L"nvngx.dll" } },
         { L"dlssg", { L"nvngx_dlssg.dll" }, { "NVSDK_NGX_D3D12_Init", "NVSDK_NGX_VULKAN_Init" } },
         { L"dlssd", { L"nvngx_dlssd.dll" } },
+        { L"fg_input", {} },
     };
 
     return infos[(size_t) kind];

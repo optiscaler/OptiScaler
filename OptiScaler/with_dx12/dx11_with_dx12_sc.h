@@ -87,6 +87,17 @@ class DECLSPEC_UUID("23b064bb-482d-416c-93b1-829acedfb3d0") Dx11wDx12SC final : 
     void _AdvanceFakeBackBufferIndex();
     bool _WaitForInteropCopyOnPresentQueue();
 
+    // The game's FP16 scRGB buffers are presented by an R10G10B10A2 FG swapchain as HDR10
+    bool _ConvertsToHdr10() const;
+    // The FG swapchain is larger than the game's buffers (OptiFgOption_OutputAtWindow)
+    bool _Scaled() const;
+    // The frame goes across through the convert pass (HDR10, stretch or both), not a plain copy
+    bool _Converts() const;
+    std::optional<DXGI_COLOR_SPACE_TYPE> _FgColorSpace() const;
+    bool _CreateHdr10Target(UINT slot);
+    bool _ConvertFrame(ID3D11Texture2D* source, UINT slot);
+    void _ReleaseHdr10Targets();
+
     IDXGISwapChain* _real = nullptr;
     IDXGISwapChain1* _real1 = nullptr;
     IDXGISwapChain2* _real2 = nullptr;
@@ -134,9 +145,30 @@ class DECLSPEC_UUID("23b064bb-482d-416c-93b1-829acedfb3d0") Dx11wDx12SC final : 
     std::vector<HANDLE> _sharedBackBufferHandles;
     std::vector<D3D12_RESOURCE_STATES> _openedDx11BackBufferStates;
 
+    // The convert pass (HDR10 encoding, the stretch over a larger FG swapchain): it reads a copy of the game's
+    // backbuffer and writes the shared copy of the slot, in the FG swapchain's format and size
+    std::vector<ID3D11UnorderedAccessView*> _hdr10Targets;
+    ID3D11ComputeShader* _hdr10Shader = nullptr; // unorm targets
+    ID3D11ComputeShader* _floatShader = nullptr; // float targets (FP16 kept)
+    ID3D11Buffer* _convertConstants = nullptr;
+    ID3D11SamplerState* _convertSampler = nullptr;
+    ID3D11Texture2D* _hdr10Source = nullptr;
+    ID3D11ShaderResourceView* _hdr10SourceView = nullptr;
+    bool _hdr10ShaderFailed = false;
+    bool _hdr10Announced = false;
+    bool _hdr10Refused = false;
+    bool _scaledAnnounced = false;
+
+    // The game's buffers and the FG swapchain's, they differ while the FG swapchain keeps the window's size
+    UINT _gameWidth = 0;
+    UINT _gameHeight = 0;
+    UINT _fgWidth = 0;
+    UINT _fgHeight = 0;
+
     UINT _bufferCount = 0;
     UINT _currentFakeIndex = 0;
     DXGI_FORMAT _bufferFormat = DXGI_FORMAT_UNKNOWN;
+    DXGI_FORMAT _fgBufferFormat = DXGI_FORMAT_UNKNOWN;
     bool _interopInitialized = false;
     BOOL _fgResizedFullscreen = FALSE;
 

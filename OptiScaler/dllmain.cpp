@@ -1877,6 +1877,15 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         State::Instance().activeFgNvngxCustom = State::Instance().fgNvngxCustom;
         State::Instance().activeFsrFgProvider = Config::Instance()->FSRFGProvider.value_or("");
 
+        // The plugin FG input can upscale without frame generation: with no FG output its frames are presented through
+        // XeFG's swapchain with generation held off (Plugin_Inputs Apply)
+        if (State::Instance().activeFgOutput == FGOutput::NoFG && State::Instance().activeFgInput == FGInput::Plugin)
+        {
+            spdlog::info("FG Input Plugin without an FG Output, XeFG's swapchain only presents its frames");
+            State::Instance().activeFgOutput = FGOutput::XeFG;
+            State::Instance().pluginWithoutFg = true;
+        }
+
         // Ensure valid FG configuration
         if (State::Instance().activeFgOutput == FGOutput::NoFG && State::Instance().activeFgInput != FGInput::NoFG &&
             State::Instance().activeFgInput != FGInput::NvngxFG)

@@ -596,11 +596,30 @@ void FlipMeterFG_Dx12::SetFrameParameters(int fIndex, ID3D12Resource* backbuffer
         XMStoreFloat4x4((XMFLOAT4X4*) _clipToCameraView, XMMatrixInverse(nullptr, viewToClip));
     }
 
+    // The input's own projection, which its depth and camera motion were made with
+    if (_projectionKnown[fIndex])
+    {
+        memcpy(_cameraViewToClip, _viewToClip[fIndex], sizeof(_cameraViewToClip));
+        memcpy(_clipToCameraView, _clipToView[fIndex], sizeof(_clipToCameraView));
+    }
+
     _parameters.Set("DLSSG.CameraViewToClip", (void*) _cameraViewToClip);
     _parameters.Set("DLSSG.ClipToCameraView", (void*) _clipToCameraView);
     _parameters.Set("DLSSG.ClipToLensClip", (void*) _identity);
-    _parameters.Set("DLSSG.ClipToPrevClip", (void*) _identity);
-    _parameters.Set("DLSSG.PrevClipToClip", (void*) _identity);
+
+    // The input's camera motion, in place of a camera standing still
+    if (_cameraMotionKnown[fIndex])
+    {
+        memcpy(_inputClipToPrevClip, _clipToPrevClip[fIndex], sizeof(_inputClipToPrevClip));
+        memcpy(_inputPrevClipToClip, _prevClipToClip[fIndex], sizeof(_inputPrevClipToClip));
+        _parameters.Set("DLSSG.ClipToPrevClip", (void*) _inputClipToPrevClip);
+        _parameters.Set("DLSSG.PrevClipToClip", (void*) _inputPrevClipToClip);
+    }
+    else
+    {
+        _parameters.Set("DLSSG.ClipToPrevClip", (void*) _identity);
+        _parameters.Set("DLSSG.PrevClipToClip", (void*) _identity);
+    }
 
     _parameters.Set("DLSSG.CameraNear", cameraNear);
     _parameters.Set("DLSSG.CameraFar", cameraFar);
@@ -624,10 +643,17 @@ void FlipMeterFG_Dx12::SetFrameParameters(int fIndex, ID3D12Resource* backbuffer
         _parameters.Set(std::format("DLSSG.Camera{}Z", name).c_str(), vector[2]);
     };
 
+    // With the input's own projection and no camera position the basis follows its handedness, as for the DLSSG
+    // output: w = +z looks down +z
+    const bool inputBasis = !hasCamera && _projectionKnown[fIndex];
+    const float inputUp[3] = { 0.0f, 1.0f, 0.0f };
+    const float inputRight[3] = { 1.0f, 0.0f, 0.0f };
+    const float inputForward[3] = { 0.0f, 0.0f, _viewToClip[fIndex][11] < 0.0f ? -1.0f : 1.0f };
+
     setVector("Pos", _cameraPosition[fIndex]);
-    setVector("Up", hasCamera ? _cameraUp[fIndex] : defaultUp);
-    setVector("Right", hasCamera ? _cameraRight[fIndex] : defaultRight);
-    setVector("Fwd", hasCamera ? _cameraForward[fIndex] : defaultForward);
+    setVector("Up", hasCamera ? _cameraUp[fIndex] : inputBasis ? inputUp : defaultUp);
+    setVector("Right", hasCamera ? _cameraRight[fIndex] : inputBasis ? inputRight : defaultRight);
+    setVector("Fwd", hasCamera ? _cameraForward[fIndex] : inputBasis ? inputForward : defaultForward);
 
     _parameters.Set("DLSSG.JitterOffsetX", _jitterX[fIndex]);
     _parameters.Set("DLSSG.JitterOffsetY", _jitterY[fIndex]);

@@ -15,6 +15,7 @@
 #include "FG/FSR3_Dx12_FG.h"
 #include "FG/Upscaler_Inputs_Dx12.h"
 #include "FG/XeFG_Inputs_Dx12.h"
+#include "FG/Plugin_Inputs.h"
 
 #include <imgui/ImGuiNotify.hpp>
 
@@ -986,6 +987,9 @@ static NVSDK_NGX_Result TryEvaluateOptiFeature(ID3D12GraphicsCommandList* InCmdL
 
     ContextData<IFeature_Dx12>& ctxData = ctxIt->second;
     IFeature_Dx12* feature = ctxData.feature.get();
+
+    // An upscaler call of the game's (the plugin FG input's own are told apart there)
+    PluginInputs::NoteGameUpscale();
 
     if (feature == nullptr) // Prevent source api name flicker when dlssg is active
         state.setInputApiName = state.currentInputApiName;

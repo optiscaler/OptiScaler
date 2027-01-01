@@ -283,6 +283,13 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
         constData.prevClipToClip = gameConstants->prevClipToClip;
     }
 
+    // The input's camera motion, in place of a camera standing still
+    if (_cameraMotionKnown[fIndex])
+    {
+        memcpy(&constData.clipToPrevClip, _clipToPrevClip[fIndex], sizeof(sl::float4x4));
+        memcpy(&constData.prevClipToClip, _prevClipToClip[fIndex], sizeof(sl::float4x4));
+    }
+
     {
         XMMATRIX cameraViewToClip {};
         XMMATRIX clipToCameraView {};
@@ -316,6 +323,22 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
         memcpy(&constData.cameraViewToClip, &temp, sizeof(sl::float4x4));
         XMStoreFloat4x4(&temp, clipToCameraView);
         memcpy(&constData.clipToCameraView, &temp, sizeof(sl::float4x4));
+    }
+
+    // The input's own projection. Without a camera position the basis follows its handedness: w = +z looks down +z.
+    if (_projectionKnown[fIndex])
+    {
+        memcpy(&constData.cameraViewToClip, _viewToClip[fIndex], sizeof(sl::float4x4));
+        memcpy(&constData.clipToCameraView, _clipToView[fIndex], sizeof(sl::float4x4));
+
+        if (_cameraPosition[fIndex][0] == 0.0f && _cameraPosition[fIndex][1] == 0.0f &&
+            _cameraPosition[fIndex][2] == 0.0f)
+        {
+            const float forward = _viewToClip[fIndex][11] < 0.0f ? -1.0f : 1.0f;
+            constData.cameraRight = { 1.0f, 0.0f, 0.0f };
+            constData.cameraUp = { 0.0f, 1.0f, 0.0f };
+            constData.cameraFwd = { 0.0f, 0.0f, forward };
+        }
     }
 
     constData.cameraAspectRatio = _cameraAspectRatio[fIndex];

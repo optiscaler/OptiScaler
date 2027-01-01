@@ -29,6 +29,9 @@ class FlipMeterFG_Dx12 : public virtual IFGFeature_Dx12
     float _cameraViewToClip[4][4] {};
     float _clipToCameraView[4][4] {};
     float _identity[4][4] {};
+    // An input's own camera motion for the replacement, kept until it evaluates (SetCameraMotion)
+    float _inputClipToPrevClip[4][4] {};
+    float _inputPrevClipToClip[4][4] {};
 
     // Makes the real swapchain on the present queue with that many buffers
     using CreateRealFn = std::function<HRESULT(IDXGIFactory* realFactory, ID3D12CommandQueue* presentQueue,

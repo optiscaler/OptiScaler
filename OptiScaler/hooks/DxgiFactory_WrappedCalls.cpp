@@ -13,6 +13,7 @@
 #include <with_dx12/with_dx12.h>
 #include <wrapped/wrapped_swapchain.h>
 #include <with_dx12/dx11_with_dx12_sc.h>
+#include <inputs/FG/Plugin_Inputs.h>
 
 #include <d3d11.h>
 #include <magic_enum.hpp>
@@ -26,8 +27,10 @@
 
 static bool ShouldCreateDx11wDx12Swapchain()
 {
-    return State::Instance().activeFgInput == FGInput::Upscaler && State::Instance().activeFgOutput != FGOutput::NoFG &&
-           State::Instance().activeFgInput != FGInput::NvngxFG;
+    return (State::Instance().activeFgInput == FGInput::Upscaler &&
+            State::Instance().activeFgOutput != FGOutput::NoFG &&
+            State::Instance().activeFgInput != FGInput::NvngxFG) ||
+           PluginInputs::InteropWanted();
 }
 
 HRESULT DxgiFactoryWrappedCalls::CreateSwapChain(IDXGIFactory* realFactory, WrappedIDXGIFactory7* wrappedFactory,
@@ -235,6 +238,7 @@ HRESULT DxgiFactoryWrappedCalls::CreateSwapChain(IDXGIFactory* realFactory, Wrap
                     {
                         {
                             ScopedSkipFGSCCreation skipFGSCCreation {};
+                            PluginInputs::Dx11Scope dx11Scope {};
                             fgScResult = FGHooks::CreateSwapChain(wrappedFactory, dx12Queue, &fgDesc, &fgSwapChain);
                             fgSwapChainIsRealFG = SUCCEEDED(fgScResult) && fgSwapChain != nullptr;
                         }
@@ -646,6 +650,7 @@ HRESULT DxgiFactoryWrappedCalls::CreateSwapChainForHwnd(IDXGIFactory2* realFacto
                     {
                         {
                             ScopedSkipFGSCCreation skipFGSCCreation {};
+                            PluginInputs::Dx11Scope dx11Scope {};
                             fgScResult = FGHooks::CreateSwapChainForHwnd(
                                 wrappedFactory, dx12Queue, hWnd, &fgDesc,
                                 pFullscreenDesc != nullptr ? &localFullscreenDesc : nullptr, pRestrictToOutput,

@@ -42,6 +42,7 @@ enum class FGInput : uint32_t
     FSRFG,
     FSRFG30,
     XeFG,
+    Plugin, // A plugin's FG input (CustomFGInput), inputs/FG/Plugin_Inputs.h
 };
 
 template <> struct EnumConfig<FGInput>
@@ -51,7 +52,7 @@ template <> struct EnumConfig<FGInput>
     static constexpr std::pair<FGInput, std::string_view> mapping[] = {
         { FGInput::NoFG, "NoFG" },       { FGInput::Upscaler, "Upscaler" }, { FGInput::DLSSG, "DLSSG" },
         { FGInput::NvngxFG, "NvngxFG" }, { FGInput::FSRFG, "FSRFG" },       { FGInput::FSRFG30, "FSRFG30" },
-        { FGInput::XeFG, "XeFG" },
+        { FGInput::XeFG, "XeFG" },       { FGInput::Plugin, "Plugin" },
     };
 };
 
@@ -232,6 +233,8 @@ class State
     // Frame Generation
     FGInput activeFgInput = FGInput::NoFG;
     FGOutput activeFgOutput = FGOutput::NoFG;
+    // No FG output with the plugin FG input: XeFG's swapchain presents the plugin's frames with generation held off
+    bool pluginWithoutFg = false;
     FGNvngxReplacement activeFgNvngx = FGNvngxReplacement::None;
     std::string fgNvngxCustom;
     // The custom FG Nvngx provider the session started with, a live switch doesn't change it: with Nvngx_FG managed

@@ -98,6 +98,7 @@ bool Config::Reload(std::filesystem::path iniPath)
             FGDebugView.set_from_config(readBool("FrameGen", "DebugView"));
 
             FGInput.set_from_config(readString("FrameGen", "FGInput").transform(CodeToEnum<enum FGInput>));
+            CustomFGInput.set_from_config(readString("FrameGen", "CustomFGInput"));
             FGOutput.set_from_config(readString("FrameGen", "FGOutput").transform(CodeToEnum<enum FGOutput>));
 
             const bool canUseNvngxReplacement = FGInput.value_or_default() == FGInput::NvngxFG ||
@@ -1458,6 +1459,7 @@ bool Config::SaveIni()
         std::string FGInputString =
             Instance()->FGInput.value_for_config().transform(EnumToCode<enum FGInput>).value_or("auto");
         ini.SetValue("FrameGen", "FGInput", FGInputString.c_str());
+        ini.SetValue("FrameGen", "CustomFGInput", Instance()->CustomFGInput.value_or("auto").c_str());
 
         std::string FGOutputString =
             Instance()->FGOutput.value_for_config().transform(EnumToCode<enum FGOutput>).value_or("auto");

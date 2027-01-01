@@ -751,6 +751,8 @@ class Config
 
     // Frame Generation
     CustomOptional<FGInput> FGInput { FGInput::NoFG };
+    // The plugin FG input FGInput=Plugin uses, empty: the first one registered
+    CustomOptional<std::string, NoDefault> CustomFGInput;
     CustomOptional<FGOutput> FGOutput { FGOutput::NoFG };
     CustomOptional<FGNvngxReplacement> FGNvngxReplacement { FGNvngxReplacement::Nukems };
     CustomOptional<bool> FGDrawUIOverFG { false };
