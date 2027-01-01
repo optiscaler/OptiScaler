@@ -126,6 +126,10 @@ class InputCommon
     static SleepMode& get_sleep_copy(LowLatencyInput input) { return sleep_mode_copies[static_cast<size_t>(input)]; }
     static void apply_sleep_mode(LowLatencyTech* tech);
 
+    // The game turned its DLSSG off after AntiLag 2 got its frame types
+    inline static std::atomic_bool dlssg_stopped = false;
+    static void restart_after_dlssg(IUnknown* pDevice, API api);
+
   public:
     static InputResult set_low_latency_tech(IUnknown* pDevice, LowLatencyMode mode);
 

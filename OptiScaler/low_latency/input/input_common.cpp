@@ -660,13 +660,36 @@ InputResult InputCommon::set_low_latency_tech(IUnknown* pDevice, LowLatencyMode 
     return InputResult::Ok;
 }
 
+// AntiLag 2 can keep a high latency after the game's DLSSG stops and starts again, a new context starts over. Only
+// called where the game's frame starts, before the sleep.
+void InputCommon::restart_after_dlssg(IUnknown* pDevice, API api)
+{
+    if (pDevice == nullptr || dlssg_turned_off() || !dlssg_stopped.exchange(false))
+        return;
+
+    std::scoped_lock lock(create_tech_mutex);
+
+    // Not while the output is changing anyway
+    if (activeOutput != LowLatencyMode::AntiLag2 || api != output_api || delay_deinit != 0)
+        return;
+
+    LOG_INFO("The game's DLSSG is on again, restarting AntiLag 2");
+
+    if (deinit_current_tech())
+        init_tech(pDevice, api, LowLatencyMode::AntiLag2);
+}
+
 InputResult InputCommon::sleep(const InputContext& inputContext, IUnknown* pDevice, std::optional<uint32_t> frame_id)
 {
-    if (!update_low_latency_tech(pDevice, register_call(inputContext, pDevice)))
+    const auto api = register_call(inputContext, pDevice);
+
+    if (!update_low_latency_tech(pDevice, api))
         return InputResult::LowLatencyUpdateFail;
 
     if (inputContext.caller != activeInput)
         return InputResult::UsingDifferentInput;
+
+    restart_after_dlssg(pDevice, api);
 
     presents_without_input = 0;
 
@@ -687,7 +710,9 @@ InputResult InputCommon::sleep(const InputContext& inputContext, IUnknown* pDevi
 InputResult InputCommon::set_marker(const InputContext& inputContext, IUnknown* pDevice,
                                     const MarkerParams& marker_params, bool toOutput)
 {
-    if (!update_low_latency_tech(pDevice, register_call(inputContext, pDevice)))
+    const auto api = register_call(inputContext, pDevice);
+
+    if (!update_low_latency_tech(pDevice, api))
         return InputResult::LowLatencyUpdateFail;
 
     if (inputContext.caller != activeInput)
@@ -695,6 +720,10 @@ InputResult InputCommon::set_marker(const InputContext& inputContext, IUnknown* 
 
     if (!marker_supported(inputContext.markerMode, marker_params.marker_type))
         return InputResult::InputNotSupported;
+
+    // For inputs that don't sleep
+    if (marker_params.marker_type == MarkerType::SIMULATION_START)
+        restart_after_dlssg(pDevice, api);
 
     // Some games send a frame's marker twice (The Witcher 3 ends its render submit again after present), the first
     // one is the right one. Frame id 0 is what inputs without frame ids send.
@@ -1367,12 +1396,23 @@ void InputCommon::dlssg_present()
 {
     // Only the present thread calls this
     static uint32_t presents = 0;
+    static bool typed = false;
 
     if (!dlssg_types_presents())
     {
         presents = 0;
+
+        // Turned off by the game and no longer evaluated, not only paused or off for a single frame
+        if (typed && dlssg_turned_off() && State::Instance().DlssgDetectedInterpolationCount() == 0)
+        {
+            typed = false;
+            dlssg_stopped = true;
+        }
+
         return;
     }
+
+    typed = true;
 
     auto tech = currently_active_tech.load();
 
