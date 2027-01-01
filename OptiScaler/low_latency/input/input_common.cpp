@@ -367,6 +367,13 @@ bool InputCommon::xell_follows_dlssg()
            (state.activeFgOutput == FGOutput::DLSSG || state.activeFgInput == FGInput::NvngxFG);
 }
 
+bool InputCommon::other_xefg_marks()
+{
+    auto lastMarker = xefg_marker_present.load();
+
+    return lastMarker != 0 && present_count + 1 - lastMarker < 20;
+}
+
 LowLatencyInput InputCommon::default_input()
 {
     // With the XeFG input the game's own low latency for its frame generation is XeLL, Reflex markers it also sends
@@ -1436,6 +1443,13 @@ void InputCommon::dlssg_game_present(ID3D12CommandQueue* gameQueue, bool fgActiv
     if (xell == nullptr)
         return;
 
+    // It tells XeLL about its frames itself
+    if (other_xefg_marks())
+    {
+        xell->forget_frame_generation();
+        return;
+    }
+
     if (!presented)
         xell->report_frame_generation(xell_app_queue(gameQueue), fgActive, generatedFrames);
 
@@ -1445,16 +1459,6 @@ void InputCommon::dlssg_game_present(ID3D12CommandQueue* gameQueue, bool fgActiv
 
 void InputCommon::xefg_marker(void* xellContext, uint32_t frame_id, uint32_t marker)
 {
-    // The XeLL output following OptiScaler's DLSSG sends these too (dlssg_game_present)
-    if (State::Instance().activeFgOutput != FGOutput::XeFG)
-    {
-        // Still counts as another XeFG for update()'s multi frame check
-        if (marker == 80860000 || marker == 80860001)
-            xefg_marker_present = present_count + 1;
-
-        return;
-    }
-
     static std::atomic_bool seen[2] {};
 
     MarkerType type;
@@ -1573,31 +1577,34 @@ void InputCommon::update()
     // Force State can change at any time, XeLL takes a changed state through its sleep mode
     if (current_tech != nullptr)
     {
-        if (state.activeFgInput == FGInput::NvngxFG && state.DlssgDetectedInterpolationCount() == 0 &&
-            activeOutput == LowLatencyMode::XeLL)
+        bool xefgPaced = xefg_paced();
+
+        auto xell = std::dynamic_pointer_cast<XeLL>(current_tech);
+        const auto dlssgFrames = static_cast<uint32_t>(std::max(state.DlssgDetectedInterpolationCount(), 0));
+
+        if (xell != nullptr)
         {
-            if (auto xell = std::dynamic_pointer_cast<XeLL>(current_tech))
+            if (xefgPaced)
+                xell->forget_frame_generation();
+            else if (!xell_follows_dlssg() || (state.activeFgInput == FGInput::NvngxFG && dlssgFrames == 0))
                 xell->stop_frame_generation();
         }
 
-        bool xefgPaced = xefg_paced();
-
         // LatencyFleX 1 and XeLL without XeFG fall apart with more than 1 generated DLSSG frame, AntiLag 2 only with
-        // Dynamic MFG (its frame types come from the presents, dlssg_present). XeLL is fine when it's told about
-        // OptiScaler's DLSSG (dlssg_game_present). Only when it starts, Force State can be changed back afterwards.
-        // The FPS Limiter doesn't care.
+        // Dynamic MFG (its frame types come from the presents, dlssg_present). XeLL is fine with the counts it can be
+        // told about (dlssg_game_present). Only when it starts, Force State can be changed back afterwards. The FPS
+        // Limiter doesn't care.
         static bool lastMultiFrame = false;
-        bool multiFrame = state.dlssgLastSetMode == sl::DLSSGMode::eDynamic ||
-                          (state.DlssgDetectedInterpolationCount() > 1 && activeOutput != LowLatencyMode::AntiLag2);
+        bool xellFollows = xell != nullptr && xell_follows_dlssg() && xell->can_follow_frame_generation(dlssgFrames);
+        bool multiFrame = !xellFollows && (state.dlssgLastSetMode == sl::DLSSGMode::eDynamic ||
+                                           (dlssgFrames > 1 && activeOutput != LowLatencyMode::AntiLag2));
 
         // Another XeFG behind DLSSG (DLSS Enabler's) knows its frames too, turning XeLL off under it hangs the GPU
-        auto lastMarker = xefg_marker_present.load();
-        bool otherXefg = lastMarker != 0 && present_count + 1 - lastMarker < 20;
+        bool otherXefg = other_xefg_marks();
 
         if (!std::exchange(lastMultiFrame, multiFrame) && multiFrame && activeOutput != LowLatencyMode::Reflex &&
             activeOutput != LowLatencyMode::LatencyFlex2 && activeOutput != LowLatencyMode::FpsLimiter && !xefgPaced &&
-            !otherXefg && !xell_follows_dlssg() &&
-            Config::Instance()->FN_ForceReflex.value_or_default() != ForceReflex::ForceEnable)
+            !otherXefg && Config::Instance()->FN_ForceReflex.value_or_default() != ForceReflex::ForceEnable)
         {
             LOG_INFO("Multi frame generation, disabling {}", magic_enum::enum_name(activeOutput));
             Config::Instance()->FN_ForceReflex.set_volatile_value(ForceReflex::ForceDisable);
@@ -1673,8 +1680,7 @@ void InputCommon::update()
                                      activeOutput == LowLatencyMode::Reflex && output_api == API::Vulkan &&
                                      VulkanHooks::LowLatencySwapchain() != VK_NULL_HANDLE;
 
-        // Only once XeLL was told about the generated frames (dlssg_game_present), until then its limit holds the
-        // game's frames
+        // Only while XeLL took the generated frames (dlssg_game_present), its limit holds the game's frames otherwise
         auto xell = std::dynamic_pointer_cast<XeLL>(current_tech);
         bool xellCountsFg = (fgActive || state.DlssgDetectedInterpolationCount() > 0) && xell_follows_dlssg() &&
                             xell != nullptr && xell->follows_frame_generation();

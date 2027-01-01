@@ -511,13 +511,21 @@ xell_result_t InputXeLL::SetVsyncOffDisplayInfo(xell_input_handle_t context)
 
     return CallReal(XeLLProxy::RealSetDisplayInfo(), context->real, (void*) &info);
 }
-xell_result_t InputXeLL::SetFgEnabled(xell_input_handle_t context, uint32_t enabled, uint32_t frameId)
+xell_result_t InputXeLL::SetFgEnabled(xell_input_handle_t context, uint32_t enabled, uint32_t maxGeneratedFramesCount)
 {
     if (!context)
         return XELL_RESULT_ERROR_INVALID_CONTEXT;
 
-    return context->real ? CallReal(XeLLProxy::RealSetFgEnabled(), context->real, enabled, frameId)
+    return context->real ? CallReal(XeLLProxy::RealSetFgEnabled(), context->real, enabled, maxGeneratedFramesCount)
                          : XELL_RESULT_SUCCESS;
+}
+
+xell_result_t InputXeLL::AddFgMarker(xell_input_handle_t context, uint32_t frame_id, uint32_t marker)
+{
+    if (!context || !context->real)
+        return XELL_RESULT_ERROR_INVALID_CONTEXT;
+
+    return XeLLProxy::RealAddMarkerData()(context->real, frame_id, (xell_latency_marker_type_t) marker);
 }
 
 xell_result_t InputXeLL::SetGeneratedFramesCount(xell_input_handle_t context, uint32_t frameId, uint32_t framesCount)

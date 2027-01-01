@@ -4,6 +4,7 @@
 #include <Util.h>
 #include <chrono>
 #include <magic_enum.hpp>
+#include <misc/IdentifyGpu.h>
 #include <proxies/XeLL_Proxy.h>
 #include <nvapi/fakenvapi/log.h>
 #include <wrl/client.h>
@@ -155,6 +156,9 @@ bool XeLL::init(IUnknown* pDevice)
 
 void XeLL::deinit()
 {
+    // Nothing is reported to the context once the device is gone below
+    std::scoped_lock lock(fg_report_mutex);
+
     o_xellDestroyContext(xell_context);
 
     fg_reported = false;
@@ -365,6 +369,38 @@ void XeLL::sleep(std::optional<uint32_t> frame_id)
 
 void XeLL::report_frame_generation(ID3D12CommandQueue* gameQueue, bool enabled, uint32_t generatedFrames)
 {
+    // The same layer as the device (init), the game's markers come with ReShade's queue
+    if (gameQueue != nullptr && reshadeModule == nullptr)
+        gameQueue = Util::WithoutReShade(gameQueue);
+
+    std::scoped_lock lock(fg_report_mutex);
+    tell_frame_generation(gameQueue, enabled, generatedFrames);
+}
+
+void XeLL::stop_frame_generation()
+{
+    std::scoped_lock lock(fg_report_mutex);
+
+    if (fg_reported)
+        tell_frame_generation(app_queue, false, 0);
+}
+
+void XeLL::forget_frame_generation()
+{
+    std::scoped_lock lock(fg_report_mutex);
+
+    // The queue stays referenced, XeLL may still use it. It's sent again when DLSSG is back.
+    app_queue_sent = false;
+    fg_reported = false;
+    fg_refused = false;
+}
+
+void XeLL::tell_frame_generation(ID3D12CommandQueue* gameQueue, bool enabled, uint32_t generatedFrames)
+{
+    // After deinit
+    if (dx12_device == nullptr)
+        return;
+
     auto context = (InputXeLL::xell_input_handle_t) xell_context;
 
     // XeLL times the GPU with direct command lists on it
@@ -374,10 +410,11 @@ void XeLL::report_frame_generation(ID3D12CommandQueue* gameQueue, bool enabled, 
         if (!std::exchange(queue_refused_logged, true))
             LOG_WARN("XeLL can't follow the frame generation on a queue that isn't a direct one");
 
-        return;
+        // Until there's a direct one
+        app_queue_sent = false;
+        fg_refused = true;
     }
-
-    if (gameQueue != app_queue)
+    else if (gameQueue != app_queue || (gameQueue != nullptr && !app_queue_sent))
     {
         // Goes before the display info, XeLL has nowhere to keep that without a queue
         if (gameQueue != nullptr)
@@ -389,49 +426,92 @@ void XeLL::report_frame_generation(ID3D12CommandQueue* gameQueue, bool enabled, 
             app_queue->Release();
 
         app_queue = gameQueue;
+        app_queue_sent = true;
+        fg_count_failures = 0;
 
-        auto displayResult = gameQueue != nullptr ? InputXeLL::SetVsyncOffDisplayInfo(context) : XELL_RESULT_SUCCESS;
+        // Intel's driver gives XeLL the vblank times
+        const bool sendDisplayInfo = gameQueue != nullptr && IdentifyGpu::getPrimaryGpu().vendorId != VendorId::Intel;
+        auto displayResult = sendDisplayInfo ? InputXeLL::SetVsyncOffDisplayInfo(context) : XELL_RESULT_SUCCESS;
 
-        // The other calls follow from these, a libxell without them just never sleeps
-        if (queueResult != XELL_RESULT_SUCCESS || displayResult != XELL_RESULT_SUCCESS)
+        // XeLL never sleeps without them (libxell before 1.3), OptiScaler counts the generated frames then
+        fg_refused = queueResult != XELL_RESULT_SUCCESS || displayResult != XELL_RESULT_SUCCESS;
+
+        if (fg_refused)
         {
             LOG_WARN("XeLL can't follow the frame generation: app queue {}, display info {}", (int) queueResult,
                      (int) displayResult);
         }
     }
 
-    // The count stays with XeLL while frame generation is off
-    if (enabled != fg_reported || (enabled && generatedFrames != 0 && generatedFrames != fg_reported_frames))
+    // Nothing changes while frame generation is on without generated frames
+    if (enabled && generatedFrames == 0)
+        enabled = fg_reported;
+
+    const bool follow = enabled && can_follow_frame_generation(generatedFrames);
+
+    if (follow == fg_reported && (!follow || generatedFrames == 0 || generatedFrames == fg_reported_frames))
+        return;
+
+    auto result = InputXeLL::SetFgEnabled(context, follow ? 1 : 0, follow ? generatedFrames : 0);
+
+    if (follow != fg_reported || result != XELL_RESULT_SUCCESS)
     {
-        auto result = InputXeLL::SetFgEnabled(context, enabled ? 1 : 0, generatedFrames);
-
-        if (enabled != fg_reported)
-        {
-            LOG_INFO("XeLL follows the frame generation: enabled {}, {} generated frames, result {}", enabled,
-                     generatedFrames, (int) result);
-        }
-
-        fg_reported_frames = generatedFrames;
-        fg_reported = enabled;
+        LOG_INFO("XeLL follows the frame generation: {}, {} generated frames, result {}", follow, generatedFrames,
+                 (int) result);
     }
+
+    // Off for the new count too, when it was on for the old one
+    if (follow && result != XELL_RESULT_SUCCESS)
+    {
+        fg_refused = true;
+
+        if (fg_reported)
+            InputXeLL::SetFgEnabled(context, 0, 0);
+    }
+
+    fg_reported_frames = generatedFrames;
+    fg_reported = follow && !fg_refused;
 }
 
 void XeLL::report_present(uint64_t frame_id, uint32_t generatedFrames, bool presented)
 {
+    std::scoped_lock lock(fg_report_mutex);
+
     if (frame_id == 0 || !fg_reported)
         return;
 
     // XeLL frame ids are uint32_t here too
     auto id = (uint32_t) frame_id;
+    auto context = (InputXeLL::xell_input_handle_t) xell_context;
+    const bool send_markers = markers_only || !forced_mode || is_enabled();
 
     if (presented)
     {
-        add_marker(id, (xell_latency_marker_type_t) 80860001);
+        if (send_markers)
+            InputXeLL::AddFgMarker(context, id, 80860001);
+
         return;
     }
 
-    InputXeLL::SetGeneratedFramesCount((InputXeLL::xell_input_handle_t) xell_context, id, generatedFrames);
-    add_marker(id, (xell_latency_marker_type_t) 80860000);
+    auto result = InputXeLL::SetGeneratedFramesCount(context, id, generatedFrames);
+
+    // It doesn't count the generated frames then. Not for a single frame it didn't take.
+    constexpr uint32_t maxCountFailures = 10;
+
+    fg_count_failures = result == XELL_RESULT_SUCCESS ? 0 : fg_count_failures + 1;
+
+    if (fg_count_failures >= maxCountFailures)
+    {
+        LOG_WARN("XeLL can't follow the frame generation: {} generated frames refused, result {}", generatedFrames,
+                 (int) result);
+
+        fg_refused = true;
+        tell_frame_generation(app_queue, false, 0);
+        return;
+    }
+
+    if (send_markers)
+        InputXeLL::AddFgMarker(context, id, 80860000);
 }
 
 xell_result_t XeLL::xellGetFramesReports(xell_frame_report_t* outdata) const

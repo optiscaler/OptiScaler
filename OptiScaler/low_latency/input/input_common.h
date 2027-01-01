@@ -104,6 +104,9 @@ class InputCommon
     // frame generation (dlssg_game_present)
     static bool xell_follows_dlssg();
 
+    // Another XeFG sent its markers to the output's XeLL context lately (DLSS Enabler's behind DLSSG)
+    static bool other_xefg_marks();
+
     inline static flag_set<LowLatencyInput> avaliableInputs {};
     inline static LowLatencyInput activeInput = LowLatencyInput::None;
     inline static LowLatencyMode activeOutput = LowLatencyMode::None;
