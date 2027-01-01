@@ -26,6 +26,9 @@ class IFGNvngx
     // unsigned int, OptiScaler sets 0 before the evaluate, the provider 1 when the capture is in the capture list (not
     // when it refused the list and captured in the evaluate's list)
     static constexpr const char* CaptureListUsedParameter = "OptiScaler.DLSSG.CaptureListUsed";
+    // unsigned int, OptiScaler sets 0 before a D3D12 evaluate, the provider 1 when it writes this evaluate's outputs
+    // with a command list of its own that runs after the one it got (dx12OutputsWrittenLater)
+    static constexpr const char* OutputsWrittenLaterParameter = "OptiScaler.DLSSG.OutputsWrittenLater";
 
     virtual feature_version version() { return _version; };
 
