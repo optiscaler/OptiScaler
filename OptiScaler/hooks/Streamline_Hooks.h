@@ -277,6 +277,8 @@ class StreamlineHooks
     static uint32_t getSystemCapsArch(SystemCaps* altSystemCaps = nullptr);
     static void setArch(uint32_t arch, SystemCaps* altSystemCaps = nullptr);
     static void spoofArch(uint32_t currentArch, sl::Feature feature, SystemCaps* altSystemCaps = nullptr);
+    static std::vector<uint32_t> useRealDeviceIds();
+    static void restoreDeviceIds(const std::vector<uint32_t>& deviceIds);
 
     // Interposer
     inline static decltype(&slInit) o_slInit = nullptr;

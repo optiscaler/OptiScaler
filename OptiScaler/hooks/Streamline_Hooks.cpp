@@ -1182,6 +1182,52 @@ void StreamlineHooks::spoofArch(uint32_t currentArch, sl::Feature feature, Syste
     }
 }
 
+// On Vulkan Streamline asks NGX about a feature with the VkPhysicalDevice that has the id DXGI gave it. It finds none
+// when only DXGI is spoofed, sl.dlss_d is unsupported then. Returns the previous ids, empty when nothing changed
+std::vector<uint32_t> StreamlineHooks::useRealDeviceIds()
+{
+    // Both APIs give the spoofed id
+    if (Config::Instance()->VulkanSpoofing.value_or_default())
+        return {};
+
+    if (State::Instance().streamlineVersion.major < 2 || systemCaps == nullptr ||
+        !IsWritableMemory(systemCaps, sizeof(SystemCaps)))
+    {
+        return {};
+    }
+
+    const auto gpus = IdentifyGpu::getAllGpus();
+    const auto count = (std::min) (systemCaps->gpuCount, kMaxNumSupportedGPUs);
+    std::vector<uint32_t> deviceIds;
+
+    for (uint32_t i = 0; i < count; i++)
+    {
+        auto& adapter = systemCaps->adapters[i];
+        deviceIds.push_back(adapter.deviceId);
+
+        for (const auto& gpu : gpus)
+        {
+            if (!IsEqualLUID(gpu.luid, adapter.id) || gpu.deviceId == adapter.deviceId)
+                continue;
+
+            LOG_DEBUG("Adapter {}: {:X} -> {:X}", i, adapter.deviceId, gpu.deviceId);
+            adapter.deviceId = gpu.deviceId;
+            break;
+        }
+    }
+
+    return deviceIds;
+}
+
+void StreamlineHooks::restoreDeviceIds(const std::vector<uint32_t>& deviceIds)
+{
+    if (deviceIds.empty() || systemCaps == nullptr || !IsWritableMemory(systemCaps, sizeof(SystemCaps)))
+        return;
+
+    for (size_t i = 0; i < deviceIds.size(); i++)
+        systemCaps->adapters[i].deviceId = deviceIds[i];
+}
+
 bool StreamlineHooks::hkdlss_slOnPluginLoad(sl::param::IParameters* params, const char* loaderJSON,
                                             const char** pluginJSON)
 {
@@ -1248,17 +1294,22 @@ bool StreamlineHooks::hkdlssd_slOnPluginLoad(sl::param::IParameters* params, con
     static std::string config;
 
     uint32_t currentArch = 0;
+    std::vector<uint32_t> spoofedDeviceIds;
     if (Config::Instance()->StreamlineSpoofing.value_or_default())
     {
         hookSystemCaps(params);
         currentArch = getSystemCapsArch();
         spoofArch(currentArch, sl::kFeatureDLSS_RR);
+        spoofedDeviceIds = useRealDeviceIds();
     }
 
     auto result = o_dlssd_slOnPluginLoad != nullptr && o_dlssd_slOnPluginLoad(params, loaderJSON, pluginJSON);
 
     if (Config::Instance()->StreamlineSpoofing.value_or_default())
+    {
         setArch(currentArch);
+        restoreDeviceIds(spoofedDeviceIds);
+    }
 
     if (!HasPluginJson(result, pluginJSON))
         return result;
