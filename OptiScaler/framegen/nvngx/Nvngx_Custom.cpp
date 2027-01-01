@@ -64,3 +64,27 @@ NVSDK_NGX_Result Nvngx_Custom::D3D12_CreateFeature(ID3D12GraphicsCommandList* In
 
     return result;
 }
+
+NVSDK_NGX_Result Nvngx_Custom::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCmdList,
+                                                     const NVSDK_NGX_Handle* InFeatureHandle,
+                                                     NVSDK_NGX_Parameter* InParameters,
+                                                     PFN_NVSDK_NGX_ProgressCallback InCallback)
+{
+    if (InParameters == nullptr)
+        return Nvngx_DllProxy::D3D12_EvaluateFeature(InCmdList, InFeatureHandle, InParameters, InCallback);
+
+    InParameters->Set(OutputsWrittenLaterParameter, 0u);
+    const auto result = Nvngx_DllProxy::D3D12_EvaluateFeature(InCmdList, InFeatureHandle, InParameters, InCallback);
+
+    unsigned int writtenLater = 0;
+    InParameters->Get(OutputsWrittenLaterParameter, &writtenLater);
+
+    // Counts from the next evaluate on, and stays: a provider can write single frames on the evaluate's list in between
+    // (after a reset), and what runs after both lists is right for those as well
+    if (writtenLater != 0 && !_dx12OutputsWrittenLater.exchange(true))
+    {
+        LOG_INFO("Custom DLSSG {} reports that its outputs are written after the command list of the evaluate", _name);
+    }
+
+    return result;
+}
