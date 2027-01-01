@@ -2,6 +2,7 @@
 #include "SysUtils.h"
 #include <dxgi1_6.h>
 #include <d3d12.h>
+#include <wrl/client.h>
 
 #include "Hook_Utils.h"
 
@@ -40,6 +41,12 @@ class FGHooks
 
     // Streamline's own DLSS-G present queue, when it differs from the game's
     static bool IsDedicatedDLSSGPresentQueue(ID3D12CommandQueue* queue);
+
+    // Present queue of the current real FG swapchain, if one is active and tracked.
+    static Microsoft::WRL::ComPtr<ID3D12CommandQueue> GetFGPresentQueue();
+
+    // Clears the tracked FG present queue and its fence when the FG swapchain is torn down.
+    static void ClearFGPresentQueue();
 
   private:
     using PFN_Present = rewrite_signature<decltype(&IDXGISwapChain::Present)>::type;

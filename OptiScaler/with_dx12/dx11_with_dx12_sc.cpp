@@ -371,6 +371,7 @@ ULONG STDMETHODCALLTYPE Dx11wDx12SC::Release()
         {
             fg->Deactivate();
             fg->ReleaseSwapchain(_handle);
+            FGHooks::ClearFGPresentQueue();
         }
 
         ResTrack_Dx11::OnDeviceReleased(_dx11Device);

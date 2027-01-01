@@ -43,7 +43,10 @@ static IUnknown* oldSwapChain = nullptr;
 static ID3D12CommandQueue* currentCommandQueue = nullptr;
 
 // Queue the FG library's real swapchain presents on, RTSS's D3D11On12 device must use it.
-// Each queue has its own fence, a late signal of one can't satisfy or undo the other's wait
+// Each queue has its own fence, a late signal of one can't satisfy or undo the other's wait.
+// fgPresentQueueMutex is a leaf lock (never held across waits or Release) so GetFGPresentQueue()
+// can snapshot an owning reference without blocking behind WaitForFGQueuesIdle().
+static std::mutex fgPresentQueueMutex;
 static ID3D12CommandQueue* fgPresentQueue = nullptr;
 // Only a distinct output queue is positive evidence of ownership. Keep the worker check lock-free.
 static std::atomic<ID3D12CommandQueue*> dedicatedDLSSGPresentQueue { nullptr };
@@ -146,8 +149,15 @@ static void SetFGQueues(ID3D12CommandQueue* cq, ID3D12CommandQueue* presentQueue
     CreateQueueFence(cq, &resizeFence, &resizeFenceEvent);
 
     dedicatedDLSSGPresentQueue.store(nullptr, std::memory_order_release);
-    SAFE_RELEASE(fgPresentQueue);
-    fgPresentQueue = presentQueue;
+
+    ID3D12CommandQueue* oldPresentQueue = nullptr;
+    {
+        std::scoped_lock presentQueueLock(fgPresentQueueMutex);
+        oldPresentQueue = fgPresentQueue;
+        fgPresentQueue = presentQueue;
+    }
+
+    SAFE_RELEASE(oldPresentQueue);
     CreateQueueFence(presentQueue != cq ? presentQueue : nullptr, &presentFence, &presentFenceEvent);
     if (State::Instance().activeFgOutput == FGOutput::DLSSG && presentQueue != cq)
         dedicatedDLSSGPresentQueue.store(presentQueue, std::memory_order_release);
@@ -156,6 +166,37 @@ static void SetFGQueues(ID3D12CommandQueue* cq, ID3D12CommandQueue* presentQueue
 bool FGHooks::IsDedicatedDLSSGPresentQueue(ID3D12CommandQueue* queue)
 {
     return queue != nullptr && queue == dedicatedDLSSGPresentQueue.load(std::memory_order_acquire);
+}
+
+Microsoft::WRL::ComPtr<ID3D12CommandQueue> FGHooks::GetFGPresentQueue()
+{
+    const auto& state = State::Instance();
+    if (state.currentFGSwapchain == nullptr || IsDx12InteropPresentSC(state.currentFGSwapchain))
+        return nullptr;
+
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
+    {
+        std::scoped_lock lock(fgPresentQueueMutex);
+        queue = fgPresentQueue;
+    }
+
+    return queue;
+}
+
+void FGHooks::ClearFGPresentQueue()
+{
+    std::scoped_lock lock(resizeFenceMutex);
+
+    ID3D12CommandQueue* oldPresentQueue = nullptr;
+    {
+        std::scoped_lock presentQueueLock(fgPresentQueueMutex);
+        oldPresentQueue = fgPresentQueue;
+        fgPresentQueue = nullptr;
+    }
+
+    SAFE_RELEASE(oldPresentQueue);
+    SAFE_RELEASE(presentFence);
+    SAFE_CLOSE_HANDLE(presentFenceEvent);
 }
 
 static bool WaitForQueueIdle(ID3D12CommandQueue* queue, ID3D12Fence* fence, HANDLE fenceEvent, UINT64& fenceValue)
@@ -410,6 +451,7 @@ ULONG FGHooks::FreeOnLastRelease(IUnknown* swapchain, ULONG ownRefs)
     }
 
     dedicatedDLSSGPresentQueue.store(nullptr, std::memory_order_release);
+    ClearFGPresentQueue();
 
     if (ownRefs > 0 && refCount != 0)
         LOG_WARN("FG swapchain {:X} is still referenced after our last release: {}", (size_t) swapchain, refCount);
@@ -2042,7 +2084,10 @@ void FGHooks::ReleaseFGSwapchain(IUnknown* swapchain, FGSwapchainRelease mode)
     LOG_DEBUG("FG Swapchain released, clearing currentFGSwapchain");
     // FreeOnLastRelease clears the queue after o_FGRelease finishes Streamline's destroy callbacks
     if (mode != FGSwapchainRelease::LastRelease)
+    {
         dedicatedDLSSGPresentQueue.store(nullptr, std::memory_order_release);
+        ClearFGPresentQueue();
+    }
     State::Instance().currentFGSwapchain = nullptr;
     _releasedFGSwapchain = nullptr;
     _heldFGSwapchain = nullptr;

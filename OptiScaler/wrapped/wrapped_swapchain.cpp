@@ -842,6 +842,7 @@ ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::Release()
             {
                 fg->Deactivate();
                 fg->ReleaseSwapchain(_handle);
+                FGHooks::ClearFGPresentQueue();
 
                 if (State::Instance().currentFGSwapchain != nullptr)
                     State::Instance().currentFGSwapchain = nullptr;
