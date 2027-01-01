@@ -199,7 +199,12 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     // NvApi64.dll
     if (CheckDllNameW(&libName, &nvapiNamesW))
     {
-        LOG_INFO("{} call!", libNameA);
+        static std::atomic<bool> nvapiCallLogged { false };
+        if (!nvapiCallLogged.load(std::memory_order_relaxed) &&
+            !nvapiCallLogged.exchange(true, std::memory_order_relaxed))
+        {
+            LOG_INFO("{} call!", libNameA);
+        }
 
         return LibraryLoadHooks::LoadNvApi(lpLibFullPath);
     }
@@ -1041,7 +1046,14 @@ HMODULE LibraryLoadHooks::LoadNvApi(LPCWSTR requestedName)
         fakenvapi::setUsingAsMainNvapi(true);
 
         if (GetModuleHandleW(L"nvapi64.dll"))
-            LOG_WARN("nvapi64.dll is loaded when Nvidia is not the primary GPU");
+        {
+            static std::atomic<bool> nvapiLoadedWarned { false };
+            if (!nvapiLoadedWarned.load(std::memory_order_relaxed) &&
+                !nvapiLoadedWarned.exchange(true, std::memory_order_relaxed))
+            {
+                LOG_WARN("nvapi64.dll is loaded when Nvidia is not the primary GPU");
+            }
+        }
     }
 
     // Same name and search order as the original call, a requested full path stays full
@@ -1051,7 +1063,13 @@ HMODULE LibraryLoadHooks::LoadNvApi(LPCWSTR requestedName)
     // Fallback for Nvidia and unknown vendors
     if (Config::Instance()->UseFakenvapi.value_or_default() && nvapi == nullptr)
     {
-        LOG_WARN("Real nvapi can't be loaded, using fakenvapi as the main nvapi");
+        static std::atomic<bool> fallbackWarned { false };
+        if (!fallbackWarned.load(std::memory_order_relaxed) &&
+            !fallbackWarned.exchange(true, std::memory_order_relaxed))
+        {
+            LOG_WARN("Real nvapi can't be loaded, using fakenvapi as the main nvapi");
+        }
+
         nvapi = dllModule;
         fakenvapi::setUsingAsMainNvapi(true);
     }
