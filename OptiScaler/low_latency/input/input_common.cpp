@@ -769,9 +769,10 @@ InputResult InputCommon::set_async_marker(const InputContext& inputContext, ID3D
          fgOutput == FGOutput::FSRFG))
         return InputResult::UsingDifferentInput;
 
-    // The presents give AntiLag 2 the frame types of the game's DLSSG (dlssg_present)
+    // The presents give AntiLag 2 the frame types of the game's DLSSG (dlssg_present). The ones it still has queued
+    // once it's turned off aren't typed either.
     if (marker_params.marker_type == MarkerType::OUT_OF_BAND_PRESENT_START && !marker_params.interpolated.has_value() &&
-        dlssg_types_presents())
+        (dlssg_types_presents() || (activeOutput == LowLatencyMode::AntiLag2 && dlssg_turned_off())))
     {
         return InputResult::Ok;
     }
@@ -1322,7 +1323,15 @@ bool InputCommon::dlssg_types_presents()
     auto fgOutput = State::Instance().activeFgOutput;
 
     return activeOutput == LowLatencyMode::AntiLag2 && fgOutput != FGOutput::FSRFG && fgOutput != FGOutput::XeFG &&
-           fgOutput != FGOutput::FlipMeter && State::Instance().DlssgDetectedInterpolationCount() > 0;
+           fgOutput != FGOutput::FlipMeter && !dlssg_turned_off() &&
+           State::Instance().DlssgDetectedInterpolationCount() > 0;
+}
+
+// The detected count only drops some evaluates or 500 ms later, in the game's menu real frames would be typed as
+// generated until then. OptiScaler's DLSSG output runs without the game's.
+bool InputCommon::dlssg_turned_off()
+{
+    return State::Instance().activeFgOutput != FGOutput::DLSSG && State::Instance().dlssgTurnedOff;
 }
 
 // As FSR-FG's swapchain: the frame type right before each present of a game frame with generated frames

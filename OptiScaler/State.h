@@ -428,6 +428,8 @@ class State
 
     bool dlssgGameDMFGSupported = false;
     sl::DLSSGMode dlssgLastSetMode = sl::DLSSGMode::eOff;
+    // Off was the last mode sent. dlssgLastSetMode also starts as off, and stays there with Streamline 1
+    std::atomic_bool dlssgTurnedOff = false;
 
     // The game's DLSSG frame count from its DLSSG evaluates. It stops calling them in menus and loading screens,
     // so the count expires instead of staying at the last value

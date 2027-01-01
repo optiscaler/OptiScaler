@@ -178,6 +178,8 @@ class InputCommon
     static void fg_output_present(ID3D12CommandQueue* presentQueue, bool presented, uint32_t frameMultiplier);
     // The game's DLSSG presents through the wrapped swapchain, AntiLag 2 gets the frame type of each present there
     static bool dlssg_types_presents();
+    // The game turned its DLSSG off through Streamline
+    static bool dlssg_turned_off();
     static void dlssg_present();
     // The flip meter output presents its frames itself and knows the type of each one, for AntiLag 2
     static void fg_frame_type(bool interpolated);

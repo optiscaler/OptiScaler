@@ -1717,6 +1717,7 @@ sl::Result StreamlineHooks::sendDlssgOptions(const sl::ViewportHandle& viewport,
         newOptions.numFramesToGenerate = (uint32_t) std::min((int) newOptions.numFramesToGenerate, providerLimit);
 
     state.dlssgLastSetMode = newOptions.mode;
+    state.dlssgTurnedOff = newOptions.mode == sl::DLSSGMode::eOff;
 
     return o_slDLSSGSetOptions(viewport, newOptions);
 }
