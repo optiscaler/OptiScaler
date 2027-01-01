@@ -24,8 +24,9 @@ void Nvngx_Arturs::QueryVersions()
     if (!Nvngx_DllProxy::supportsDispatchFlags())
         LOG_WARN("Couldn't query version");
 
-    LOG_INFO("DE Ver: {}.{}.{}.{}, GB Ver: {}.{}", _version.major, _version.minor, _version.patch, _version.reserved,
-             antighostingVersion.major, antighostingVersion.minor);
+    LOG_INFO("DE Ver: {}.{}.{}.{}, GB Ver: {}.{}, interpolation time: {}", _version.major, _version.minor,
+             _version.patch, _version.reserved, antighostingVersion.major, antighostingVersion.minor,
+             supportsInterpolationTime());
 }
 
 void Nvngx_Arturs::LoadLibraries()

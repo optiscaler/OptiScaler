@@ -117,6 +117,8 @@ NvAPI_Status ReflexHooks::processGameMarker(IUnknown* pDev, NV_LATENCY_MARKER_PA
 
     if (pSetLatencyMarkerParams->markerType == SIMULATION_START)
         InputCollection::getInstance().startCollectingForFrame(pSetLatencyMarkerParams->frameID);
+    else if (pSetLatencyMarkerParams->markerType == PRESENT_START)
+        InputCollection::getInstance().markPresentStart(pSetLatencyMarkerParams->frameID);
 
     // Some games don't send SIMULATION_END
     if (pSetLatencyMarkerParams->markerType == SIMULATION_START ||
@@ -210,13 +212,13 @@ NvAPI_Status ReflexHooks::processGameMarker(IUnknown* pDev, NV_LATENCY_MARKER_PA
 
             sl::FrameToken* frameToken;
             uint32_t frameCount = (uint32_t) pSetLatencyMarkerParams->frameID;
-            StreamlineProxy::GetNewFrameToken()(frameToken, &frameCount);
+            StreamlineProxy::Call(StreamlineProxy::GetNewFrameToken(), frameToken, &frameCount);
 
             LOG_TRACE("{} for frame {}", magic_enum::enum_name(marker), frameCount);
 
             skip[index] = true;
             ScopedOptiScalerReflex optiScalerCall {};
-            StreamlineProxy::PCLSetMarker()(marker, *frameToken);
+            StreamlineProxy::Call(StreamlineProxy::PCLSetMarker(), marker, *frameToken);
             skip[index] = false;
 
             return send(pDev, pSetLatencyMarkerParams, true);
@@ -272,12 +274,12 @@ bool ReflexHooks::streamlineSleep()
     uint32_t frameCount = (uint32_t) _lastFrameId[SIMULATION_START] + 1;
 
     sl::FrameToken* frameToken;
-    StreamlineProxy::GetNewFrameToken()(frameToken, &frameCount);
+    StreamlineProxy::Call(StreamlineProxy::GetNewFrameToken(), frameToken, &frameCount);
 
     LOG_TRACE("Sleep for frame {}", frameCount);
 
     ScopedOptiScalerReflex optiScalerCall {};
-    StreamlineProxy::ReflexSleep()(*frameToken);
+    StreamlineProxy::Call(StreamlineProxy::ReflexSleep(), *frameToken);
     return true;
 }
 
@@ -295,78 +297,6 @@ NvAPI_Status ReflexHooks::hkNvAPI_D3D12_SetAsyncFrameMarker(ID3D12CommandQueue* 
 #endif
 
     _lastAsyncMarkerFrameId = pSetAsyncFrameMarkerParams->frameID;
-
-    // if (pSetAsyncFrameMarkerParams->markerType == OUT_OF_BAND_PRESENT_START)
-    //{
-    //     constexpr size_t history_size = 20;
-    //     static size_t counter = 0;
-    //     static NvU64 previous_frame_ids[history_size] = {};
-
-    //    previous_frame_ids[counter % history_size] = pSetAsyncFrameMarkerParams->frameID;
-    //    counter++;
-
-    //    size_t valid_count = (counter < history_size) ? counter : history_size;
-
-    //    size_t max_run_length = 1;
-    //    size_t current_run = 1;
-
-    //    for (size_t i = 1; i < valid_count; i++)
-    //    {
-    //        if (previous_frame_ids[i] == previous_frame_ids[i - 1])
-    //        {
-    //            current_run++;
-    //        }
-    //        else
-    //        {
-    //            max_run_length = std::max(max_run_length, current_run);
-    //            current_run = 1;
-    //        }
-    //    }
-
-    //    max_run_length = std::max(max_run_length, current_run);
-
-    //    int detected_mode = 0;
-    //    if (max_run_length >= 4)
-    //        detected_mode = 3;
-    //    else if (max_run_length == 3)
-    //        detected_mode = 2;
-    //    else if (max_run_length == 2)
-    //        detected_mode = 1;
-
-    //    // --- Stability filter ---
-    //    static int candidate_mode = 0; // No FG at start
-    //    static int candidate_count = 0;
-    //    constexpr int stability_threshold = 4;
-
-    //    if (detected_mode == candidate_mode)
-    //    {
-    //        candidate_count++;
-    //    }
-    //    else
-    //    {
-    //        candidate_mode = detected_mode;
-    //        candidate_count = 1;
-    //    }
-
-    //    // Redundant
-    //    // max_run_length = std::max(max_run_length, current_run);
-
-    //    // Only commit after stable detection
-    //    if (candidate_count >= stability_threshold)
-    //    {
-    //        if (candidate_mode == 0 && _FgNumFramesToGenerate > 0)
-    //        {
-    //            _FgNumFramesToGenerate = 0;
-    //            LOG_DEBUG("DLSS FG no longer detected");
-    //        }
-    //        else if (_FgNumFramesToGenerate != candidate_mode)
-    //        {
-    //            _FgNumFramesToGenerate = candidate_mode;
-
-    //            LOG_DEBUG("DLSS FG detected: {}x mode", candidate_mode + 1);
-    //        }
-    //    }
-    //}
 
     return o_NvAPI_D3D12_SetAsyncFrameMarker(pCommandQueue, pSetAsyncFrameMarkerParams);
 }

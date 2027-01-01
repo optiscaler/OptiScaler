@@ -3,6 +3,9 @@
 
 void FpsLimiter::limit()
 {
+    // One thread paces at a time, the others take their turn after it instead of sleeping in parallel
+    std::scoped_lock lock(limit_mutex);
+
     uint64_t interval_ns = 1000ULL * minimum_interval_us;
     uint64_t now = Util::GetTimestamp();
 

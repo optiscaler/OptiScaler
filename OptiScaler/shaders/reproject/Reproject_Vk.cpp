@@ -8,8 +8,11 @@
 #include "precompile/reproject_latch_Shader_Vk.h"
 #include "precompile/reproject_cache_Shader_Vk.h"
 #include "precompile/reproject_stats_Shader_Vk.h"
+#include "precompile/reproject_splat_Shader_Vk.h"
+#include "precompile/reproject_clear_Shader_Vk.h"
 
 #include "mouseInputs/RawInputHook.h"
+#include "CameraLatch.h"
 
 // Bindings of the precompiled shaders, their HLSL registers shifted by type, see precompile/build_vk.bat
 namespace Binding
@@ -38,6 +41,7 @@ enum : uint32_t
     CacheColorOut,
     CacheGeoOut,
     StatsOut,
+    WarpDepth,
 
     PointSampler = 50, // s0
     BilinearSampler,
@@ -48,6 +52,7 @@ enum : uint32_t
 constexpr VkFormat MaskFormat = VK_FORMAT_R8_UNORM;
 constexpr VkFormat CacheColorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat CacheGeoFormat = VK_FORMAT_R16G16_SFLOAT;
+constexpr VkFormat WarpDepthFormat = VK_FORMAT_R32_UINT;
 
 // Everything after waits for everything before, the passes read what the ones before them wrote
 static void Barrier(VkCommandBuffer cmdBuffer)
@@ -242,6 +247,22 @@ bool Reproject_Vk::CreateCacheImages(uint32_t size)
     return true;
 }
 
+bool Reproject_Vk::CreateWarpDepthImage(uint32_t width, uint32_t height)
+{
+    if (_warpDepth.image != VK_NULL_HANDLE)
+    {
+        if (_warpDepth.width == width && _warpDepth.height == height)
+            return true;
+
+        LOG_WARN("[{0}] Release warp depth {1}x{2}, new one: {3}x{4}", _name, _warpDepth.width, _warpDepth.height,
+                 width, height);
+    }
+
+    DestroyImage(_warpDepth);
+
+    return CreateImage(_warpDepth, WarpDepthFormat, width, height, false);
+}
+
 void Reproject_Vk::ToGeneral(VkCommandBuffer cmdBuffer, Image& image)
 {
     if (image.layout == VK_IMAGE_LAYOUT_GENERAL)
@@ -275,6 +296,17 @@ Reproject_Vk::Reproject_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevi
         }
     }
 
+    // The splat keeps the nearest surface with an atomic max, without it the camera is followed by rotation only
+    VkFormatProperties warpDepthProperties {};
+    vkGetPhysicalDeviceFormatProperties(_physicalDevice, WarpDepthFormat, &warpDepthProperties);
+
+    const auto warpDepthFeatures = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT;
+    const bool warpDepthAtomics = (warpDepthProperties.optimalTilingFeatures & warpDepthFeatures) == warpDepthFeatures;
+
+    if (!warpDepthAtomics)
+        LOG_WARN("[{0}] Format {1} doesn't support storage image atomics, no depth warp", _name,
+                 (UINT) WarpDepthFormat);
+
     // One for each command buffer of the FG output, so a set is only rewritten once the GPU is done with it
     _maxFramesInFlight = BUFFER_COUNT;
 
@@ -300,7 +332,7 @@ Reproject_Vk::Reproject_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevi
                   Binding::DepthMaskTemp, Binding::PrevCacheColor, Binding::PrevCacheGeo, Binding::CacheColor,
                   Binding::CacheGeo, Binding::Velocity });
     addBindings(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, { Binding::Present, Binding::DepthMaskTempOut, Binding::DepthMaskOut,
-                                                    Binding::CacheColorOut, Binding::CacheGeoOut });
+                                                    Binding::CacheColorOut, Binding::CacheGeoOut, Binding::WarpDepth });
     addBindings(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, { Binding::Latched, Binding::StatsOut });
 
     addBindings(VK_DESCRIPTOR_TYPE_SAMPLER, { Binding::PointSampler, Binding::BilinearSampler });
@@ -323,6 +355,8 @@ Reproject_Vk::Reproject_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevi
         { &_latchPipeline, reproject_latch_spv, sizeof(reproject_latch_spv) },
         { &_cachePipeline, reproject_cache_spv, sizeof(reproject_cache_spv) },
         { &_statsPipeline, reproject_stats_spv, sizeof(reproject_stats_spv) },
+        { &_clearPipeline, reproject_clear_spv, sizeof(reproject_clear_spv) },
+        { &_splatPipeline, reproject_splat_spv, sizeof(reproject_splat_spv) },
     };
 
     for (auto& shader : shaders)
@@ -344,7 +378,7 @@ Reproject_Vk::Reproject_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevi
 
     if (!CreateBuffer(_params, _paramsStride * _maxFramesInFlight, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true) ||
         !CreateBuffer(_liveInput, sizeof(ReprojectionLiveInput), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true) ||
-        !CreateBuffer(_latched, 4 * sizeof(DirectX::XMFLOAT4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false) ||
+        !CreateBuffer(_latched, LatchedCount * sizeof(DirectX::XMFLOAT4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false) ||
         !CreateBuffer(_stats, StatsCount * sizeof(uint32_t),
                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false))
     {
@@ -361,13 +395,20 @@ Reproject_Vk::Reproject_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevi
 
     std::memset(_liveInput.mapped, 0, sizeof(ReprojectionLiveInput));
 
-    if (!CreateImage(_emptyCube, CacheColorFormat, 1, 1, true))
+    if (!CreateImage(_emptyCube, CacheColorFormat, 1, 1, true) ||
+        !CreateImage(_emptyWarpDepth, WarpDepthFormat, 1, 1, false))
+    {
         return;
+    }
 
     _init = !_descriptorSets.empty() && _descriptorSets.back() != VK_NULL_HANDLE;
 
     if (_init)
+    {
         InputCollection::getInstance().registerLiveSink(_liveInput.mapped);
+        CameraLatch::getInstance().registerSink(_liveInput.mapped);
+        _depthWarpSupported = warpDepthAtomics;
+    }
 
     RawInputHook::getInstance().start();
 }
@@ -390,8 +431,10 @@ bool Reproject_Vk::Dispatch(VkCommandBuffer cmdBuffer, ReprojectionParams& param
                              (_depthMask.width != params.DepthWidth || _depthMask.height != params.DepthHeight);
     const bool cacheResized =
         params.CacheEnabled && _cacheColor[0].image != VK_NULL_HANDLE && _cacheColor[0].width != params.CacheSize;
+    const bool warpDepthResized = params.DepthWarp != 0 && _warpDepth.image != VK_NULL_HANDLE &&
+                                  (_warpDepth.width != params.DepthWidth || _warpDepth.height != params.DepthHeight);
 
-    if (outputResized || maskResized || cacheResized)
+    if (outputResized || maskResized || cacheResized || warpDepthResized)
         vkDeviceWaitIdle(_device);
 
     if (!CreateImageResource(presentExtent.width, presentExtent.height, OutputFormat,
@@ -404,6 +447,15 @@ bool Reproject_Vk::Dispatch(VkCommandBuffer cmdBuffer, ReprojectionParams& param
     bool cacheReady = params.CacheEnabled && CreateCacheImages(params.CacheSize);
     auto plan = PlanDispatch(params, cacheReady, velocity != VK_NULL_HANDLE);
 
+    // Without it the newer camera is still followed, by rotation only
+    if (params.DepthWarp != 0 && !CreateWarpDepthImage(params.DepthWidth, params.DepthHeight))
+    {
+        params.DepthWarp = 0;
+        params.CameraTranslation = TranslationNone;
+    }
+
+    auto& warpDepth = params.DepthWarp != 0 ? _warpDepth : _emptyWarpDepth;
+
     _currentSetIndex = (_currentSetIndex + 1) % _maxFramesInFlight;
     auto set = _descriptorSets[_currentSetIndex];
 
@@ -411,8 +463,8 @@ bool Reproject_Vk::Dispatch(VkCommandBuffer cmdBuffer, ReprojectionParams& param
     std::memcpy(static_cast<char*>(_params.mapped) + paramsOffset, &params, sizeof(params));
 
     VkDescriptorBufferInfo bufferInfos[4] {};
-    VkDescriptorImageInfo imageInfos[16] {};
-    VkWriteDescriptorSet writes[20] {};
+    VkDescriptorImageInfo imageInfos[17] {};
+    VkWriteDescriptorSet writes[21] {};
     uint32_t bufferCount = 0;
     uint32_t imageCount = 0;
     uint32_t writeCount = 0;
@@ -461,6 +513,7 @@ bool Reproject_Vk::Dispatch(VkCommandBuffer cmdBuffer, ReprojectionParams& param
     image(Binding::Present, storage, GetImageView(), general);
     image(Binding::DepthMaskTempOut, storage, _depthMaskTemp.view, general);
     image(Binding::DepthMaskOut, storage, _depthMask.view, general);
+    image(Binding::WarpDepth, storage, warpDepth.view, general);
 
     // Only read for generated frames, the Vulkan outputs don't reproject those
     image(Binding::FakePresent, sampled, present, readOnly);
@@ -493,6 +546,7 @@ bool Reproject_Vk::Dispatch(VkCommandBuffer cmdBuffer, ReprojectionParams& param
     ToGeneral(cmdBuffer, _depthMaskTemp);
     ToGeneral(cmdBuffer, _depthMask);
     ToGeneral(cmdBuffer, _emptyCube);
+    ToGeneral(cmdBuffer, warpDepth);
 
     if (cacheReady)
     {
@@ -511,11 +565,13 @@ bool Reproject_Vk::Dispatch(VkCommandBuffer cmdBuffer, ReprojectionParams& param
 
     vkCmdBindDescriptorSets(cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, _pipelineLayout, 0, 1, &set, 0, nullptr);
 
-    auto dispatch = [&](VkPipeline pipeline, uint32_t x, uint32_t y, uint32_t z)
+    auto dispatch = [&](VkPipeline pipeline, uint32_t x, uint32_t y, uint32_t z, bool barrier = true)
     {
         vkCmdBindPipeline(cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         vkCmdDispatch(cmdBuffer, x, y, z);
-        Barrier(cmdBuffer);
+
+        if (barrier)
+            Barrier(cmdBuffer);
     };
 
     // Depth mask prepass, writes straight to _depthMask when CutoffExpandPx == 0
@@ -548,7 +604,19 @@ bool Reproject_Vk::Dispatch(VkCommandBuffer cmdBuffer, ReprojectionParams& param
     }
 
     // Late latch, as close as possible to the reprojection itself
-    dispatch(_latchPipeline, 1, 1, 1);
+    if (params.DepthWarp != 0)
+    {
+        // The clear doesn't depend on the latch, one barrier after both
+        dispatch(_latchPipeline, 1, 1, 1, false);
+        dispatch(_clearPipeline, maskDispatchWidth, maskDispatchHeight, 1);
+
+        // Forward splat over the depth, reads the latched transform
+        dispatch(_splatPipeline, maskDispatchWidth, maskDispatchHeight, 1);
+    }
+    else
+    {
+        dispatch(_latchPipeline, 1, 1, 1);
+    }
 
     uint32_t dispatchWidth = (presentExtent.width + InNumThreadsX - 1) / InNumThreadsX;
     uint32_t dispatchHeight = (presentExtent.height + InNumThreadsY - 1) / InNumThreadsY;
@@ -563,14 +631,16 @@ bool Reproject_Vk::Dispatch(VkCommandBuffer cmdBuffer, ReprojectionParams& param
 
 Reproject_Vk::~Reproject_Vk()
 {
-    // Always stop the input thread from writing into the mapped memory
+    // Always stop the input thread and the game from writing into the mapped memory
     InputCollection::getInstance().unregisterLiveSink(_liveInput.mapped);
+    CameraLatch::getInstance().unregisterSink(_liveInput.mapped);
     RawInputHook::getInstance().stop();
 
     if (_device == VK_NULL_HANDLE)
         return;
 
-    for (auto pipeline : { _maskPipelineH, _maskPipelineV, _latchPipeline, _cachePipeline, _statsPipeline })
+    for (auto pipeline : { _maskPipelineH, _maskPipelineV, _latchPipeline, _cachePipeline, _statsPipeline,
+                           _clearPipeline, _splatPipeline })
     {
         if (pipeline != VK_NULL_HANDLE)
             vkDestroyPipeline(_device, pipeline, nullptr);
@@ -585,8 +655,8 @@ Reproject_Vk::~Reproject_Vk()
     for (auto& readback : _statsReadback)
         DestroyBuffer(readback);
 
-    for (auto image :
-         { &_depthMaskTemp, &_depthMask, &_cacheColor[0], &_cacheColor[1], &_cacheGeo[0], &_cacheGeo[1], &_emptyCube })
+    for (auto image : { &_depthMaskTemp, &_depthMask, &_cacheColor[0], &_cacheColor[1], &_cacheGeo[0], &_cacheGeo[1],
+                        &_emptyCube, &_warpDepth, &_emptyWarpDepth })
     {
         DestroyImage(*image);
     }

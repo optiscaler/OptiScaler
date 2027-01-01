@@ -461,25 +461,25 @@ bool FFXFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, 
     }
 
     if (InParameters->Get("FSR.upscaleSize.width", &params.upscaleSize.width) == NVSDK_NGX_Result_Success &&
-        Config::Instance()->OutputScalingEnabled.value_or_default())
+        params.upscaleSize.width > 0)
     {
-        auto originalWidth = static_cast<float>(params.upscaleSize.width);
-        params.upscaleSize.width =
-            static_cast<uint32_t>(originalWidth * Config::Instance()->OutputScalingMultiplier.value_or_default());
+        if (DisplayWidth() > 0 && TargetWidth() != DisplayWidth())
+            params.upscaleSize.width =
+                static_cast<uint32_t>((uint64_t) params.upscaleSize.width * TargetWidth() / DisplayWidth());
     }
-    else if (params.upscaleSize.width == 0)
+    else
     {
         params.upscaleSize.width = TargetWidth();
     }
 
     if (InParameters->Get("FSR.upscaleSize.height", &params.upscaleSize.height) == NVSDK_NGX_Result_Success &&
-        Config::Instance()->OutputScalingEnabled.value_or_default())
+        params.upscaleSize.height > 0)
     {
-        auto originalHeight = static_cast<float>(params.upscaleSize.height);
-        params.upscaleSize.height =
-            static_cast<uint32_t>(originalHeight * Config::Instance()->OutputScalingMultiplier.value_or_default());
+        if (DisplayHeight() > 0 && TargetHeight() != DisplayHeight())
+            params.upscaleSize.height =
+                static_cast<uint32_t>((uint64_t) params.upscaleSize.height * TargetHeight() / DisplayHeight());
     }
-    else if (params.upscaleSize.height == 0)
+    else
     {
         params.upscaleSize.height = TargetHeight();
     }
@@ -624,10 +624,31 @@ bool FFXFeatureDx12::InitFFX(const NVSDK_NGX_Parameter* InParameters)
         {
             ScopedSkipHeapCapture skipHeapCapture {};
 
-            auto ret =
-                _customUpscaler != nullptr
-                    ? FfxApiProxy::D3D12_CreateContext(&_customUpscaler->module, &_context, &_contextDesc.header, NULL)
-                    : FfxApiProxy::D3D12_CreateContext(&_context, &_contextDesc.header, NULL);
+            auto createContext = [&]()
+            {
+                return _customUpscaler != nullptr
+                           ? FfxApiProxy::D3D12_CreateContext(&_customUpscaler->module, &_context, &_contextDesc.header,
+                                                              NULL)
+                           : FfxApiProxy::D3D12_CreateContext(&_context, &_contextDesc.header, NULL);
+            };
+
+            auto ret = createContext();
+
+            if (ret != FFX_API_RETURN_OK && (_contextDesc.maxRenderSize.width > _contextDesc.maxUpscaleSize.width ||
+                                             _contextDesc.maxRenderSize.height > _contextDesc.maxUpscaleSize.height))
+            {
+                LOG_WARN("_createContext failed for downscaling ({}x{} -> {}x{}): {}, falling back to output scaling",
+                         _contextDesc.maxRenderSize.width, _contextDesc.maxRenderSize.height,
+                         _contextDesc.maxUpscaleSize.width, _contextDesc.maxUpscaleSize.height,
+                         FfxApiProxy::ReturnCodeToString(ret));
+
+                _targetWidth = std::max(TargetWidth(), _contextDesc.maxRenderSize.width);
+                _targetHeight = std::max(TargetHeight(), _contextDesc.maxRenderSize.height);
+                _contextDesc.maxUpscaleSize.width = _targetWidth;
+                _contextDesc.maxUpscaleSize.height = _targetHeight;
+
+                ret = createContext();
+            }
 
             if (ret != FFX_API_RETURN_OK)
             {

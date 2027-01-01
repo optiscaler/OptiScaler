@@ -4,6 +4,7 @@
 #include "Config.h"
 #include "State.h"
 #include <framegen/IFGFeature.h>
+#include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 // #include "hooks/D3D11Hooks.h"
 
 // https://learn.microsoft.com/en-us/windows/win32/sync/using-waitable-timer-objects
@@ -75,8 +76,12 @@ void FrameLimit::sleep(bool fgActive)
     {
         uint64_t min_interval_us = std::clamp((uint64_t) (1'000'000 / fpsCap), 0ULL, 100'000'000ULL);
 
-        // The limit counts presented frames, the real frames come once per batch
-        if (fgActive)
+        // The limit counts presented frames, the real frames come once per batch. At the Flip Meter's constant frame
+        // rate the presented frames are fixed and their count per real frame changes, the limit is the real frames'.
+        const bool constantRate =
+            State::Instance().activeFgOutput == FGOutput::FlipMeter && FlipMeterFG_Dx12::TargetFps() > 0.0f;
+
+        if (fgActive && !constantRate)
         {
             auto fg = State::Instance().CurrentFG();
             min_interval_us *= fg != nullptr ? fg->GetInterpolatedFrameCount() + 1 : 2;

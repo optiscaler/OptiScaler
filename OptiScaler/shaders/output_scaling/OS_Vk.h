@@ -7,9 +7,10 @@
 class OS_Vk : public Shader_Vk
 {
     bool _upsample = false;
+    bool _useFsr1 = false;
 
   public:
-    OS_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevice InPhysicalDevice, bool InUpsample);
+    OS_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevice InPhysicalDevice, float InRatio);
     ~OS_Vk() = default;
 
     // Wrappers to maintain the original public API while using the generalized base methods

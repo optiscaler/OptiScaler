@@ -38,10 +38,6 @@
 // https://github.com/baldurk/renderdoc/blob/v1.x/renderdoc/driver/dxgi/dxgi_wrapped.cpp
 
 static int scCount = 0;
-static UINT64 _frameCounter = 0;
-static double _lastFrameTime = 0;
-static bool _dx11Device = false;
-static bool _dx12Device = false;
 
 const GUID IID_IUnwrappedDXGISwapChain = {
     0xe8a33b4a, 0x1405, 0x424c, { 0xae, 0x88, 0xd, 0x3e, 0x9d, 0x46, 0xc9, 0x14 }

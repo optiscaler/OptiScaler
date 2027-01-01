@@ -126,8 +126,15 @@ class InputCommon
     static SleepMode& get_sleep_copy(LowLatencyInput input) { return sleep_mode_copies[static_cast<size_t>(input)]; }
     static void apply_sleep_mode(LowLatencyTech* tech);
 
+    // The game turned its DLSSG off after AntiLag 2 got its frame types
+    inline static std::atomic_bool dlssg_stopped = false;
+    static void restart_after_dlssg(IUnknown* pDevice, API api);
+
   public:
     static InputResult set_low_latency_tech(IUnknown* pDevice, LowLatencyMode mode);
+
+    // The D3D Reflex or the LatencyFleX 2 output's own reports, with the GPU's times. false for other outputs.
+    static bool output_latency(NV_LATENCY_RESULT_PARAMS* latency_params);
 
     // The time the output slept since the last call, 0 if it didn't
     static double take_sleep_ms() { return last_sleep_ms.exchange(0.0); }
@@ -175,20 +182,16 @@ class InputCommon
     static void fg_output_present(ID3D12CommandQueue* presentQueue, bool presented, uint32_t frameMultiplier);
     // The game's DLSSG presents through the wrapped swapchain, AntiLag 2 gets the frame type of each present there
     static bool dlssg_types_presents();
-    struct ScopedPresentGuard
-    {
-        std::shared_ptr<LowLatencyTech> tech;
-        ScopedPresentGuard();
-        ~ScopedPresentGuard();
-        ScopedPresentGuard(const ScopedPresentGuard&) = delete;
-        ScopedPresentGuard& operator=(const ScopedPresentGuard&) = delete;
-    };
-
-    static void on_swapchain_present(HWND hWnd, bool fgActive, bool menuVisible = false);
-    static void on_swapchain_present_complete();
+    // The game turned its DLSSG off through Streamline
+    static bool dlssg_turned_off();
     static void dlssg_present();
     // The flip meter output presents its frames itself and knows the type of each one, for AntiLag 2
     static void fg_frame_type(bool interpolated);
+
+    // A D3D12 queue of OptiScaler's own that runs frame generation work outside the game's frames (the flip meter's FG
+    // queue with the FG overlap): left out of LatencyFleX 2's timing and marked out of band for the driver's Reflex,
+    // as DLSSG does with its queue. Any thread, once per queue.
+    static void fg_queue_created(ID3D12CommandQueue* queue);
 
     // The Reflex output reports that frame multiplier to the driver (Reflex Sync), which then applies the FPS limit
     // to the output frames itself
@@ -212,7 +215,7 @@ class InputCommon
     static LowLatencyMode default_output(API api);
 
     // Why the GPU can't run the output, nullptr when it can: Reflex needs the driver's Reflex, AntiLag an AMD GPU
-    // (and VK_AMD_anti_lag on Vulkan)
+    // (and VK_AMD_anti_lag on Vulkan), LatencyFleX 2 DXVK for D3D11 and the game device's features on Vulkan
     static const char* output_unavailable(LowLatencyMode output, API api);
 
     // The driver's Reflex: an Nvidia GPU with its nvapi on D3D (fakenvapi's isn't Reflex), with VK_NV_low_latency2

@@ -220,6 +220,32 @@ void IFGFeature_Vk::OnDeviceCreated(VkDevice device)
     }
 }
 
+void IFGFeature_Vk::OnDeviceDestroyed()
+{
+    LOG_DEBUG("Device: {:X}", (size_t) _device);
+
+    DestroyCommandBuffers();
+    DestroyCopies();
+
+    _uiUnblend.reset();
+    _depthFlip.reset();
+    _mvFlip.reset();
+
+    for (int i = 0; i < BUFFER_COUNT; i++)
+    {
+        std::unique_lock lock(_resourceMutex[i]);
+        _frameResources[i].clear();
+        _uiUnblendPending[i].store(0, std::memory_order_release);
+    }
+
+    for (auto& queue : _extraQueues)
+        queue.queue = VK_NULL_HANDLE;
+
+    _swapchain = VK_NULL_HANDLE;
+    _gameQueue = VK_NULL_HANDLE;
+    _device = VK_NULL_HANDLE;
+}
+
 bool IFGFeature_Vk::OwnsQueue(VkQueue queue) const
 {
     return std::ranges::any_of(_extraQueues, [&](const ExtraQueue& extra)
@@ -339,9 +365,13 @@ bool IFGFeature_Vk::CreateCopy(ImageCopy& copy, FG_ResourceType type, VkFormat f
     return true;
 }
 
-bool IFGFeature_Vk::CopyImage(VkCommandBuffer cmdBuffer, VkFGResource& resource, ImageCopy& copy, VkFormat format)
+bool IFGFeature_Vk::CopyImage(VkCommandBuffer cmdBuffer, VkFGResource& resource, ImageCopy& copy, VkFormat format,
+                              const CopyRegion* region)
 {
-    if (!CreateCopy(copy, resource.type, format, resource.imageWidth, resource.imageHeight,
+    const VkExtent2D imageSize { resource.imageWidth, resource.imageHeight };
+    const auto part = region != nullptr ? *region : CopyRegion { {}, {}, imageSize, imageSize };
+
+    if (!CreateCopy(copy, resource.type, format, part.targetSize.width, part.targetSize.height,
                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT))
     {
         return false;
@@ -354,30 +384,56 @@ bool IFGFeature_Vk::CopyImage(VkCommandBuffer cmdBuffer, VkFGResource& resource,
                  true);
     ImageBarrier(cmdBuffer, copy.image, copy.format, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 
+    if (part.size.width != part.targetSize.width || part.size.height != part.targetSize.height)
+    {
+        const VkClearColorValue black {};
+        const VkImageSubresourceRange range { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vkCmdClearColorImage(cmdBuffer, copy.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        ImageBarrier(cmdBuffer, copy.image, copy.format, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    }
+
     // A blit would decode/encode sRGB, a copy keeps the stored values as they are
     if (WithoutSrgb(format) == WithoutSrgb(resource.format))
     {
-        VkImageCopy region {};
-        region.srcSubresource = { aspect, 0, 0, 1 };
-        region.dstSubresource = { aspect, 0, 0, 1 };
-        region.extent = { copy.width, copy.height, 1 };
+        VkImageCopy imageCopy {};
+        imageCopy.srcSubresource = { aspect, 0, 0, 1 };
+        imageCopy.dstSubresource = { aspect, 0, 0, 1 };
+        imageCopy.srcOffset = { part.source.x, part.source.y, 0 };
+        imageCopy.dstOffset = { part.target.x, part.target.y, 0 };
+        imageCopy.extent = { part.size.width, part.size.height, 1 };
         vkCmdCopyImage(cmdBuffer, resource.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, copy.image,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &imageCopy);
     }
     else
     {
+        const auto width = (int32_t) part.size.width;
+        const auto height = (int32_t) part.size.height;
+
         // Converts between color formats
-        VkImageBlit region {};
-        region.srcSubresource = { aspect, 0, 0, 1 };
-        region.dstSubresource = { aspect, 0, 0, 1 };
-        region.srcOffsets[1] = { (int32_t) copy.width, (int32_t) copy.height, 1 };
-        region.dstOffsets[1] = region.srcOffsets[1];
+        VkImageBlit blit {};
+        blit.srcSubresource = { aspect, 0, 0, 1 };
+        blit.dstSubresource = { aspect, 0, 0, 1 };
+        blit.srcOffsets[0] = { part.source.x, part.source.y, 0 };
+        blit.srcOffsets[1] = { part.source.x + width, part.source.y + height, 1 };
+        blit.dstOffsets[0] = { part.target.x, part.target.y, 0 };
+        blit.dstOffsets[1] = { part.target.x + width, part.target.y + height, 1 };
         vkCmdBlitImage(cmdBuffer, resource.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, copy.image,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
     }
 
     ImageBarrier(cmdBuffer, resource.image, resource.format, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, resource.layout,
                  true);
+
+    if (region != nullptr)
+    {
+        resource.imageWidth = part.targetSize.width;
+        resource.imageHeight = part.targetSize.height;
+        resource.left = part.target.x;
+        resource.top = part.target.y;
+        resource.width = part.size.width;
+        resource.height = part.size.height;
+    }
 
     resource.image = copy.image;
     resource.view = copy.view;
@@ -534,6 +590,16 @@ bool IFGFeature_Vk::SetResource(VkFGResource* inputResource)
 
             if (willFlip)
                 FlipResource(resource.cmdBuffer, resource, fIndex);
+        }
+
+        const auto copyLayout = InputCopyLayout();
+        const bool hasCopyLayout = type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity ||
+                                   type == FG_ResourceType::HudlessColor || type == FG_ResourceType::Distortion;
+
+        if (hasCopyLayout && copyLayout != VK_IMAGE_LAYOUT_UNDEFINED && resource.layout != copyLayout)
+        {
+            ImageBarrier(resource.cmdBuffer, resource.image, resource.format, resource.layout, copyLayout);
+            resource.layout = copyLayout;
         }
     }
 
@@ -719,9 +785,12 @@ void IFGFeature_Vk::NewFrame()
 
 IFGFeature_Vk::~IFGFeature_Vk()
 {
-    if (_device == VK_NULL_HANDLE)
-        return;
+    if (_device != VK_NULL_HANDLE)
+        DestroyCopies();
+}
 
+void IFGFeature_Vk::DestroyCopies()
+{
     for (auto& frameCopies : _copies)
     {
         for (auto& copy : frameCopies)

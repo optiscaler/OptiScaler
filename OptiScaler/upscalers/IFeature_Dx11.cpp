@@ -1,8 +1,11 @@
 #include <pch.h>
 #include "IFeature_Dx11.h"
 #include <State.h>
+#include <Util.h>
 #include <misc/DeferredRelease.h>
 #include <shaders/resource_copy/RC_Common.h>
+
+#include <d3d11_1.h>
 
 using Microsoft::WRL::ComPtr;
 
@@ -74,14 +77,15 @@ bool IFeature_Dx11::Init(ID3D11Device* InDevice, ID3D11DeviceContext* InContext,
     Device = InDevice;
     DeviceContext = InContext;
 
-    auto result = InitInternal(InContext, InParameters);
+    auto result = Util::RunWithStackHeadroom([&] { return InitInternal(InContext, InParameters); });
 
     if (result)
     {
         if (!Config::Instance()->OverlayMenu.value_or_default() && (Imgui == nullptr || Imgui.get() == nullptr))
             Imgui = std::make_unique<Menu_Dx11>(Util::GetProcessWindow(), InDevice);
 
-        OutputScaler = std::make_unique<OS_Dx11>("Output Scaling", InDevice, (TargetWidth() < DisplayWidth()));
+        OutputScaler =
+            std::make_unique<OS_Dx11>("Output Scaling", InDevice, (float) TargetWidth() / (float) DisplayWidth());
         RCAS = std::make_unique<RCAS_Dx11>("RCAS", InDevice);
         // DLSS/DLSSD take the bias mask as is
         if (GetUpscalerType() != Upscaler::DLSS && GetUpscalerType() != Upscaler::DLSSD)
@@ -116,13 +120,24 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
     ID3D11RenderTargetView* rawRTVs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ComPtr<ID3D11DepthStencilView> restoreDSV = nullptr;
     ComPtr<ID3D11ComputeShader> restoreCS = nullptr;
+    constexpr UINT maxClassInstances = 256; // CSSetShader limit
+    ComPtr<ID3D11ClassInstance> restoreClassInstances[maxClassInstances] = {};
+    ID3D11ClassInstance* rawClassInstances[maxClassInstances] = {};
+    UINT classInstanceCount = maxClassInstances;
+    ComPtr<ID3D11DeviceContext1> context1;
+    InDeviceContext->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf()));
+    ID3D11Buffer* rawCBVs[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT] = {};
+    UINT cbOffsets[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT] = {};
+    UINT cbCounts[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT] = {};
 
     // Feature level 11.0 has 8 UAV slots, the others are invalid calls there
     const UINT uavSlots =
         Device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1 ? D3D11_1_UAV_SLOT_COUNT : D3D11_PS_CS_UAV_REGISTER_COUNT;
 
     // backup compute shader resources
-    InDeviceContext->CSGetShader(restoreCS.GetAddressOf(), nullptr, nullptr);
+    InDeviceContext->CSGetShader(restoreCS.GetAddressOf(), rawClassInstances, &classInstanceCount);
+    for (UINT i = 0; i < classInstanceCount; i++)
+        restoreClassInstances[i].Attach(rawClassInstances[i]);
 
     for (UINT i = 0; i < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; i++)
     {
@@ -134,10 +149,15 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
         InDeviceContext->CSGetSamplers(i, 1, restoreSamplerStates[i].GetAddressOf());
     }
 
+    // D3D11.1 subranges are part of the binding, not part of the buffer itself.
+    if (context1 != nullptr)
+        context1->CSGetConstantBuffers1(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, rawCBVs, cbOffsets,
+                                        cbCounts);
+    else
+        InDeviceContext->CSGetConstantBuffers(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, rawCBVs);
+
     for (UINT i = 0; i < D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT; i++)
-    {
-        InDeviceContext->CSGetConstantBuffers(i, 1, restoreCBVs[i].GetAddressOf());
-    }
+        restoreCBVs[i].Attach(rawCBVs[i]);
 
     for (UINT i = 0; i < uavSlots; i++)
     {
@@ -175,7 +195,12 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
     if (!useRcas)
         useRcas = Config::Instance()->RcasEnabled.value_or_default();
 
-    if (_sharpness == 0.0f)
+#ifdef OPTI_LIMITER_TEST
+    if (useRcas)
+        _sharpness = RCAS_Common::LimiterSharpness(_sharpness);
+#endif
+
+    if (_sharpness == 0.0f && !RCAS_Common::TextureBoostActive())
         useRcas = false;
 
     // Need RCAS for MAS
@@ -188,8 +213,9 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
     if (!RCAS->IsInit())
         useRcas = false;
 
-    bool useOutputScaling =
-        Config::Instance()->OutputScalingEnabled.value_or_default() && (LowResMV() || RenderWidth() == DisplayWidth());
+    bool useOutputScaling = (Config::Instance()->OutputScalingEnabled.value_or_default() &&
+                             (LowResMV() || RenderWidth() == DisplayWidth())) ||
+                            TargetWidth() != DisplayWidth() || TargetHeight() != DisplayHeight();
 
     if (!OutputScaler->IsInit())
         useOutputScaling = false;
@@ -457,7 +483,8 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
     }
 
     // restore compute shader resources
-    InDeviceContext->CSSetShader(restoreCS.Get(), nullptr, 0);
+    InDeviceContext->CSSetShader(restoreCS.Get(), classInstanceCount > 0 ? rawClassInstances : nullptr,
+                                 classInstanceCount);
 
     for (UINT i = 0; i < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; i++)
     {
@@ -471,11 +498,11 @@ bool IFeature_Dx11::Evaluate(ID3D11DeviceContext* InDeviceContext, NVSDK_NGX_Par
         InDeviceContext->CSSetSamplers(i, 1, &raw);
     }
 
-    for (UINT i = 0; i < D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT; i++)
-    {
-        auto raw = restoreCBVs[i].Get();
-        InDeviceContext->CSSetConstantBuffers(i, 1, &raw);
-    }
+    if (context1 != nullptr)
+        context1->CSSetConstantBuffers1(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, rawCBVs, cbOffsets,
+                                        cbCounts);
+    else
+        InDeviceContext->CSSetConstantBuffers(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, rawCBVs);
 
     for (UINT i = 0; i < uavSlots; i++)
     {

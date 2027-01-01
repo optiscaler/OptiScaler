@@ -7,7 +7,8 @@ cbuffer Params : register(b0)
 
     uint DepthWidth;
     uint DepthHeight;
-    float2 _Pad0;
+    float BlendTime; // LatchSource 2: how far the generated frame is from the previous rendered frame, 0..1
+    uint BlendPrev;  // LatchSource 2: first Latched row of the previous rendered frame's transform, 0 = none
 
     float UiDiffThreshold;
     float DepthCutoff;
@@ -17,13 +18,14 @@ cbuffer Params : register(b0)
     uint EdgeMode;
     uint ShowStaticElements;
     uint InvertedDepth;
-    uint FakeFrame; // need to provide fakePresent
+    uint FakeFrame; // 1 = fake frame on its own, 2 = generated frame that comes with its rendered frame, in FakePresent
 
     float TanHalfFovX;
     float TanHalfFovY;
     float InvTanHalfFovX;
     float InvTanHalfFovY;
 
+    // Rendered camera, with the flips found by the motion vector statistics applied
     float4 CameraRight;
     float4 CameraUp;
     float4 CameraForward;
@@ -60,8 +62,27 @@ cbuffer Params : register(b0)
     uint MvWidth;
     uint MvHeight;
 
-    float OrbitPivotDepth; // distance to the pivot of an orbiting camera in depth units, 0 when there is none
-    float3 _Pad1;
+    uint InfillRow;         // LatchSource 2: first Latched row of the rotation to the rendered frame, 0 = none
+    uint LatchSource;       // 0 = mouse, 1 = newest game camera, 2 = blend, see reproject_latch.hlsl
+    uint CameraTranslation; // 0 = none, 1 = full, 2 = only the movement the rotation around the orbit pivot causes
+    uint DepthWarp;         // 1 = forward splat of the depth and gather with infill, 0 = rotation only homography
+
+    float4 CameraPosition; // xyz = rendered camera position, world units
+                           // w = world units -> depth units (1 / parallax scale), 0 when not known
+    float4 OrbitOffset;    // xyz = camera position relative to the orbit pivot in (right, up, forward)
+                           // w = xyz units -> depth units, 0 when not known
+
+    float LiveRightSign; // the cameras in LiveInput are raw, these turn them around like the rendered one
+    float LiveUpSign;
+    float LivePositionSign;
+    uint RenderedCameraSeq; // CameraLatch sequence number of the rendered camera
+
+    float MaxCameraMove; // world units, a newer camera further away than this is ignored, 0 = no limit
+    uint TargetCameraSeq; // the camera after the rendered one, 0 = it was not there when the frame was presented
+    uint BlendCur; // LatchSource 2: first Latched row of the rendered frame's transform
+    uint EdgeBlend; // how the sources of the image meet: 0 = hard, 1 = dithering, 2 = noise, 3 = crossfade
+
+    float4 PivotView; // pivot the 3rd person detection checks, current view space, depth units, w = 1 when there is one
 };
 
 Texture2D<float3> Hudless : register(t0);
@@ -73,10 +94,13 @@ TextureCube<float2> PrevCacheGeo : register(t7);
 // Direction cache, a world space cubemap centered on the camera of the newest rendered frame
 // Color and distance are premultiplied by the confidence stored in Geo.y,
 // so bilinear filtering ignores texels that were never written
+// Vulkan needs all the components of the format written, the alpha is 1
 #ifdef VK_MODE
 [[vk::image_format("rgba16f")]]
-#endif
+RWTexture2DArray<float4> CacheColorOut : register(u4);
+#else
 RWTexture2DArray<float3> CacheColorOut : register(u4);
+#endif
 #ifdef VK_MODE
 [[vk::image_format("rg16f")]]
 #endif
@@ -87,27 +111,57 @@ SamplerState BilinearClampSampler : register(s1);
 // Same as reproject.hlsl
 bool IsDepthCutout(float2 uv)
 {
-    int2 maskPixel = int2(uv * float2(DepthWidth - 1, DepthHeight - 1));
+    int2 maskPixel = clamp(int2(uv * float2(DepthWidth, DepthHeight)), 0, int2(DepthWidth - 1, DepthHeight - 1));
     return DepthMask.Load(int3(maskPixel, 0)) > 0.5f;
 }
 
-float LinearViewZ(float2 uv)
+// Raw depth of the texel at uv, moved by offset texels
+float LoadDepth(float2 uv, int2 offset)
 {
-    int2 depthPixel = min(int2(uv * float2(DepthWidth, DepthHeight)), int2(DepthWidth - 1, DepthHeight - 1));
-    float d = Depth.Load(int3(depthPixel, 0));
+    int2 texel = int2(uv * float2(DepthWidth, DepthHeight)) + offset;
+    return Depth.Load(int3(clamp(texel, int2(0, 0), int2(DepthWidth - 1, DepthHeight - 1)), 0));
+}
+
+// Same as reproject.hlsl, the sky at a large finite distance: the reprojection compares its depths with the cache's
+float ViewZFromDepth(float d)
+{
+    float z;
 
     if (InvertedDepth)
-    {
-        if (CameraFar <= 0.0f)
-            return CameraNear / d;
+        z = CameraFar <= 0.0f ? CameraNear / d : CameraNear * CameraFar / (CameraNear + d * (CameraFar - CameraNear));
+    else if (CameraFar <= 0.0f)
+        z = CameraNear / (1.0f - d);
+    else
+        z = CameraNear * CameraFar / (CameraFar - d * (CameraFar - CameraNear));
 
-        return CameraNear * CameraFar / (CameraNear + d * (CameraFar - CameraNear));
+    const float sky = CameraNear * 1000000.0f;
+    return (z > 0.0f && z < sky) ? z : sky;
+}
+
+float LinearViewZ(float2 uv) { return ViewZFromDepth(LoadDepth(uv, int2(0, 0))); }
+
+// Something clearly nearer within 2 depth texels of uv: antialiasing and an upscaler spread the color of its
+// silhouette over the background there
+bool NearSilhouette(float2 uv)
+{
+    float own = LoadDepth(uv, int2(0, 0));
+    float nearest = own;
+
+    [unroll]
+    for (int y = -2; y <= 2; y += 2)
+    {
+        [unroll]
+        for (int x = -2; x <= 2; x += 2)
+        {
+            float d = LoadDepth(uv, int2(x, y));
+
+            // What the depth cutout takes out stays out of the cache with its own, expanded mask
+            if ((InvertedDepth ? d : 1.0f - d) <= DepthCutoff)
+                nearest = InvertedDepth ? max(nearest, d) : min(nearest, d);
+        }
     }
 
-    if (CameraFar <= 0.0f)
-        return CameraNear / (1.0f - d);
-
-    return CameraNear * CameraFar / (CameraFar - d * (CameraFar - CameraNear));
+    return ViewZFromDepth(nearest) < ViewZFromDepth(own) * 0.9f;
 }
 
 // D3D cube face layout
@@ -156,13 +210,20 @@ void WriteCache(uint3 id, float3 color, float dist, float weight)
     // Also catches NaN and inf from the depth linearization
     dist = (dist >= 0.0f && dist < CacheMaxDistance) ? dist : CacheMaxDistance;
 
+#ifdef VK_MODE
+    CacheColorOut[id] = float4(color * weight, 1.0f);
+#else
     CacheColorOut[id] = color * weight;
+#endif
     CacheGeoOut[id] = float2(dist * weight, weight);
 }
 
 // Runs once per rendered frame, before the reprojection
 // Texels visible in the new frame get its color, the rest is carried over from the previous cache
-// and moved to the new camera position using the stored distance
+// and moved to the new camera position using the stored distance.
+// The cache is what fills the holes behind things that move across the view (a third person character), so what it
+// has behind them is kept while it lasts: a visible surface clearly nearer than the cached one doesn't replace it,
+// nor does the background right at a silhouette, whose color has the foreground in it
 [numthreads(8, 8, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
 {
@@ -180,11 +241,39 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         float2 uv = ndc * float2(0.5f, -0.5f) + 0.5f;
 
         // Hands and guns stay out of the cache, the area under them is what we need it for
-        if (all(uv > 0.0f) && all(uv < 1.0f) && !IsDepthCutout(uv))
+        // Nor do the outermost pixels of the frame, see FrameBorderPx of reproject.hlsl
+        const float2 border = 2.0f * float2(InvScreenWidth, InvScreenHeight);
+
+        if (all(uv > border) && all(uv < 1.0f - border) && !IsDepthCutout(uv))
         {
-            float3 color = Hudless.SampleLevel(BilinearClampSampler, uv, 0.0f);
-            WriteCache(id, color, LinearViewZ(uv) / view.z, 1.0f);
-            return;
+            const float frameZ = LinearViewZ(uv);
+            float frameDist = frameZ / view.z;
+
+            // What moves across the view is the character at the orbit pivot. Anything further away that gets in front
+            // of the cached surface is the world itself, seen from a camera that moved, and replaces it
+            const bool moves = PivotView.w <= 0.0f || PivotView.z <= 0.0f || frameZ < 2.0f * PivotView.z;
+
+            // Kept until its confidence is about what the reprojection stops trusting
+            float2 kept = PrevCacheGeo.SampleLevel(BilinearClampSampler, dir, 0.0f);
+            bool keep = false;
+
+            [branch]
+            if (CacheReset == 0 && kept.y - CacheDecay > 0.3f)
+            {
+                float keptDist = kept.x / kept.y;
+                keep = moves && frameDist < 0.7f * keptDist;
+
+                [branch]
+                if (!keep && keptDist > 0.7f * frameDist)
+                    keep = NearSilhouette(uv);
+            }
+
+            if (!keep)
+            {
+                float3 color = Hudless.SampleLevel(BilinearClampSampler, uv, 0.0f);
+                WriteCache(id, color, frameDist, 1.0f);
+                return;
+            }
         }
     }
 

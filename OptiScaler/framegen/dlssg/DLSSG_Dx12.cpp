@@ -8,12 +8,34 @@
 #include <menu/menu_overlay_dx.h>
 #include <resource_tracking/ResTrack_dx12.h>
 
+#include <framegen/overlap/FGOverlapStreamlineHost_Dx12.h>
 #include <hooks/DxgiFactory_Hooks.h>
 
 #include <misc/DeferredRelease.h>
 #include <magic_enum.hpp>
 
 HWND DLSSG_Dx12::Hwnd() { return _hwnd; }
+
+// Streamline gets the device the swapchain is created on, the one the game renders with
+static bool InitStreamlineDevice(ID3D12CommandQueue* cmdQueue)
+{
+    if (StreamlineProxy::IsD3D12Inited())
+        return true;
+
+    ID3D12Device* device = nullptr;
+
+    if (cmdQueue == nullptr || cmdQueue->GetDevice(IID_PPV_ARGS(&device)) != S_OK || device == nullptr)
+    {
+        LOG_ERROR("Can't get the device of the swapchain's command queue");
+        return false;
+    }
+
+    // Streamline holds its own reference
+    auto result = StreamlineProxy::InitWithD3D12(device);
+    device->Release();
+
+    return result;
+}
 
 bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueue* cmdQueue,
                                          DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** swapChain)
@@ -24,14 +46,8 @@ bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
         return false;
     }
 
-    if (!StreamlineProxy::IsD3D12Inited())
-    {
-        if (State::Instance().currentD3D12Device != nullptr &&
-            !StreamlineProxy::InitWithD3D12(State::Instance().currentD3D12Device))
-        {
-            return false;
-        }
-    }
+    if (!InitStreamlineDevice(cmdQueue))
+        return false;
 
     _width = desc->BufferDesc.Width;
     _height = desc->BufferDesc.Height;
@@ -39,7 +55,13 @@ bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
     IDXGIFactory* slFactory = nullptr;
     if (!Util::CheckForRealObject(__FUNCTION__, factory, (IUnknown**) &slFactory))
     {
-        StreamlineProxy::UpgradeInterface()((void**) &factory);
+        auto upgrade = StreamlineProxy::UpgradeInterface();
+        if (upgrade == nullptr || StreamlineProxy::Call(upgrade, (void**) &factory) != sl::Result::eOk)
+        {
+            LOG_ERROR("Streamline factory upgrade failed");
+            return false;
+        }
+
         DxgiFactoryHooks::HookToDLSSGFactory(factory);
     }
     else
@@ -47,7 +69,8 @@ bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
         slFactory->Release();
     }
 
-    StreamlineProxy::SetFeatureLoaded()(sl::kFeatureDLSS_G, true);
+    if (!StreamlineProxy::SetOwnFeatureLoaded(sl::kFeatureDLSS_G, true))
+        return false;
 
     desc->Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 
@@ -58,6 +81,7 @@ bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
 
     {
         ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+        StreamlineProxy::ScopedOwnCall ownCall;
         result = factory->CreateSwapChain(cmdQueue, desc, swapChain);
     }
 
@@ -86,14 +110,8 @@ bool DLSSG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQu
         return false;
     }
 
-    if (!StreamlineProxy::IsD3D12Inited())
-    {
-        if (State::Instance().currentD3D12Device != nullptr &&
-            !StreamlineProxy::InitWithD3D12(State::Instance().currentD3D12Device))
-        {
-            return false;
-        }
-    }
+    if (!InitStreamlineDevice(cmdQueue))
+        return false;
 
     _width = desc->Width;
     _height = desc->Height;
@@ -104,7 +122,13 @@ bool DLSSG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQu
         IDXGIFactory* slFactory = nullptr;
         if (!Util::CheckForRealObject(__FUNCTION__, factory, (IUnknown**) &slFactory))
         {
-            StreamlineProxy::UpgradeInterface()((void**) &factory);
+            auto upgrade = StreamlineProxy::UpgradeInterface();
+            if (upgrade == nullptr || StreamlineProxy::Call(upgrade, (void**) &factory) != sl::Result::eOk)
+            {
+                LOG_ERROR("Streamline factory upgrade failed");
+                return false;
+            }
+
             DxgiFactoryHooks::HookToDLSSGFactory(factory);
         }
         else
@@ -116,13 +140,18 @@ bool DLSSG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQu
         if (factory->QueryInterface(IID_PPV_ARGS(&factory2)) != S_OK)
             return false;
 
-        StreamlineProxy::SetFeatureLoaded()(sl::kFeatureDLSS_G, true);
+        if (!StreamlineProxy::SetOwnFeatureLoaded(sl::kFeatureDLSS_G, true))
+        {
+            factory2->Release();
+            return false;
+        }
 
         desc->Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 
         if (State::Instance().gameQuirks & GameQuirk::DLSSGFrameLatencyWaitable)
             desc->Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
+        StreamlineProxy::ScopedOwnCall ownCall;
         auto result = factory2->CreateSwapChainForHwnd(cmdQueue, hwnd, desc, pFullscreenDesc, nullptr, swapChain);
 
         factory2->Release();
@@ -175,8 +204,8 @@ bool DLSSG_Dx12::Shutdown()
 
     DestroyFGContext();
 
-    if (State::Instance().isShuttingDown)
-        StreamlineProxy::Shutdown()();
+    if (State::Instance().isShuttingDown && StreamlineProxy::Shutdown() != nullptr)
+        StreamlineProxy::Call(StreamlineProxy::Shutdown());
 
     return true;
 }
@@ -357,6 +386,8 @@ void DLSSG_Dx12::ReleaseObjects()
 
 void DLSSG_Dx12::CreateObjects(ID3D12Device* InDevice)
 {
+    // The game's queue is the real one, it can't execute command lists of ReShade's device
+    InDevice = Util::WithoutReShade(InDevice);
     _device = InDevice;
 
     if (_uiCommandAllocator[0] != nullptr)
@@ -479,6 +510,72 @@ void DLSSG_Dx12::CreateObjects(ID3D12Device* InDevice)
     } while (false);
 }
 
+void DLSSG_Dx12::ConvertDistortion(int fIndex)
+{
+    std::optional<Dx12Resource> field;
+    std::optional<Dx12Resource> velocity;
+
+    if (auto resource = GetResource(FG_ResourceType::Distortion, fIndex))
+        field = *resource;
+
+    if (!field.has_value() || field->distortion.has_value())
+        return;
+
+    if (auto resource = GetResource(FG_ResourceType::Velocity, fIndex))
+        velocity = *resource;
+
+    // What SetConstants gives Streamline as mvecScale turns motion vectors into UVs
+    float uvToVelocity[2] = {};
+
+    if (velocity.has_value() && _mvScaleX[fIndex] != 0.0f && _mvScaleY[fIndex] != 0.0f)
+    {
+        uvToVelocity[0] = (float) velocity->width / _mvScaleX[fIndex];
+        uvToVelocity[1] = (float) velocity->height / _mvScaleY[fIndex];
+    }
+
+    ID3D12Resource* converted = nullptr;
+    const auto input = GetDistortionInput(field.value());
+
+    if (auto cmdList = uvToVelocity[0] != 0.0f ? GetUICommandList(fIndex) : nullptr; cmdList != nullptr)
+    {
+        const InputRect target { 0, 0, input.rect.width, input.rect.height };
+
+        auto params = FfxInputs::GetRegion(input.rect, target);
+        params.mode = RegionConvertMode::Bidirectional;
+
+        for (int i = 0; i < 2; i++)
+        {
+            params.fieldOffset[i] = params.sourceOffset[i];
+            params.fieldSize[i] = params.sourceSize[i];
+            params.scale[i] = uvToVelocity[i];
+            params.scale[i + 2] = uvToVelocity[i];
+        }
+
+        converted = ConvertInput(_inputConverts[fIndex].distortion, "Convert_Distortion", cmdList, field.value(),
+                                 nullptr, params, { target.width, target.height }, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    }
+
+    std::unique_lock<std::shared_mutex> lock(_resourceMutex[fIndex]);
+
+    if (converted == nullptr)
+    {
+        LOG_WARN("Can't convert the distortion field, going without it");
+        _noDistortionField[fIndex] = true;
+        return;
+    }
+
+    auto& resource = _frameResources[fIndex][FG_ResourceType::Distortion];
+    resource.copy = converted;
+    resource.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    resource.validity = FG_ResourceValidity::UntilPresent;
+    resource.cmdList = nullptr;
+    resource.left = 0;
+    resource.top = 0;
+    resource.width = input.rect.width;
+    resource.height = input.rect.height;
+    resource.distortion = FG_DistortionFormat {};
+}
+
 bool DLSSG_Dx12::Present()
 {
     auto fIndex = GetIndexWillBeDispatched();
@@ -547,6 +644,10 @@ bool DLSSG_Dx12::Present()
             }
         }
     }
+
+    // Goes with the UI command list
+    if (IsActive() && !IsPaused())
+        ConvertDistortion(fIndex);
 
     bool result = false;
 
@@ -646,6 +747,10 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
         {
             return false;
         }
+
+        // FFX's gets converted at the present
+        if (!inputResource->distortion.has_value() && inputResource->validity == FG_ResourceValidity::ValidNow)
+            inputResource->validity = FG_ResourceValidity::ValidButMakeCopy;
     }
 
     if ((type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity) && _frameResources[fIndex].contains(type))
@@ -659,11 +764,8 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
         return false;
     }
 
-    if (type == FG_ResourceType::Distortion)
-    {
-        LOG_TRACE("Distortion field is not supported by XeFG");
-        return false;
-    }
+    // Streamline and our shaders are on the real device
+    inputResource->cmdList = Util::WithoutReShade(inputResource->cmdList);
 
     auto fResource = &_frameResources[fIndex][type];
     fResource->type = type;
@@ -676,6 +778,7 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
     fResource->height = inputResource->height;
     fResource->cmdList = inputResource->cmdList;
     fResource->flip = inputResource->flip;
+    fResource->distortion = inputResource->distortion;
 
     // A new resource for the slot, its old copy is stale. A re-tag passes the slot itself
     if (inputResource != fResource)
@@ -753,6 +856,8 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
         sl::ResourceTag resourceTag {};
         resourceTag.resource = &resource;
 
+        sl::PrecisionInfo precision(sl::PrecisionInfo::eLinearTransform, 0.0f, 1.0f);
+
         switch (fResource->type)
         {
         case FG_ResourceType::Depth:
@@ -769,6 +874,21 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
 
         case FG_ResourceType::Velocity:
             resourceTag.type = sl::kBufferTypeMotionVectors;
+            break;
+
+        case FG_ResourceType::Distortion:
+            resourceTag.type = sl::kBufferTypeBidirectionalDistortionField;
+
+            // Not converted, the present can't do without it this time
+            if (!fResource->distortion.has_value())
+                return false;
+
+            if (fResource->distortion->scale != 1.0f || fResource->distortion->bias != 0.0f)
+            {
+                precision.scale = fResource->distortion->scale;
+                precision.bias = fResource->distortion->bias;
+                resourceTag.next = &precision;
+            }
             break;
 
         default:
@@ -792,15 +912,17 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
         {
             auto frameId = static_cast<uint32_t>(_frameCount - indexDiff);
 
-            auto tokenResult = StreamlineProxy::GetNewFrameToken()(_frameToken, &frameId);
+            auto tokenResult = StreamlineProxy::Call(StreamlineProxy::GetNewFrameToken(), _frameToken, &frameId);
             if (tokenResult != sl::Result::eOk)
             {
                 LOG_ERROR("GetNewFrameToken error: {} ({})", magic_enum::enum_name(tokenResult), (UINT) tokenResult);
                 return false;
             }
 
-            auto result =
-                StreamlineProxy::SetTagForFrame()(*_frameToken, _viewport, &resourceTag, 1, fResource->cmdList);
+            FGOverlapStreamlineHost_Dx12::ReportTag(resourceTag);
+
+            auto result = StreamlineProxy::Call(StreamlineProxy::SetTagForFrame(), *_frameToken, _viewport,
+                                                &resourceTag, 1, fResource->cmdList);
             LOG_DEBUG("SetTagForFrame, frameId: {}, type: {} result: {} ({})", frameId, magic_enum::enum_name(type),
                       magic_enum::enum_name(result), (int32_t) result);
 
@@ -843,19 +965,9 @@ bool DLSSG_Dx12::ReleaseSwapchain(HWND hwnd)
 
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
 
-    // if (_fgContext != nullptr)
-    //     DestroyFGContext();
-
-    // if (!State::Instance().isShuttingDown)
-    //{
-    //     if (_swapChainContext != nullptr)
-    //         DestroySwapchainContext();
-
-    //    _swapChainContext = nullptr;
-    //    State::Instance().currentFGSwapchain = nullptr;
-    //}
-
     ReleaseObjects();
+
+    ForgetDevice();
 
     if (Config::Instance()->FGUseMutexForSwapchain.value_or_default())
     {

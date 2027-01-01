@@ -94,11 +94,6 @@ bool XeSSFeature_Dx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Pa
         LOG_INFO("AutoExposure is always enabled for XeSS Dx11");
         xessParams.initFlags |= XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
 
-        // if (AutoExposure())
-        //     xessParams.initFlags |= XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
-        // else
-        //     xessParams.initFlags |= XESS_INIT_FLAG_EXPOSURE_SCALE_TEXTURE;
-
         if (!IsHdr())
             xessParams.initFlags |= XESS_INIT_FLAG_LDR_INPUT_COLOR;
 
@@ -205,17 +200,10 @@ bool XeSSFeature_Dx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Pa
             _targetHeight = DisplayHeight();
         }
 
-        if (Config::Instance()->ExtendedLimits.value_or(false) && RenderWidth() > DisplayWidth())
+        if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
         {
-            _targetWidth = RenderWidth();
-            _targetHeight = RenderHeight();
-
-            // enable output scaling to restore image
-            if (LowResMV())
-            {
-                Config::Instance()->OutputScalingMultiplier = 1.0f;
-                Config::Instance()->OutputScalingEnabled = true;
-            }
+            _targetWidth = std::max(TargetWidth(), RenderWidth());
+            _targetHeight = std::max(TargetHeight(), RenderHeight());
         }
 
         xessParams.outputResolution.x = TargetWidth();
@@ -345,30 +333,6 @@ bool XeSSFeature_Dx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
             return false;
         }
     }
-
-    // if (!AutoExposure())
-    //{
-    //     ID3D11Resource* paramExp = nullptr;
-    //     if (InParameters->Get(NVSDK_NGX_Parameter_ExposureTexture, &paramExp) != NVSDK_NGX_Result_Success)
-    //         InParameters->Get(NVSDK_NGX_Parameter_ExposureTexture, (void**) &paramExp);
-
-    //    if (paramExp)
-    //    {
-    //        LOG_DEBUG("ExposureTexture exist..");
-    //        params.pExposureScaleTexture = paramExp;
-    //    }
-    //    else
-    //    {
-    //        LOG_WARN("AutoExposure disabled but ExposureTexture is not exist, it may cause problems!!");
-    //        State::Instance().AutoExposure = true;
-    //        State::Instance().changeBackend[_handle->Id] = true;
-    //        return true;
-    //    }
-    //}
-    // else
-    //{
-    //    LOG_DEBUG("AutoExposure is always enabled for XeSS Dx11!");
-    //}
 
     ID3D11Resource* paramReactiveMask = nullptr;
     InParameters->Get("FSR.reactive", (void**) &paramReactiveMask);

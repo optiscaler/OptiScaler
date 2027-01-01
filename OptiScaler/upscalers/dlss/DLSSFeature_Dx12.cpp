@@ -72,13 +72,26 @@ bool DLSSFeatureDx12::InitDLSS(ID3D12GraphicsCommandList* InCommandList, NVSDK_N
     {
         ProcessInitParams(InParameters);
 
+        // Dead Space's Streamline frees its resource release callback with the plugin, so NGX called a stale one
+        // when it freed its cached resources at exit. Have them freed with the feature, while the callback works.
+        void* releaseCallback = nullptr;
+        if ((State::Instance().gameQuirks & GameQuirk::ReleaseDlssMemoryWithFeature) &&
+            InParameters->Get(NVSDK_NGX_Parameter_ResourceReleaseCallback, &releaseCallback) ==
+                NVSDK_NGX_Result_Success &&
+            releaseCallback != nullptr)
+        {
+            InParameters->Set(NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
+            LOG_INFO("DLSS will release cached resources with the feature");
+        }
+
         _p_dlssHandle = &_dlssHandle;
 
         NVSDK_NGX_Result nvResult;
         {
             ScopedSkipHeapCapture skipHeapCapture {};
 
-            nvResult = CreateFeature()(InCommandList, NVSDK_NGX_Feature_SuperSampling, InParameters, &_p_dlssHandle);
+            nvResult = CreateFeature()(_custom != nullptr ? InCommandList : NVNGXProxy::NgxCommandList(InCommandList),
+                                       NVSDK_NGX_Feature_SuperSampling, InParameters, &_p_dlssHandle);
         }
 
         if (nvResult != NVSDK_NGX_Result_Success)
@@ -98,7 +111,7 @@ bool DLSSFeatureDx12::InitDLSS(ID3D12GraphicsCommandList* InCommandList, NVSDK_N
         return false;
     }
 
-    ReadVersion(_custom != nullptr ? _custom->module.filePath : L"");
+    ReadVersion(_custom);
 
     SetInit(true);
     return true;
@@ -118,7 +131,8 @@ bool DLSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
     {
         ProcessEvaluateParams(InParameters);
 
-        nvResult = EvaluateFeature()(InCommandList, _p_dlssHandle, InParameters, NULL);
+        nvResult = EvaluateFeature()(_custom != nullptr ? InCommandList : NVNGXProxy::NgxCommandList(InCommandList),
+                                     _p_dlssHandle, InParameters, NULL);
 
         if (nvResult != NVSDK_NGX_Result_Success)
         {
@@ -153,7 +167,7 @@ void DLSSFeatureDx12::Shutdown(ID3D12Device* InDevice)
             else if (NVNGXProxy::D3D12_Shutdown1() != nullptr)
             {
                 unsigned int remaining = 0;
-                NVNGXProxy::D3D12_Shutdown1()(InDevice, &remaining);
+                NVNGXProxy::D3D12_Shutdown1()(NVNGXProxy::NgxDevice(InDevice), &remaining);
             }
 
             NVNGXProxy::SetDx12Inited(false);

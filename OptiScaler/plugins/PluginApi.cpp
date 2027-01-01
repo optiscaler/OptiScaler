@@ -5,6 +5,7 @@
 #include "Config.h"
 #include "menu/menu_common.h"
 #include "misc/CustomProviders.h"
+#include "misc/CustomVulkan.h"
 
 #include <imgui/imgui_internal.h>
 
@@ -20,7 +21,8 @@ struct OptiPlugin
     };
 
     std::string name;
-    std::string section; // Plugin.<name> in OptiScaler.ini
+    std::string section;                       // Plugin.<name> in OptiScaler.ini
+    std::optional<CustomProviders::Kind> kind; // Of a custom provider's dll, none for an ASI plugin
     InitState initState = InitState::Running;
 };
 
@@ -474,7 +476,18 @@ bool Api_RegisterProvider(OptiPlugin* plugin, const char* name, OptiProviderKind
         return false;
 
     LOG_INFO("[{}] Registering provider {}", plugin->name, name);
-    return CustomProviders::Register(name, (CustomProviders::Kind) kind, getProc, userData);
+
+    // Only ASI plugins have Vulkan requirements for all they register
+    return CustomProviders::Register(name, (CustomProviders::Kind) kind, getProc, userData,
+                                     plugin->kind.has_value() ? "" : plugin->name);
+}
+
+bool Api_IsVulkanSetEnabled(OptiPlugin* plugin, void* device, const char* set)
+{
+    if (plugin == nullptr || device == nullptr || set == nullptr)
+        return false;
+
+    return CustomVulkan::IsSetEnabled((VkDevice) device, { plugin->name, plugin->kind }, set);
 }
 
 const OptiPluginApi _api = {
@@ -521,10 +534,12 @@ const OptiPluginApi _api = {
     .ReInitUpscalers = Api_ReInitUpscalers,
 
     .RegisterProvider = Api_RegisterProvider,
+
+    .IsVulkanSetEnabled = Api_IsVulkanSetEnabled,
 };
 } // namespace
 
-void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::filesystem::path& path)
+std::string PluginApi::AsiName(const std::filesystem::path& path)
 {
     // Name shouldn't change when the plugin is switched to late loading
     std::string name = wstring_to_string(path.stem().wstring());
@@ -539,10 +554,21 @@ void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::f
             name.resize(name.size() - lateSuffix.size());
     }
 
-    InitPlugin(module, init, name);
+    return name;
 }
 
-void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::string& name)
+void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::filesystem::path& path)
+{
+    Init(module, init, AsiName(path), std::nullopt);
+}
+
+void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::string& name, OptiProviderKind kind)
+{
+    Init(module, init, name, kind);
+}
+
+void PluginApi::Init(HMODULE module, PFN_OptiPluginInit init, const std::string& name,
+                     std::optional<OptiProviderKind> kind)
 {
     if (module == nullptr || init == nullptr)
         return;
@@ -561,6 +587,10 @@ void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::s
         auto& created = _plugins.emplace_back(std::make_unique<OptiPlugin>());
         created->name = name;
         created->section = "Plugin." + name;
+
+        if (kind.has_value())
+            created->kind = (CustomProviders::Kind) *kind;
+
         plugin = created.get();
     }
 

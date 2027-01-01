@@ -27,21 +27,40 @@ void RCAS_Common::FillMotionConstants(InternalConstants& OutConstants, const Rca
 
 int RCAS_Common::OptiModelSetting()
 {
-    return std::clamp(Config::Instance()->OptiSharpenModel.value_or_default(), 0, 3);
+    return std::clamp(Config::Instance()->OptiSharpenModel.value_or_default(), 0, (int) OptiVariant::Count - 1);
 }
 
-OptiVariant RCAS_Common::GetOptiVariant(int InModel, bool InDx11)
+bool RCAS_Common::TextureBoostActive()
 {
-    // Dx11 has the fp32 ones only, Natural / Crisp is kept
-    if (InDx11)
-        InModel &= 1;
+    auto config = Config::Instance();
 
-    return (OptiVariant) std::clamp(InModel, 0, (int) OptiVariant::Count - 1);
+    // RcasEnabled false is "Upscaler's default", unset is the shader for XeSS and DLSS
+    return config->RcasEnabled.value_or(true) &&
+           config->SharpnessShader.value_or_default() == SharpenShader::OptiSharpen &&
+           config->OptiSharpenTexture.value_or_default() > 0.0f;
 }
+
+#ifdef OPTI_LIMITER_TEST
+bool RCAS_Common::LimiterTestActive()
+{
+    return Config::Instance()->SharpnessShader.value_or_default() == SharpenShader::OptiSharpen &&
+           OptiModelSetting() == (int) OptiVariant::B50;
+}
+
+float RCAS_Common::LimiterSharpness(float InSharpness)
+{
+    if (!LimiterTestActive())
+        return InSharpness;
+
+    auto config = Config::Instance();
+    return config->LimiterSharpness[config->LimiterPreset.value_or_default()].value_or(
+        config->Sharpness.value_or_default());
+}
+#endif
 
 const char* RCAS_Common::OptiVariantName(OptiVariant InVariant)
 {
-    static const char* names[] = { "Natural fp32", "Crisp fp32", "Natural fp16 packed", "Crisp fp16 packed" };
+    static const char* names[] = { "Natural", "B50-E1", "Crisp" };
     static_assert(std::size(names) == (size_t) OptiVariant::Count);
     return names[(size_t) InVariant];
 }
@@ -65,8 +84,7 @@ void RCAS_Common::SetTimedShader(SharpenShader InShader, OptiVariant InVariant)
     case SharpenShader::OptiSharpen:
     {
         // The variant is part of the name, timings are compared between them
-        static const char* names[] = { "OptiSharpen (Natural fp32)", "OptiSharpen (Crisp fp32)",
-                                       "OptiSharpen (Natural fp16 packed)", "OptiSharpen (Crisp fp16 packed)" };
+        static const char* names[] = { "OptiSharpen (Natural)", "OptiSharpen (B50-E1)", "OptiSharpen (Crisp)" };
         static_assert(std::size(names) == (size_t) OptiVariant::Count);
         name = names[(size_t) InVariant];
         break;
@@ -120,9 +138,13 @@ void RCAS_Common::FillMotionConstants(InternalConstantsBaba& OutConstants, const
 
     if (InShader == SharpenShader::OptiSharpen)
     {
-        // Natural / Crisp, the precompiled pipelines have it compiled in and ignore it
-        OutConstants.Model = _optiModel & 1;
+        OutConstants.Model = OptiModel((OptiVariant) _optiModel);
         OutConstants.ViewMode = Config::Instance()->OptiSharpenDebugView.value_or_default();
+        OutConstants.TextureStrength = Config::Instance()->OptiSharpenTexture.value_or_default();
+#ifdef OPTI_LIMITER_TEST
+        // LimiterPreset of the opti_sharpen_*_b50_limiters.hlsl shaders, the other models ignore it
+        OutConstants.EdgeResponse = (float) Config::Instance()->LimiterPreset.value_or_default();
+#endif
     }
     else
     {

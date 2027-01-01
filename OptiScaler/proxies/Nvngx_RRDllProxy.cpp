@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Nvngx_RRDllProxy.h"
 
+#include <NVNGX_Parameter.h>
 #include <misc/CustomProviders.h>
 
 Nvngx_RRDllProxy::Nvngx_RRDllProxy(const std::string& name)
@@ -28,13 +29,16 @@ bool Nvngx_RRDllProxy::InitDx12(ID3D12Device* InDevice)
     NVSDK_NGX_FeatureCommonInfo fcInfo {};
     NVNGXProxy::GetFeatureCommonInfo(&fcInfo);
 
+    NVNGX_Parameters initParams(API::DX12, false);
+    SetFeatureInitParameters(&initParams, &fcInfo);
+
     NVSDK_NGX_Result result;
 
     if (ngx.D3D12_Init_Ext != nullptr)
         result = ngx.D3D12_Init_Ext(state.NVNGX_ApplicationId, state.NVNGX_ApplicationDataPath.c_str(), InDevice,
-                                    state.NVNGX_Version, &fcInfo);
+                                    state.NVNGX_Version, &initParams);
     else
-        result = ngx.D3D12_Init(state.NVNGX_ApplicationId, state.NVNGX_ApplicationDataPath.c_str(), InDevice, &fcInfo,
+        result = ngx.D3D12_Init(state.NVNGX_ApplicationId, state.NVNGX_ApplicationDataPath.c_str(), InDevice,
                                 state.NVNGX_Version);
 
     LOG_INFO("Result: {:X}", (UINT) result);
@@ -58,16 +62,18 @@ bool Nvngx_RRDllProxy::InitVulkan(VkInstance InInstance, VkPhysicalDevice InPD, 
 
     const auto appId = state.NVNGX_ApplicationId;
     const auto dataPath = state.NVNGX_ApplicationDataPath.c_str();
+    NVNGX_Parameters initParams(API::Vulkan, false);
+    SetFeatureInitParameters(&initParams, &fcInfo);
+
     NVSDK_NGX_Result result;
 
     if (ngx.VULKAN_Init_Ext2 != nullptr)
         result = ngx.VULKAN_Init_Ext2(appId, dataPath, InInstance, InPD, InDevice, InGIPA, InGDPA, state.NVNGX_Version,
-                                      &fcInfo);
-    else if (ngx.VULKAN_Init != nullptr)
-        result =
-            ngx.VULKAN_Init(appId, dataPath, InInstance, InPD, InDevice, InGIPA, InGDPA, &fcInfo, state.NVNGX_Version);
+                                      &initParams);
+    else if (ngx.VULKAN_Init_Ext != nullptr)
+        result = ngx.VULKAN_Init_Ext(appId, dataPath, InInstance, InPD, InDevice, state.NVNGX_Version, &initParams);
     else
-        result = ngx.VULKAN_Init_Ext(appId, dataPath, InInstance, InPD, InDevice, state.NVNGX_Version, &fcInfo);
+        result = ngx.VULKAN_Init(appId, dataPath, InInstance, InPD, InDevice, state.NVNGX_Version);
 
     LOG_INFO("Result: {:X}", (UINT) result);
 

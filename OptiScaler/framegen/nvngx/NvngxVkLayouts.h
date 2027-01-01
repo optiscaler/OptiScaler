@@ -28,6 +28,17 @@ class NvngxVkLayouts
         _active = true;
     }
 
+    // Last layout a barrier left the tracked image in, VK_IMAGE_LAYOUT_UNDEFINED when none was seen
+    static VkImageLayout Last(VkImage image)
+    {
+        if (!_active)
+            return VK_IMAGE_LAYOUT_UNDEFINED;
+
+        std::scoped_lock lock(_mutex);
+        auto it = _layouts.find(image);
+        return it != _layouts.end() ? it->second : VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+
     // Handles get reused, a new image must not inherit the old one's layout
     static void Forget(VkImage image)
     {

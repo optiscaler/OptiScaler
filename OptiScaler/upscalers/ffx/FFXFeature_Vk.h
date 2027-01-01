@@ -27,6 +27,13 @@ class FFXFeatureVk : public FFXFeature, public IFeature_Vk
     // Last logged inputs of the driver provided FSR 4
     std::string _lastFsr4Inputs;
 
+    // Pipeline layouts created by the current context, and the most that one dispatch created for a new FSR 4 model
+    uint32_t _pipelineLayouts = 0;
+    uint32_t _modelPipelineLayouts = 0;
+
+    // Keeps the current context when a new one can't be created
+    bool ReplaceContext(const NVSDK_NGX_Parameter* InParameters);
+
   protected:
     bool InitFFX(const NVSDK_NGX_Parameter* InParameters);
 

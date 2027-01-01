@@ -16,4 +16,7 @@ class Nvngx_Arturs : public Nvngx_DllProxy
 
     // DLSS Enabler's own, even when it doesn't report its antighosting version
     bool supportsDispatchFlags() override { return true; }
+
+    // DLSS Enabler's Vulkan backend samples every input as shader read only, without a barrier of its own
+    VkImageLayout vkInputLayout() override { return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
 };

@@ -75,24 +75,3 @@ static void hookCrypt32()
         }
     }
 }
-
-static void unhookCrypt32()
-{
-    if (o_CryptQueryObject != nullptr)
-    {
-        DetourTransactionBegin();
-        DetourUpdateThread(GetCurrentThread());
-
-        DetourDetach(&(PVOID&) o_CryptQueryObject, hkCryptQueryObject);
-
-        auto detourResult = DetourTransactionCommit();
-        if (detourResult != NO_ERROR)
-        {
-            LOG_ERROR("Failed to unhook CryptQueryObject: {:X}", detourResult);
-        }
-        else
-        {
-            o_CryptQueryObject = nullptr;
-        }
-    }
-}

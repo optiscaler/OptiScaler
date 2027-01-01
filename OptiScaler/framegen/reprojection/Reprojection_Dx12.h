@@ -1,9 +1,12 @@
 #pragma once
 
 #include <framegen/IFGFeature_Dx12.h>
+#include <shaders/reproject/CameraGate_Dx12.h>
 
 class Reprojection_Dx12 : public virtual IFGFeature_Dx12
 {
+    std::unique_ptr<CameraGate_Dx12> _cameraGate;
+
   protected:
     void ReleaseObjects() override final;
     void CreateObjects(ID3D12Device* InDevice) override final;

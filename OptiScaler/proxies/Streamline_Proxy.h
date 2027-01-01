@@ -7,7 +7,9 @@
 
 #include <proxies/Ntdll_Proxy.h>
 #include <proxies/KernelBase_Proxy.h>
+#include <hooks/Reflex_Hooks.h>
 #include <hooks/Streamline_Hooks.h>
+#include <hooks/LibraryLoad_Hooks.h>
 
 #include <sl.h>
 #include <sl_pcl.h>
@@ -18,6 +20,9 @@
 #include <sl_helpers_vk.h>
 
 #include <wrl/client.h>
+
+#include <atomic>
+#include <utility>
 
 #pragma comment(lib, "Version.lib")
 
@@ -75,6 +80,7 @@ class StreamlineProxy
         if (_dll != nullptr)
             return true;
 
+        ScopedInitThread initScope;
         auto owner = State::GetOwner();
         if (State::Instance().activeFgOutput == FGOutput::DLSSG)
         {
@@ -96,16 +102,32 @@ class StreamlineProxy
 
         if (_dll != nullptr)
         {
+            State::Instance().TrackOptiSlModule(_dll);
             State::Instance().optiSlInterposer = _dll;
-            auto slCommonPath = localSlPath / L"sl.common.dll";
-            State::Instance().optiSlCommon = NtdllProxy::LoadLibraryExW_Ldr(slCommonPath.c_str(), NULL, NULL);
+            LoadCommon();
             auto dlssgPath = localSlPath / L"nvngx_dlssg.dll"; // TODO: maybe some search?
             State::Instance().optiDLSSG = NtdllProxy::LoadLibraryExW_Ldr(dlssgPath.c_str(), NULL, NULL);
+            State::Instance().TrackOptiSlModule(State::Instance().optiDLSSG);
 
             return HookStreamline(_dll);
         }
 
         return false;
+    }
+
+    // Loaded before slInit to tell it apart from the game's
+    static void LoadCommon()
+    {
+        auto& optiSlCommon = State::Instance().optiSlCommon;
+
+        if (optiSlCommon != nullptr)
+            return;
+
+        ScopedInitThread initScope;
+        std::filesystem::path path(Config::Instance()->MainDllPath.value());
+        path = path / L"streamline" / L"sl.common.dll";
+        optiSlCommon = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, NULL);
+        State::Instance().TrackOptiSlModule(optiSlCommon);
     }
 
     static bool HookStreamline(HMODULE slModule)
@@ -175,11 +197,13 @@ class StreamlineProxy
 
     static HMODULE HookStreamlineDLSSG()
     {
+        ScopedInitThread initScope;
         spdlog::info("");
 
         std::filesystem::path localSlPath(Config::Instance()->MainDllPath.value());
         localSlPath = localSlPath / L"streamline" / L"sl.dlss_g.dll";
         auto dlssg = NtdllProxy::LoadLibraryExW_Ldr(localSlPath.c_str(), NULL, NULL);
+        State::Instance().TrackOptiSlModule(dlssg);
 
         // if already hooked
         if (_slDLSSGSetOptions != nullptr)
@@ -209,11 +233,13 @@ class StreamlineProxy
 
     static HMODULE HookStreamlineReflex()
     {
+        ScopedInitThread initScope;
         spdlog::info("");
 
         std::filesystem::path localSlPath(Config::Instance()->MainDllPath.value());
         localSlPath = localSlPath / L"streamline" / L"sl.reflex.dll";
         auto reflex = NtdllProxy::LoadLibraryExW_Ldr(localSlPath.c_str(), NULL, NULL);
+        State::Instance().TrackOptiSlModule(reflex);
 
         // if already hooked
         if (_slReflexGetState != nullptr)
@@ -248,11 +274,13 @@ class StreamlineProxy
 
     static HMODULE HookStreamlinePCL()
     {
+        ScopedInitThread initScope;
         spdlog::info("");
 
         std::filesystem::path localSlPath(Config::Instance()->MainDllPath.value());
         localSlPath = localSlPath / L"streamline" / L"sl.pcl.dll";
         auto pcl = NtdllProxy::LoadLibraryExW_Ldr(localSlPath.c_str(), NULL, NULL);
+        State::Instance().TrackOptiSlModule(pcl);
 
         // if already hooked
         if (_slPCLSetMarker != nullptr)
@@ -294,7 +322,7 @@ class StreamlineProxy
     }
 
     template <typename T>
-    static bool ResolveActiveFeature(sl::Feature feature, const char* name, T& target, HMODULE& module,
+    static bool ResolveActiveFeature(sl::Feature feature, const char* name, T& target, std::atomic<HMODULE>& module,
                                      bool required = true)
     {
         void* function = nullptr;
@@ -306,32 +334,43 @@ class StreamlineProxy
                 LOG_ERROR("Active Streamline function {} unavailable: {}", name, (int) result);
             return !required;
         }
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(function), &module);
+        HMODULE resolvedModule = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCWSTR>(function), &resolvedModule) ||
+            resolvedModule == dllModule)
+        {
+            // A game hook wrapper is not an active Streamline feature and must not become its module identity.
+            LOG_ERROR("Invalid module for active Streamline function {}", name);
+            target = nullptr;
+            return !required;
+        }
+
+        State::Instance().TrackOptiSlModule(resolvedModule);
+        module = resolvedModule;
         return true;
     }
 
-    // Streamline's NGX has to use the device the game gives NGX. With ReShade above Opti the game gives the real
-    // one, with ReShade loaded by Opti (or Special K) the game and Opti both get ReShade's proxy.
+    // ReShade always passes the real queue to swapchain creation, so Streamline has to be on the real device.
+    // Depending on the hook order Opti gets either the real device or ReShade's proxy.
     static sl::Result SetD3D12Device(void* device, bool bind)
     {
-        Microsoft::WRL::ComPtr<IUnknown> original;
+        auto real = Util::WithoutReShade((IUnknown*) device);
 
-        if (reshadeModule == nullptr)
-            original.Attach(Util::GetReShadeOriginal((IUnknown*) device));
-
-        if (original != nullptr)
+        if (real != device)
         {
-            LOG_INFO("Using the real device behind ReShade's proxy");
-            device = original.Get();
+            LOG_INFO("Using the real device {:X} behind ReShade's proxy {:X}", (size_t) real, (size_t) device);
+            device = real;
         }
 
+        ScopedInitThread initScope;
         return bind ? SetD3DDeviceAndBind(device) : _slSetD3DDevice(device);
     }
 
     static sl::Result SetD3DDeviceAndBind(void* device)
     {
-        auto result = _slSetD3DDevice(device);
+        ScopedInitThread initScope;
+        const auto result = _slSetD3DDevice(device);
+
         if (result != sl::Result::eOk || !_isD3D12Requested)
             return result;
 
@@ -342,6 +381,9 @@ class StreamlineProxy
     // actually initialized by this interposer, after the device has been set.
     static bool BindActiveFeatures()
     {
+        // Resolving the plugin functions is OptiScaler's own call, a shared OTA plugin must hand out the originals
+        ScopedInitThread initScope;
+
         bool ok = true;
         auto& state = State::Instance();
         ok &= ResolveActiveFeature(sl::kFeatureDLSS_G, "slDLSSGSetOptions", _slDLSSGSetOptions, state.optiSlDLSSG);
@@ -362,18 +404,24 @@ class StreamlineProxy
 
     static bool DisableReflex()
     {
+        if (_slReflexSetOptions == nullptr)
+            return false;
+
         sl::ReflexOptions options {};
         options.mode = sl::ReflexMode::eOff;
         options.useMarkersToOptimize = false;
 
-        return _slReflexSetOptions(options) == sl::Result::eOk;
+        return Call(_slReflexSetOptions, options) == sl::Result::eOk;
     }
 
     // The part shared by D3D12 and Vulkan, before setting the device
     static bool InitStreamline(sl::RenderAPI renderApi)
     {
+        ScopedInitThread initScope;
         if (!StreamlineProxy::LoadStreamline())
             return false;
+
+        LoadCommon();
 
         sl::Preferences pref;
 
@@ -440,9 +488,12 @@ class StreamlineProxy
             State::DisableChecks(owner);
         }
 
-        _isInitializing = true;
-        auto initResult = StreamlineProxy::Init()(pref, sl::kSDKVersion);
-        _isInitializing = false;
+        sl::Result initResult;
+        {
+            _isInitializing.store(true, std::memory_order_release);
+            initResult = StreamlineProxy::Init()(pref, sl::kSDKVersion);
+            _isInitializing.store(false, std::memory_order_release);
+        }
 
         sl::AdapterInfo adapterInfo {};
         if (StreamlineProxy::IsFeatureSupported()(sl::kFeatureDLSS_G, adapterInfo) != sl::Result::eOk)
@@ -470,9 +521,60 @@ class StreamlineProxy
         return initResult == sl::Result::eOk;
     }
 
-    static bool InitWithD3D12(ID3D12Device* device)
+    // Streamline takes one API and one device per slInit. A game that switches the API or recreates its device needs it
+    // shut down in between, after the FG swapchain is gone and before the device is.
+    static void Release()
     {
-        if (_isD3D12Inited)
+        if (!_isD3D12Requested && !_isVulkanRequested)
+            return;
+
+        if (_slShutdown != nullptr)
+            LOG_INFO("slShutdown result: {}", (int) Call(_slShutdown));
+
+        auto& state = State::Instance();
+
+        // Its plugins crash when they are initialized again without being unloaded, our reference would keep this one
+        if (auto common = state.optiSlCommon.load(std::memory_order_acquire); common != nullptr)
+        {
+            if (NT_SUCCESS(NtdllProxy::FreeLibrary_Ldr(common)))
+                LibraryLoadHooks::AfterFreeLibrary(common);
+        }
+
+        state.optiSlCommon = nullptr;
+        state.optiSlDLSSG = nullptr;
+        state.optiSlReflex = nullptr;
+        state.optiSlPCL = nullptr;
+        state.optiSlLowLatencyVk = nullptr;
+        state.ClearOptiSlModules();
+        state.TrackOptiSlModule(state.optiSlInterposer);
+        state.TrackOptiSlModule(state.optiDLSSG);
+
+        _slDLSSGSetOptions = nullptr;
+        _slDLSSGGetState = nullptr;
+        _slReflexGetState = nullptr;
+        _slReflexSleep = nullptr;
+        _slReflexSetOptions = nullptr;
+        _slReflexSetCameraData = nullptr;
+        _slReflexGetPredictedCameraData = nullptr;
+        _slPCLGetState = nullptr;
+        _slPCLSetMarker = nullptr;
+        _slPCLSetOptions = nullptr;
+
+        _isD3D12Requested = false;
+        _isD3D12Prepared = false;
+        _isD3D12Inited = false;
+        _isVulkanRequested = false;
+        _isVulkanInited = false;
+    }
+
+    // slInit for D3D12, without a device. Streamline keeps a reference to the device it's given, and D3D12 has one
+    // device object per adapter for as long as it's alive: a device the game only probes with would stay, and be what
+    // the game's own D3D12CreateDevice returns afterwards. That one can come from the driver's extensions (AGS on
+    // AMD) with settings the probing device wasn't created with, which costs the game performance. The device is
+    // set when the swapchain is created on it (InitWithD3D12).
+    static bool PrepareD3D12()
+    {
+        if (_isD3D12Prepared)
             return true;
 
         // A Vulkan game's D3D12 devices, like the ones for interop, don't get it back
@@ -483,8 +585,17 @@ class StreamlineProxy
         }
 
         _isD3D12Requested = true;
+        _isD3D12Prepared = InitStreamline(sl::RenderAPI::eD3D12);
 
-        if (!InitStreamline(sl::RenderAPI::eD3D12))
+        return _isD3D12Prepared;
+    }
+
+    static bool InitWithD3D12(ID3D12Device* device)
+    {
+        if (_isD3D12Inited)
+            return true;
+
+        if (!PrepareD3D12())
             return false;
 
         // slSetD3DDevice moved to hkD3D12CreateDevice
@@ -502,7 +613,11 @@ class StreamlineProxy
         if (_isVulkanRequested)
             return true;
 
-        // Streamline can only be initialized once per process, reinitializing crashes in its plugins
+        // The game rendered with D3D12 before and its swapchain is gone, it's switching to Vulkan.
+        // Without a swapchain so far the Vulkan device can be something else's.
+        if (_isD3D12Inited && State::Instance().currentFGSwapchain == nullptr)
+            Release();
+
         if (_isD3D12Requested)
         {
             LOG_ERROR("Streamline is already initialized for D3D12");
@@ -521,8 +636,19 @@ class StreamlineProxy
         if (!_isVulkanRequested || _slSetVulkanInfo == nullptr)
             return false;
 
-        auto result = _slSetVulkanInfo(info);
+        // sl.reflex sets its sleep mode in here already
+        ScopedOptiScalerReflex optiScalerCall {};
+
+        ScopedInitThread initScope;
+        const auto result = _slSetVulkanInfo(info);
+
         LOG_INFO("slSetVulkanInfo result: {}", (int) result);
+
+        // Loaded by it. The game's Streamline has its own.
+        std::filesystem::path path(Config::Instance()->MainDllPath.value());
+        path = path / L"streamline" / L"NvLowLatencyVk.dll";
+        State::Instance().optiSlLowLatencyVk = KernelBaseProxy::GetModuleHandleW_()(path.c_str());
+        State::Instance().TrackOptiSlModule(State::Instance().optiSlLowLatencyVk);
 
         _isVulkanInited = result == sl::Result::eOk && BindActiveFeatures() && DisableReflex();
         return _isVulkanInited;
@@ -533,6 +659,7 @@ class StreamlineProxy
         if (_isD3D11Inited)
             return true;
 
+        ScopedInitThread initScope;
         if (!StreamlineProxy::LoadStreamline())
             return false;
 
@@ -555,7 +682,7 @@ class StreamlineProxy
         pref.flags |= sl::PreferenceFlags::eUseManualHooking;
         pref.flags |= sl::PreferenceFlags::eUseFrameBasedResourceTagging;
 
-        auto initResult = StreamlineProxy::Init()(pref, sl::kSDKVersion);
+        const auto initResult = StreamlineProxy::Init()(pref, sl::kSDKVersion);
 
         if (initResult == sl::Result::eOk)
         {
@@ -572,13 +699,66 @@ class StreamlineProxy
     static bool IsD3D12Inited() { return _isD3D12Inited; }
 
     // Its plugins create temporary Vulkan instances while loading
-    static bool IsInitializing() { return _isInitializing; }
+    static bool IsInitializing() { return _isInitializing.load(std::memory_order_acquire); }
+
+    // True only on the thread currently inside OptiScaler's own Streamline init/device setup
+    static bool IsInitializingOnCurrentThread() { return _initDepth > 0; }
+
+    // Runtime call provenance is separate from initialization: do not defer scans on every frame.
+    class ScopedOwnCall
+    {
+      public:
+        explicit ScopedOwnCall(bool own = true) : _own(own)
+        {
+            if (_own)
+                ++_ownCallDepth;
+        }
+
+        ~ScopedOwnCall()
+        {
+            if (_own)
+                --_ownCallDepth;
+        }
+
+        ScopedOwnCall(const ScopedOwnCall&) = delete;
+        ScopedOwnCall& operator=(const ScopedOwnCall&) = delete;
+
+      private:
+        bool _own;
+    };
+
+    static bool IsOwnCallOnCurrentThread() { return IsInitializingOnCurrentThread() || _ownCallDepth > 0; }
+
+    template <typename Fn, typename... Args> static decltype(auto) Call(Fn function, Args&&... args)
+    {
+        ScopedOwnCall scope;
+        return function(std::forward<Args>(args)...);
+    }
+
+    // Used only by the opportunistic module scanner, not for routing another thread's game calls.
+    static bool IsInitializingOnAnyThread() { return _activeInitScopes.load(std::memory_order_seq_cst) != 0; }
 
     static PFN_slInit Init() { return _slInit; }
     static PFN_slShutdown Shutdown() { return _slShutdown; }
     static PFN_slIsFeatureSupported IsFeatureSupported() { return _slIsFeatureSupported; }
     static PFN_slIsFeatureLoaded IsFeatureLoaded() { return _slIsFeatureLoaded; }
     static PFN_slSetFeatureLoaded SetFeatureLoaded() { return _slSetFeatureLoaded; }
+
+    static bool SetOwnFeatureLoaded(sl::Feature feature, bool loaded)
+    {
+        if (_slSetFeatureLoaded == nullptr)
+        {
+            LOG_ERROR("Streamline slSetFeatureLoaded is unavailable");
+            return false;
+        }
+
+        ScopedInitThread scope;
+        const auto result = _slSetFeatureLoaded(feature, loaded);
+        if (result != sl::Result::eOk)
+            LOG_ERROR("slSetFeatureLoaded failed: {}", (int) result);
+
+        return result == sl::Result::eOk;
+    }
     static PFN_slSetTagForFrame SetTagForFrame() { return _slSetTagForFrame; }
     static PFN_slSetTag SetTag() { return _slSetTag; }
     static PFN_slSetConstants SetConstants() { return _slSetConstants; }
@@ -618,9 +798,37 @@ class StreamlineProxy
     inline static bool _isD3D11Inited = false;
     inline static bool _isD3D12Inited = false;
     inline static bool _isD3D12Requested = false;
+    inline static bool _isD3D12Prepared = false;
     inline static bool _isVulkanInited = false;
     inline static bool _isVulkanRequested = false;
-    inline static bool _isInitializing = false;
+    inline static std::atomic<bool> _isInitializing { false };
+
+    // Per thread nesting depth of OptiScaler's own Streamline init/device setup scopes.
+    // Each thread only touches its own counter, so overlapping scopes on other threads can't change it.
+    inline static thread_local uint32_t _initDepth = 0;
+    inline static thread_local uint32_t _ownCallDepth = 0;
+    inline static std::atomic<uint32_t> _activeInitScopes { 0 };
+
+    class ScopedInitThread
+    {
+      public:
+        ScopedInitThread()
+        {
+            _activeInitScopes.fetch_add(1, std::memory_order_seq_cst);
+            ++_initDepth;
+        }
+
+        ~ScopedInitThread()
+        {
+            --_initDepth;
+            // Only the last scope can resume the deferred scan; ownership has been published by now.
+            if (_activeInitScopes.fetch_sub(1, std::memory_order_seq_cst) == 1)
+                LibraryLoadHooks::ResumeDeferredStreamlineScan();
+        }
+
+        ScopedInitThread(const ScopedInitThread&) = delete;
+        ScopedInitThread& operator=(const ScopedInitThread&) = delete;
+    };
 
     // Interposer
     inline static PFN_slInit _slInit = nullptr;

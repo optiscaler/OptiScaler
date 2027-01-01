@@ -25,14 +25,14 @@ struct RcasConstants
     bool IsHdr;
 };
 
-// OptiSharpen variants, each its own shader and pipeline with the preset compiled in (OPTI_MODEL). In OptiSharpenModel
-// order: 0 / 1 fp32, 2 / 3 fp16 packed (Natural / Crisp).
+// OptiSharpen variants in OptiSharpenModel order, each its own shader and pipeline with the preset compiled in
+// (OPTI_MODEL). Dx11 runs the fp32 shaders: fxc compiles half precision to hints the drivers convert on every read.
+// Dx12 and Vulkan run the fp16 packed ones (DXIL / SPIR-V from dxc).
 enum class OptiVariant : uint32_t
 {
-    Fp32Natural,
-    Fp32Crisp,
-    Fp16PackedNatural,
-    Fp16PackedCrisp,
+    Natural,
+    B50,
+    Crisp,
     Count
 };
 
@@ -42,19 +42,31 @@ class RCAS_Common
     // The sharpening shader that ran last, its GPU time is shown under this name
     const char* TimedShaderName() const { return _timedShaderName; }
 
-    // The OptiSharpenModel setting, 0 - 3
+    // The OptiSharpenModel setting, 0 - 2
     static int OptiModelSetting();
 
-    // The variant of an OptiSharpenModel value. Dx11 runs only fp32: fxc compiles half precision to hints the drivers
-    // convert on every read (also why the precompiled Dx12 fp16 packed shaders are DXIL from dxc).
-    static OptiVariant GetOptiVariant(int InModel, bool InDx11);
+    // OptiSharpen's texture boost is on, it works without sharpness too
+    static bool TextureBoostActive();
+
     static const char* OptiVariantName(OptiVariant InVariant);
-    static bool IsFp16Packed(OptiVariant InVariant) { return InVariant >= OptiVariant::Fp16PackedNatural; }
-    static bool IsCrisp(OptiVariant InVariant) { return ((uint32_t) InVariant & 1) != 0; }
+    // The preset of the variant's shader (OPTI_MODEL): Crisp (D10 export) and B50-E1 (nv4p2_e1 export) are Model 1
+    static constexpr int OptiModel(OptiVariant InVariant)
+    {
+        return InVariant == OptiVariant::B50 || InVariant == OptiVariant::Crisp ? 1 : 0;
+    }
+
+#ifdef OPTI_LIMITER_TEST
+    static constexpr const char* LimiterPresetNames[3] = { "PRODUCTION", "LOW-P OFF", "ALL OFF" };
+
+    // OptiSharpen B50-E1 is selected, the only model with limiter presets
+    static bool LimiterTestActive();
+    // The active preset's own sharpness, or InSharpness when B50-E1 isn't selected
+    static float LimiterSharpness(float InSharpness);
+#endif
 
   protected:
     // Called by Dispatch with the shader it runs, after the fallbacks
-    void SetTimedShader(SharpenShader InShader, OptiVariant InVariant = OptiVariant::Fp32Natural);
+    void SetTimedShader(SharpenShader InShader, OptiVariant InVariant = OptiVariant::Natural);
 
     struct alignas(256) InternalConstants
     {
@@ -139,6 +151,8 @@ class RCAS_Common
         int MotionWidth;
         int MotionHeight;
         int IsHdr;
+
+        float TextureStrength; // OptiSharpen only
     };
 
     // Dx11 and Vulkan reuse the constant buffers of the other shaders

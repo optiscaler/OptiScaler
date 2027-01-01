@@ -137,26 +137,3 @@ void User32Spoofing::Hook()
         o_EnumDisplayDevicesW = nullptr;
     }
 }
-
-void User32Spoofing::Unhook()
-{
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    if (o_EnumDisplayDevicesA)
-        DetourDetach(&(PVOID&) o_EnumDisplayDevicesA, hkEnumDisplayDevicesA);
-
-    if (o_EnumDisplayDevicesW)
-        DetourDetach(&(PVOID&) o_EnumDisplayDevicesW, hkEnumDisplayDevicesW);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to uninstall User32 spoofing hooks: {}", detourResult);
-    }
-    else
-    {
-        o_EnumDisplayDevicesA = nullptr;
-        o_EnumDisplayDevicesW = nullptr;
-    }
-}

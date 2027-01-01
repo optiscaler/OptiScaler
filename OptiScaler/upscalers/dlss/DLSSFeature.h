@@ -16,8 +16,8 @@ class DLSSFeature : public virtual IFeature
 
     void ProcessEvaluateParams(NVSDK_NGX_Parameter* InParameters);
     void ProcessInitParams(NVSDK_NGX_Parameter* InParameters);
-    // A custom NGX runtime has no snippet to ask, its file version is used instead
-    void ReadVersion(const std::wstring& customDll = L"");
+    // A custom NGX runtime uses its file version or its exported NVSDK_NGX_GetSnippetVersion
+    void ReadVersion(const CustomNgxModule* custom = nullptr);
 
     void Shutdown();
     float GetSharpness(const NVSDK_NGX_Parameter* InParameters);

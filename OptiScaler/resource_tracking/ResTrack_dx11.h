@@ -56,7 +56,6 @@ class ResTrack_Dx11
 
     static void HookDevice(ID3D11Device* device);
     static void OnDeviceReleased(ID3D11Device* device);
-    static void ReleaseHooks();
     static void ClearPossibleHudless();
 
     static void EnterInternalCall() { ++_internalCallDepth; }

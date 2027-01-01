@@ -15,12 +15,15 @@
 //   custom/<name>/ffx_vk     Vulkan FFX upscaler
 //   custom/<name>/ffx_fg     DX12 FFX frame generation and its swapchain, an FSR FG provider
 //   custom/<name>/ffx_fg_vk  Vulkan FFX frame generation and its swapchain, an FSR FG provider
-//   custom/<name>/dlss       NGX runtime that runs DLSS on the APIs it exports, DX11 natively or through DX12 interop
+//   custom/<name>/dlss       NGX runtime that runs DLSS on the APIs it exports, DX11 and Vulkan natively or through
+//                            DX12 interop
 //   custom/<name>/dlssg      nvngx_dlssg replacement, an FG Nvngx entry
 //   custom/<name>/dlssd      nvngx_dlssd replacement, a ray reconstruction (RRUpscaler) entry
 // The dll can have any name. When the folder has more dlls, like ones the dll loads itself, the standard name of the
-// kind is used (amd_fidelityfx_upscaler_dx12.dll, nvngx.dll...), else the first one. A Vulkan FFX dll other than
-// amd_fidelityfx_vk.dll takes the V2 backend type of FFX SDK 2.x.
+// kind is used (amd_fidelityfx_upscaler_dx12.dll, nvngx.dll...), else the first one with the kind's entry points, else
+// the first one. A Vulkan FFX dll other than amd_fidelityfx_vk.dll takes the V2 backend type of FFX SDK 2.x.
+// What a provider needs from the game's Vulkan device, or from vkd3d-proton's, is in vulkan_requirements.ini next to
+// the dll. For an ASI plugin it's <plugin>.vulkan_requirements.ini next to the asi. See CustomVulkan.h.
 namespace CustomProviders
 {
 // Same values as OptiProviderKind
@@ -43,6 +46,9 @@ struct KindInfo
     const wchar_t* folder;
     // Fixed size, an initializer_list in an inline function's static differs between translation units
     const wchar_t* standardNames[2];
+    // Without a standard name, the first dll exporting one of these is the provider. The dlls it loads itself can
+    // sort before it, like XeSS's libxell.dll and libxess_fg.dll beside a dlssg replacement.
+    const char* entryPoints[2];
 };
 
 inline const KindInfo& Info(Kind kind)
@@ -53,7 +59,7 @@ inline const KindInfo& Info(Kind kind)
         { L"ffx_fg", { L"amd_fidelityfx_framegeneration_dx12.dll", L"amd_fidelityfx_dx12.dll" } },
         { L"ffx_fg_vk", { L"amd_fidelityfx_framegeneration_vk.dll", L"amd_fidelityfx_vk.dll" } },
         { L"dlss", { L"nvngx.dll" } },
-        { L"dlssg", { L"nvngx_dlssg.dll" } },
+        { L"dlssg", { L"nvngx_dlssg.dll" }, { "NVSDK_NGX_D3D12_Init", "NVSDK_NGX_VULKAN_Init" } },
         { L"dlssd", { L"nvngx_dlssd.dll" } },
     };
 
@@ -67,6 +73,29 @@ inline std::filesystem::path Root()
 
 inline std::filesystem::path Folder(const std::string& name) { return Root() / string_to_wstring(name); }
 
+// Whether the dll has the export, read from its export table with the dll mapped as an image resource so none of its
+// code runs (checked once per dll and export)
+inline bool FileHasExport(const std::filesystem::path& path, const char* exportName)
+{
+    static std::mutex cacheMutex;
+    static std::map<std::pair<std::wstring, std::string>, bool> cache;
+
+    std::scoped_lock lock(cacheMutex);
+    auto [it, inserted] = cache.try_emplace({ path.wstring(), exportName });
+
+    if (inserted)
+    {
+        // Normal call on purpose
+        auto image = LoadLibraryExW(path.c_str(), NULL, LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
+        it->second = ManualGetProcAddress(image, exportName) != nullptr;
+
+        if (image != nullptr)
+            FreeLibrary(image);
+    }
+
+    return it->second;
+}
+
 // The dll in custom/<name>/<kind>, empty when there's none
 inline std::filesystem::path DllPath(const std::string& name, Kind kind)
 {
@@ -79,13 +108,28 @@ inline std::filesystem::path DllPath(const std::string& name, Kind kind)
             return folder / standardName;
     }
 
+    const auto& entryPoints = Info(kind).entryPoints;
+    std::filesystem::path first;
+
     for (auto& entry : std::filesystem::directory_iterator(folder, error))
     {
-        if (_wcsicmp(entry.path().extension().c_str(), L".dll") == 0)
+        if (_wcsicmp(entry.path().extension().c_str(), L".dll") != 0)
+            continue;
+
+        if (entryPoints[0] == nullptr)
+            return entry.path();
+
+        if (first.empty())
+            first = entry.path();
+
+        auto hasEntryPoint = [&entry](const char* entryPoint)
+        { return entryPoint != nullptr && FileHasExport(entry.path(), entryPoint); };
+
+        if (std::ranges::any_of(entryPoints, hasEntryPoint))
             return entry.path();
     }
 
-    return {};
+    return first;
 }
 
 // Where the exports of a custom provider come from, a dll from its folder or a plugin's resolver
@@ -116,6 +160,7 @@ struct PluginProvider
     Kind kind;
     OptiGetProcFn getProc;
     void* userData;
+    std::string plugin; // The ASI plugin, empty when a custom provider's dll registered it
 };
 
 inline std::mutex pluginMutex;
@@ -178,34 +223,52 @@ inline std::optional<PluginProvider> FindPlugin(const std::string& name, Kind ki
     return std::nullopt;
 }
 
-// Whether the name's provider of that kind has the export: a plugin's resolver, else the folder dll's export table,
-// mapped as an image resource so none of its code runs (checked once per dll and export)
+// Whether the name's provider of that kind has the export: a plugin's resolver, else the folder dll's export table
 inline bool HasExport(const std::string& name, Kind kind, const char* exportName)
 {
     if (auto plugin = FindPlugin(name, kind))
         return plugin->getProc(plugin->userData, exportName) != nullptr;
 
     auto path = DllPath(name, kind);
-    if (path.empty())
-        return false;
+    return !path.empty() && FileHasExport(path, exportName);
+}
 
-    static std::mutex cacheMutex;
-    static std::map<std::pair<std::wstring, std::string>, bool> cache;
-
-    std::scoped_lock lock(cacheMutex);
-    auto [it, inserted] = cache.try_emplace({ path.wstring(), exportName });
-
-    if (inserted)
+// Whether the name's provider of that kind runs on the game's Vulkan device, without DX12 interop
+inline bool RunsOnVulkan(const std::string& name, Kind kind)
+{
+    switch (kind)
     {
-        // Normal call on purpose
-        auto image = LoadLibraryExW(path.c_str(), NULL, LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
-        it->second = ManualGetProcAddress(image, exportName) != nullptr;
-
-        if (image != nullptr)
-            FreeLibrary(image);
+    case Kind::FfxVk:
+    case Kind::FfxFgVk:
+        return Has(name, kind);
+    case Kind::Dlss:
+        return HasExport(name, kind, "NVSDK_NGX_VULKAN_CreateFeature");
+    case Kind::Dlssg:
+        return HasExport(name, kind, "NVSDK_NGX_VULKAN_Init");
+    case Kind::Dlssd:
+        return HasExport(name, kind, "NVSDK_NGX_VULKAN_CreateFeature") ||
+               HasExport(name, kind, "NVSDK_NGX_VULKAN_CreateFeature1");
+    default:
+        return false;
     }
+}
 
-    return it->second;
+// Whether the name's provider of that kind runs on D3D12 devices
+inline bool RunsOnD3D12(const std::string& name, Kind kind)
+{
+    switch (kind)
+    {
+    case Kind::Ffx:
+    case Kind::FfxFg:
+        return Has(name, kind);
+    case Kind::Dlss:
+    case Kind::Dlssd:
+        return HasExport(name, kind, "NVSDK_NGX_D3D12_CreateFeature");
+    case Kind::Dlssg:
+        return HasExport(name, kind, "NVSDK_NGX_D3D12_Init");
+    default:
+        return false;
+    }
 }
 
 // Exports of the name's kind, a plugin's first, then the folder's dll. Empty when there are none.
@@ -240,7 +303,7 @@ inline Exports Load(const std::string& name, Kind kind)
 
     // Folder name is the plugin name, the dlls themselves mostly have the standard names
     PluginApi::InitPlugin(dll, (PFN_OptiPluginInit) KernelBaseProxy::GetProcAddress_()(dll, OPTI_PLUGIN_INIT_NAME),
-                          name);
+                          name, (OptiProviderKind) kind);
 
     return { .dll = dll, .path = path };
 }
@@ -286,6 +349,7 @@ inline std::vector<Upscaler> Upscalers(const std::string& name, API api)
         add(Upscaler::FFX, Kind::FfxVk);
         add(Upscaler::FFX_on12, Kind::Ffx);
         add(Upscaler::DLSS, Kind::Dlss, vkDlss);
+        add(Upscaler::DLSS_on12, Kind::Dlss, dx12Dlss);
     }
     else
     {
@@ -371,7 +435,8 @@ inline void ResolveAll()
 }
 
 // From the plugin API, a plugin's name replaces a folder with the same name
-inline bool Register(const std::string& name, Kind kind, OptiGetProcFn getProc, void* userData)
+inline bool Register(const std::string& name, Kind kind, OptiGetProcFn getProc, void* userData,
+                     const std::string& plugin)
 {
     if (name.empty() || kind >= Kind::Count || getProc == nullptr)
         return false;
@@ -388,7 +453,7 @@ inline bool Register(const std::string& name, Kind kind, OptiGetProcFn getProc, 
             return false;
         }
 
-        pluginProviders.push_back({ name, kind, getProc, userData });
+        pluginProviders.push_back({ name, kind, getProc, userData, plugin });
     }
 
     LOG_INFO("Registered custom {} ({})", name, wstring_to_string(Info(kind).folder));

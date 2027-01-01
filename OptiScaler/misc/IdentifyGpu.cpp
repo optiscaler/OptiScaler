@@ -8,6 +8,7 @@
 #include <proxies/D3d12_Proxy.h>
 #include "nvapi/NvApiTypes.h"
 #include <hooks/Amdxc64_Hooks.h>
+#include <misc/CustomVulkan.h>
 
 using Microsoft::WRL::ComPtr;
 
@@ -465,7 +466,10 @@ void IdentifyGpu::updateD3d12Capabilities(D3d12Proxy::PFN_D3D12CreateDevice o_D3
 
                 ComPtr<ID3D12DXVKInteropDevice> vkd3dInterop;
                 if (localDevice && SUCCEEDED(localDevice->QueryInterface(IID_PPV_ARGS(&vkd3dInterop))))
+                {
                     res.isVkd3dProton = true;
+                    CustomVulkan::HookInterop(vkd3dInterop.Get());
+                }
 
                 // Kinda questionable, may need to reconsider
                 if (Config::Instance()->Fsr4GpuSupport.value_or_default() != FSR4Support::None)
@@ -727,21 +731,22 @@ void IdentifyGpu::updateD3d12Capabilities(D3d12Proxy::PFN_D3D12CreateDevice o_D3
             gpuInfo.fsr4ForcedSupport = false;
         }
     }
+}
 
-    // This means that the user didn't want to force support but we decided that we want to force it
-    // We need spoofing on but if it's off then this will be too late for most cases to enable it
-    // But if we only force it for AMD GPUs then that's fine
-    if (Config::Instance()->Fsr4GpuSupport.value_or_default() == FSR4Support::None && primaryGpu.fsr4ForcedSupport)
+void IdentifyGpu::ensureFsr4Support()
+{
+    if (hasD3d12Capabilities)
+        return;
+
+    // Other GPUs only get FSR 4 when it's forced
+    if (getPrimaryGpu().vendorId != VendorId::AMD &&
+        Config::Instance()->Fsr4GpuSupport.value_or_default() == FSR4Support::None)
     {
-        //// We need spoofing hooks for FFX but want to avoid spoofing for the rest of the game
-        // if (!Config::Instance()->DxgiSpoofing.value_or_default())
-        //{
-        //     Config::Instance()->SpoofedVendorId.set_volatile_value(primaryGpu.vendorId);
-        //     Config::Instance()->SpoofedDeviceId.set_volatile_value(primaryGpu.deviceId);
-        // }
-
-        // Config::Instance()->DxgiSpoofing.set_volatile_value(true);
+        return;
     }
+
+    D3d12Proxy::Init();
+    updateD3d12Capabilities();
 }
 
 void IdentifyGpu::updateInt8Support(bool sdkSupportsInt8, bool driverSupportsInt8)

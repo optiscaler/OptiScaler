@@ -14,7 +14,8 @@
  *   Export OptiPluginInit from the plugin. OptiScaler calls it once, right after InitializeASI (if present).
  *   Custom upscaler and FG dlls (custom/<name>/<kind>) can export it too, it's called when OptiScaler loads them,
  *   which can be long after the game started.
- *   An ASI plugin can be an upscaler or FG itself, see RegisterProvider.
+ *   An ASI plugin can be an upscaler or FG itself, see RegisterProvider. What it needs from the game's Vulkan device
+ *   goes into <plugin>.vulkan_requirements.ini next to it, which is read without loading the plugin.
  *   Keep the api pointer, it stays valid for the lifetime of the process.
  *
  * Compatibility rules:
@@ -48,7 +49,7 @@ extern "C"
 {
 #endif
 
-#define OPTI_PLUGIN_API_VERSION 3
+#define OPTI_PLUGIN_API_VERSION 4
 
     // Handle of the calling plugin, given to OptiPluginInit
     typedef struct OptiPlugin OptiPlugin;
@@ -113,7 +114,8 @@ extern "C"
 
         void (*Text)(const char* text);
         void (*TextDisabled)(const char* text);
-        // r, g, b, a in 0.0 - 1.0
+        // r, g, b, a in 0.0 - 1.0. Colors too close to the menu background (light and modern themes for example)
+        // are darkened or lightened until they are readable, the hue is kept
         void (*TextColored)(float r, float g, float b, float a, const char* text);
 
         // Widgets, only inside a draw callback --------------------------------------------------------------
@@ -179,6 +181,13 @@ extern "C"
         // starts. Check with OPTI_API_HAS(api, RegisterProvider).
         bool (*RegisterProvider)(OptiPlugin* plugin, const char* name, OptiProviderKind kind, OptiGetProcFn getProc,
                                  void* userData);
+
+        // Vulkan requirements (version 4) ------------------------------------------------------------------------
+
+        // Whether the device has everything of a set in the plugin's vulkan_requirements.ini. False when the file, the
+        // set or the device isn't known. device is the VkDevice of a Vulkan game, or vkd3d-proton's from
+        // ID3D12DXVKInteropDevice. Can be called from any thread. Check with OPTI_API_HAS(api, IsVulkanSetEnabled).
+        bool (*IsVulkanSetEnabled)(OptiPlugin* plugin, void* device, const char* set);
 
     } OptiPluginApi;
 

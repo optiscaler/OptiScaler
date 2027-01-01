@@ -10,6 +10,7 @@
 #include <detours/detours.h>
 #include <misc/IdentifyGpu.h>
 #include <low_latency/input/input_reflex.h>
+#include <low_latency/low_latency_tech/ll_latencyflex2.h>
 
 // #define LOG_ALL_DRS_GET_CALLS
 
@@ -96,43 +97,6 @@ NvAPI_Status __stdcall NvApiHooks::hkNvAPI_DRS_GetSetting(NvDRSSessionHandle hSe
 
         // TODO: maybe check those values and inform if they are being overridden externally
 
-        // const auto dmfgFpsTarget = Config::Instance()->FGDLSSGFramerateTargetDMFG.value_or_default();
-        // if (settingId == NGX_DLSSG_MODE_ID && dmfgFpsTarget != 0)
-        //{
-        //     pSetting->settingId = settingId;
-        //     // constexpr auto name = L"NGX_DLSSG_MODE_ID";
-        //     // memcpy_s(pSetting->settingName, sizeof(pSetting->settingName), name, sizeof(*name) * wcslen(name));
-        //     pSetting->settingType = NVDRS_DWORD_TYPE;
-        //     pSetting->isCurrentPredefined = 0;
-        //     pSetting->u32CurrentValue = NGX_DLSSG_MODE_DEFAULT;
-
-        //    LOG_DEBUG("Set NGX_DLSSG_MODE_ID to {}", pSetting->u32CurrentValue);
-        //}
-
-        // if (settingId == NGX_DLSSG_DYNAMIC_TARGET_FRAME_RATE_ID && dmfgFpsTarget != 0)
-        //{
-        //     pSetting->settingId = settingId;
-        //     // constexpr auto name = L"NGX_DLSSG_DYNAMIC_TARGET_FRAME_RATE_ID";
-        //     // memcpy_s(pSetting->settingName, sizeof(pSetting->settingName), name, sizeof(*name) * wcslen(name));
-        //     pSetting->settingType = NVDRS_DWORD_TYPE;
-        //     pSetting->isCurrentPredefined = 0;
-        //     pSetting->u32CurrentValue = dmfgFpsTarget;
-
-        //    LOG_DEBUG("Set NGX_DLSSG_DYNAMIC_TARGET_FRAME_RATE_ID to {}", pSetting->u32CurrentValue);
-        //}
-
-        // if (settingId == NGX_DLSSG_DYNAMIC_MULTI_FRAME_COUNT_MAX_ID && dmfgFpsTarget != 0)
-        //{
-        //     pSetting->settingId = settingId;
-        //     // constexpr auto name = L"NGX_DLSSG_DYNAMIC_MULTI_FRAME_COUNT_MAX_ID";
-        //     // memcpy_s(pSetting->settingName, sizeof(pSetting->settingName), name, sizeof(*name) * wcslen(name));
-        //     pSetting->settingType = NVDRS_DWORD_TYPE;
-        //     pSetting->isCurrentPredefined = 0;
-        //     pSetting->u32CurrentValue = NGX_DLSSG_DYNAMIC_MULTI_FRAME_COUNT_MAX_DEFAULT;
-
-        //    LOG_DEBUG("Set NGX_DLSSG_DYNAMIC_MULTI_FRAME_COUNT_MAX_ID to {}", pSetting->u32CurrentValue);
-        //}
-
         // Making sure DLSSG is not set to force off
         if (settingId == NGX_DLSSG_MODE_ID)
         {
@@ -196,6 +160,16 @@ NvAPI_Status __stdcall NvApiHooks::hkNvAPI_DRS_GetSetting(NvDRSSessionHandle hSe
     }
 
     return result;
+}
+
+// LatencyFleX 2 leaves out the frame generation's queues
+NvAPI_Status __cdecl NvApiHooks::hkNvAPI_D3D12_NotifyOutOfBandCommandQueue(ID3D12CommandQueue* pCommandQueue,
+                                                                           NV_OUT_OF_BAND_CQ_TYPE cqType)
+{
+    if (cqType != OUT_OF_BAND_IGNORE)
+        LatencyFlex2::notify_out_of_band(pCommandQueue);
+
+    return o_NvAPI_D3D12_NotifyOutOfBandCommandQueue(pCommandQueue, cqType);
 }
 
 void* __stdcall NvApiHooks::hkNvAPI_QueryInterface(unsigned int InterfaceId)
@@ -281,6 +255,12 @@ void* __stdcall NvApiHooks::hkNvAPI_QueryInterface(unsigned int InterfaceId)
             o_NvAPI_DRS_GetSetting = reinterpret_cast<decltype(&NvAPI_DRS_GetSetting)>(functionPointer);
             return &hkNvAPI_DRS_GetSetting;
         }
+        if (InterfaceId == GET_ID(NvAPI_D3D12_NotifyOutOfBandCommandQueue))
+        {
+            o_NvAPI_D3D12_NotifyOutOfBandCommandQueue =
+                reinterpret_cast<decltype(&NvAPI_D3D12_NotifyOutOfBandCommandQueue)>(functionPointer);
+            return &hkNvAPI_D3D12_NotifyOutOfBandCommandQueue;
+        }
     }
 
     // LOG_DEBUG("counter: {} functionPointer: {:X}", qiCounter, (size_t)functionPointer);
@@ -320,24 +300,5 @@ void NvApiHooks::Hook(HMODULE nvapiModule)
             LOG_ERROR("Failed to hook NvAPI_QueryInterface: {:X}", detourResult);
             o_NvAPI_QueryInterface = nullptr;
         }
-    }
-}
-
-void NvApiHooks::Unhook()
-{
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    if (o_NvAPI_QueryInterface != nullptr)
-        DetourDetach(&(PVOID&) o_NvAPI_QueryInterface, hkNvAPI_QueryInterface);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to unhook NvAPI_QueryInterface: {:X}", detourResult);
-    }
-    else
-    {
-        o_NvAPI_QueryInterface = nullptr;
     }
 }

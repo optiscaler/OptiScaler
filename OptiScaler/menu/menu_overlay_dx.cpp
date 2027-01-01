@@ -12,6 +12,7 @@
 #include <imgui/imgui_impl_win32.h>
 
 #include "menu_common.h"
+#include "menu_state_dx11.h"
 #include <shaders/menu_blur/MenuBlur_Dx11.h>
 #include <shaders/menu_blur/MenuBlur_Dx12.h>
 
@@ -59,6 +60,29 @@ static bool _d3d12Captured = false;
 
 // for showing
 static bool _showRenderImGuiDebugOnce = true;
+
+// Every swapchain presents on its own thread, the menu and its ImGui context are shared by all of them.
+// Recursive, menu actions can end up in CleanupRenderTarget
+static std::recursive_mutex _menuMutex;
+static std::chrono::steady_clock::time_point _lastMenuPresent {};
+
+// Menu stays on one window while that window's swapchain keeps presenting
+static bool MenuOnOtherWindow(HWND hWnd)
+{
+    auto menuHwnd = MenuOverlayBase::Handle();
+
+    if (!MenuOverlayBase::IsInited() || menuHwnd == nullptr || menuHwnd == hWnd || !IsWindow(menuHwnd))
+        return false;
+
+    // A window inside the menu's one (video player, web view) never takes the menu, its parent always does
+    if (IsChild(menuHwnd, hWnd))
+        return true;
+
+    if (IsChild(hWnd, menuHwnd))
+        return false;
+
+    return std::chrono::steady_clock::now() - _lastMenuPresent < std::chrono::seconds(1);
+}
 
 static IID streamlineRiid {};
 static bool CheckForRealObject(std::string functionName, IUnknown* pObject, IUnknown** ppRealObject)
@@ -320,7 +344,6 @@ static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
         if (ImGui::GetCurrentContext() && g_pd3dRenderTarget)
         {
             ImGui_ImplDX11_NewFrame();
-            ImGui_ImplWin32_NewFrame();
 
             ID3D11Texture2D* backBuffer = nullptr;
             pSwapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
@@ -351,8 +374,12 @@ static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
                 ID3D11DepthStencilView* gameDsv = nullptr;
                 g_pd3dDeviceContext->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, gameRtvs, &gameDsv);
 
-                g_pd3dDeviceContext->OMSetRenderTargets(1, &g_pd3dRenderTarget, NULL);
-                ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                {
+                    MenuState_Dx11 restoreState(g_pd3dDeviceContext);
+
+                    g_pd3dDeviceContext->OMSetRenderTargets(1, &g_pd3dRenderTarget, NULL);
+                    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                }
 
                 // Game can rely on its bindings, a bound back buffer also fails its ResizeBuffers.
                 // Only the slots it used, UAVs share the output slots
@@ -711,6 +738,8 @@ void MenuOverlayDx::CleanupRenderTarget(bool clearQueue, HWND hWnd)
 {
     LOG_FUNC();
 
+    std::scoped_lock lock(_menuMutex);
+
     auto fg = State::Instance().currentFG;
     if (fg != nullptr && fg->FrameGenerationContext() != nullptr && fg->IsActive())
     {
@@ -725,6 +754,23 @@ void MenuOverlayDx::CleanupRenderTarget(bool clearQueue, HWND hWnd)
         CleanupRenderTargetDx12(clearQueue);
 }
 
+void MenuOverlayDx::ReleaseRenderer()
+{
+    std::scoped_lock lock(_menuMutex);
+
+    if (IsRendererBackend("imgui_impl_dx11"))
+    {
+        LOG_DEBUG("Releasing the DX11 renderer");
+        ImGui_ImplDX11_Shutdown(false);
+        CleanupRenderTargetDx11(false);
+    }
+    else if (IsRendererBackend("imgui_impl_dx12"))
+    {
+        LOG_DEBUG("Releasing the DX12 renderer");
+        CleanupRenderTargetDx12(true);
+    }
+}
+
 void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags,
                             const DXGI_PRESENT_PARAMETERS* pPresentParameters, IUnknown* pDevice, HWND hWnd, bool isUWP)
 {
@@ -735,6 +781,17 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     }
 
     LOG_DEBUG("");
+
+    std::scoped_lock lock(_menuMutex);
+
+    if (MenuOnOtherWindow(hWnd))
+    {
+        LOG_TRACE("Menu is on window {:X}, skipping swapchain of {:X}", (size_t) MenuOverlayBase::Handle(),
+                  (size_t) hWnd);
+        return;
+    }
+
+    _lastMenuPresent = std::chrono::steady_clock::now();
 
     ID3D12CommandQueue* cq = nullptr;
     ID3D11Device* device = nullptr;
@@ -790,6 +847,10 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
         _isInited = false;
     }
+
+    // Left from a Vulkan swapchain when the game switches the API, back buffers are drawn to with UNORM views here
+    if (std::exchange(State::Instance().menuTargetSrgb, false))
+        MenuOverlayBase::ApplyThemeStyle();
 
     // Init
     if (!_isInited)

@@ -357,6 +357,39 @@ void NVNGX_Parameters::Reset()
     LOG_DEBUG("End");
 }
 
+void NVNGX_Parameters::CopyTo(NVSDK_NGX_Parameter* target) const
+{
+    if (target == nullptr || target == this)
+        return;
+
+    // Copied out first, the target's Set runs without this table's lock held
+    std::vector<std::pair<std::string, Parameter>> values;
+
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        values.assign(m_values.begin(), m_values.end());
+    }
+
+    for (const auto& [key, value] : values)
+    {
+        if (key == NGX_AllocTypes::AllocKey || key == "OptiScaler")
+            continue;
+
+        if (value.key == typeid(float).hash_code())
+            target->Set(key.c_str(), value.values.f);
+        else if (value.key == typeid(double).hash_code())
+            target->Set(key.c_str(), value.values.d);
+        else if (value.key == typeid(int).hash_code())
+            target->Set(key.c_str(), value.values.i);
+        else if (value.key == typeid(unsigned int).hash_code())
+            target->Set(key.c_str(), value.values.ui);
+        else if (value.key == typeid(unsigned long long).hash_code())
+            target->Set(key.c_str(), value.values.ull);
+        else if (value.key == typeid(void*).hash_code())
+            target->Set(key.c_str(), value.values.vp);
+    }
+}
+
 std::vector<std::string> NVNGX_Parameters::enumerate() const
 {
     const std::lock_guard<std::mutex> lock(m_mutex);

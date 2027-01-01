@@ -13,6 +13,23 @@
 
 #include <vulkan/vulkan_core.h>
 
+#ifndef VK_EXT_COOPERATIVE_MATRIX_MAINTENANCE_1_EXTENSION_NAME
+#define VK_EXT_COOPERATIVE_MATRIX_MAINTENANCE_1_EXTENSION_NAME "VK_EXT_cooperative_matrix_maintenance1"
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_MAINTENANCE_1_FEATURES_EXT                                \
+    static_cast<VkStructureType>(1000659000)
+
+typedef struct VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT
+{
+    VkStructureType sType;
+    void* pNext;
+    VkBool32 cooperativeMatrixProperties2;
+    VkBool32 cooperativeMatrixReductions;
+    VkBool32 cooperativeMatrixConversions;
+    VkBool32 cooperativeMatrixPerElementOperations;
+    VkBool32 cooperativeMatrixGetCoordinate;
+} VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT;
+#endif
+
 static std::map<std::string, bool> vkInstanceExtensions;
 
 typedef struct VkDummyProps
@@ -557,8 +574,14 @@ struct VulkanDeviceFeatureState::Impl
     VkPhysicalDeviceCooperativeMatrix2FeaturesNV cooperativeMatrix2 {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_FEATURES_NV
     };
+    VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT cooperativeMatrixMaintenance1 {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_MAINTENANCE_1_FEATURES_EXT
+    };
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR computeShaderDerivatives {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR
+    };
+    VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT shaderImageAtomicInt64 {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT
     };
     VkPhysicalDeviceShaderIntegerDotProductFeatures integerDotProduct {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES
@@ -566,6 +589,7 @@ struct VulkanDeviceFeatureState::Impl
     VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR fifoLatestReady {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR
     };
+    VkPhysicalDeviceAntiLagFeaturesAMD antiLag { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD };
 
     Impl(VkDeviceCreateInfo* pCreateInfo, PFN_vkGetPhysicalDeviceFeatures2 getFeatures2)
         : pCreateInfo(pCreateInfo), getFeatures2(getFeatures2)
@@ -585,7 +609,8 @@ struct VulkanDeviceFeatureState::Impl
             CopyFeatureChain(pCreateInfo->pNext, features2, vulkan12Features, vulkan13Features, shaderFloat16Int8,
                              storage8Bit, descriptorIndexing, bufferDeviceAddress, vulkanMemoryModel, synchronization2,
                              subgroupSizeControl, timelineSemaphore, descriptorBuffer, shaderFloat8, cooperativeMatrix,
-                             cooperativeMatrix2, computeShaderDerivatives, integerDotProduct, fifoLatestReady);
+                             cooperativeMatrix2, cooperativeMatrixMaintenance1, computeShaderDerivatives,
+                             shaderImageAtomicInt64, integerDotProduct, fifoLatestReady, antiLag);
     }
 
     bool CanUpgradeExtBufferDeviceAddress(VkPhysicalDevice physicalDevice)
@@ -880,10 +905,23 @@ struct VulkanDeviceFeatureState::Impl
             EnableFeatureStruct(pCreateInfo, getFeatures2, physicalDevice, modifiedFeatures, cooperativeMatrix2,
                                 &VkPhysicalDeviceCooperativeMatrix2FeaturesNV::cooperativeMatrixConversions);
 
+        if (HasExtension(pCreateInfo, VK_EXT_COOPERATIVE_MATRIX_MAINTENANCE_1_EXTENSION_NAME))
+            EnableFeatureStruct(
+                pCreateInfo, getFeatures2, physicalDevice, modifiedFeatures, cooperativeMatrixMaintenance1,
+                &VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT::cooperativeMatrixProperties2,
+                &VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT::cooperativeMatrixReductions,
+                &VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT::cooperativeMatrixConversions,
+                &VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT::cooperativeMatrixPerElementOperations,
+                &VkPhysicalDeviceCooperativeMatrixMaintenance1FeaturesEXT::cooperativeMatrixGetCoordinate);
+
         if (HasExtension(pCreateInfo, VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME))
             EnableFeatureStruct(pCreateInfo, getFeatures2, physicalDevice, modifiedFeatures, computeShaderDerivatives,
                                 &VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR::computeDerivativeGroupQuads,
                                 &VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR::computeDerivativeGroupLinear);
+
+        if (HasExtension(pCreateInfo, VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME))
+            EnableFeatureStruct(pCreateInfo, getFeatures2, physicalDevice, modifiedFeatures, shaderImageAtomicInt64,
+                                &VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT::shaderImageInt64Atomics);
 
         if (HasExtension(pCreateInfo, VK_NV_LOW_LATENCY_2_EXTENSION_NAME))
             EnableTimelineSemaphores(physicalDevice);
@@ -892,6 +930,10 @@ struct VulkanDeviceFeatureState::Impl
             HasExtension(pCreateInfo, VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME))
             EnableFeatureStruct(pCreateInfo, getFeatures2, physicalDevice, modifiedFeatures, fifoLatestReady,
                                 &VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR::presentModeFifoLatestReady);
+
+        if (HasExtension(pCreateInfo, VK_AMD_ANTI_LAG_EXTENSION_NAME))
+            EnableFeatureStruct(pCreateInfo, getFeatures2, physicalDevice, modifiedFeatures, antiLag,
+                                &VkPhysicalDeviceAntiLagFeaturesAMD::antiLag);
     }
 
     void EnableFeatures(VkPhysicalDevice physicalDevice)
@@ -1199,11 +1241,15 @@ VkResult VulkanSpoofing::hkvkCreateDevice(VkPhysicalDevice physicalDevice, VkDev
         static constexpr const char* ffxFeatureExtensions[] = {
             VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME,          VK_EXT_SHADER_FLOAT8_EXTENSION_NAME,
             VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,         VK_NV_COOPERATIVE_MATRIX_2_EXTENSION_NAME,
-            VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME,
+            VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME,
         };
 
         for (const auto* extension : ffxFeatureExtensions)
             addExtension(extension);
+
+        // Element coordinates and more for cooperative matrices, only on top of the base extension
+        if (HasExtension(newExtensionList, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME))
+            addExtension(VK_EXT_COOPERATIVE_MATRIX_MAINTENANCE_1_EXTENSION_NAME);
 
         if (effectiveApiVersion < VK_API_VERSION_1_2)
         {
@@ -1248,7 +1294,8 @@ VkResult VulkanSpoofing::hkvkCreateDevice(VkPhysicalDevice physicalDevice, VkDev
         !addExtension(VK_KHR_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME))
         addExtension(VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME);
 
-    if (State::Instance().vkAntiLagSupported)
+    // Mesa 26.3 requires antiLag feature enabled, only the extension crashes without the feature enabled
+    if (State::Instance().vkAntiLagSupported && featureState != nullptr)
     {
         LOG_INFO("Adding AntiLag extension");
         addExtension(VK_AMD_ANTI_LAG_EXTENSION_NAME);

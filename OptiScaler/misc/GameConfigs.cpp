@@ -145,11 +145,19 @@ const std::vector<GameConfig> gameConfigs = {
         .quirks = { HideFsr4 },
     },
 
+    // Keeper (+ WinGDK PaganIdol), Witchfire, Satisfactory, The Sinking City Remastered
+    // FG Input Nvngx: they present on an XeFG / FSR FG swapchain and never hand a swapchain to Streamline
+    {
+        .ueExes = { "keeper", "paganidol", "witchfire", "factorygamesteam", "thesinkingcityremastered" },
+        .quirks = { NvngxSwapchainUpgrade },
+    },
+
     // Red Dead Redemption 2
     // Spoofing causes FSR2 inputs crash, DLSS inputs need OptiPatcher to avoid artifacts/crashes anyway
     {
         .exes = { "rdr2.exe", "playrdr2.exe" },
         .defaults = { EnableFsr3Inputs = false, DxgiSpoofing = false },
+        .quirks = { DeferStreamlineUntilRenderApi },
     },
 
     // Red Dead Redemption
@@ -193,27 +201,26 @@ const std::vector<GameConfig> gameConfigs = {
     },
 
     // Path of Exile 2
+    // Vulkan: crashes when a present mode override creates more swapchain images than the 3 it asks for
     {
         .exes = { "pathofexile.exe", "pathofexile_x64.exe", "pathofexile_kg.exe", "pathofexile_x64_kg.exe",
                   "pathofexilesteam.exe", "pathofexile_x64steam.exe" },
         .defaults = { DxgiSpoofing = false },
-        .quirks = { LoadD3D12Manually },
+        .quirks = { LoadD3D12Manually, ExactSwapchainImageCount },
     },
 
     // Where Winds Meet
     // SL spoof enough to unlock everything DLSS, required to avoid forced DLSS dilated MVs
     {
-        .exes = { "wwm.exe" },
+        .exes = { "wwm.exe", "yysls.exe" },
         .defaults = { DxgiSpoofing = false },
         .quirks = { ForceFGRenderSizeMVs },
     },
 
     // Arknights: Endfield
-    // DX12: Reflex hooking crashes the game
     {
         .exes = { "endfield.exe" },
-        .defaults = { UseFakenvapi = false, OnNonNvidia(VulkanSpoofing = true),
-                      OnNonNvidia(VulkanExtensionSpoofing = true) },
+        .defaults = { OnNonNvidia(VulkanSpoofing = true), OnNonNvidia(VulkanExtensionSpoofing = true) },
         .quirks = { ForceCreateD3D12Device, VulkanDLSSBarrierFixup, IgnoreTagsWithoutHudlessForFG },
     },
 
@@ -235,6 +242,14 @@ const std::vector<GameConfig> gameConfigs = {
     // Kernel hooks required to unlock DLSS inputs
     {
         .ueExes = { "zhuxianclient" },
+        .defaults = { UseNtdllHooks = false },
+    },
+
+    // Silver Palace
+    // Kernel hooks required for the Nvngx FG input: the ntdll hook stops seeing loads after the game's
+    // SilverPalaceClient-Win64-ShippingBase.dll starts, so nvngx.dll and sl.interposer.dll weren't caught
+    {
+        .ueExes = { "silverpalaceclient" },
         .defaults = { UseNtdllHooks = false },
     },
 
@@ -354,10 +369,12 @@ const std::vector<GameConfig> gameConfigs = {
         .defaults = { EnableFsr2Inputs = false, EnableFsr3Inputs = false, DxgiSpoofing = false },
     },
 
-    // Avatar: Frontiers of Pandora
-    // SL spoof enough to unlock DLSSG, blocked spoofing due to broken RT/performance overhead, Hudfix incompatible
+    // Snowdrop engine: Avatar: Frontiers of Pandora, Star Wars: Outlaws, Rayman Legends Retold
+    // SL spoof enough to unlock everything, DXGI spoofing breaks RT/adds performance overhead in Avatar,
+    // Hudfix incompatible, FSR3 inputs crash as the engine passes its own command list object instead of a D3D12 one
     {
-        .exes = { "afop.exe" },
+        .exes = { "afop.exe", "outlaws.exe", "outlaws_plus.exe", "raymanlegendsretold.exe",
+                  "raymanlegendsretold_steam.exe", "raymanlegendsretold_plus.exe" },
         .defaults = { EnableFsr2Inputs = false, EnableFsr3Inputs = false, DxgiSpoofing = false,
                       WithUpscalerFGInput(FGDisableHUDFix = true) },
     },
@@ -440,6 +457,13 @@ const std::vector<GameConfig> gameConfigs = {
     {
         .exes = { "project_plague-deck-shipping.exe", "project_plague-win64-shipping.exe" },
         .defaults = { SkipFirstFrames = 10 },
+    },
+
+    // Final Fantasy XVI
+    // Sleeps between its render submit start and its draw calls, XeLL would count the sleep as GPU time
+    {
+        .exes = { "ffxvi.exe", "ffxvi_demo.exe" },
+        .quirks = { XeLLSleepInRenderSubmit },
     },
 
     // Final Fantasy XIV
@@ -531,6 +555,7 @@ const std::vector<GameConfig> gameConfigs = {
         .exes = { "dead space.exe" },
         .defaults = { DxgiSpoofing = false, WithXeFG(OverrideVsync = true), WithXeFG(FGXeFGForceBorderless = true),
                       FGSkipResizeBuffers = false },
+        .quirks = { ReleaseDlssMemoryWithFeature },
     },
 
     // Metro Exodus Enhanced Edition
@@ -543,9 +568,12 @@ const std::vector<GameConfig> gameConfigs = {
     },
 
     // METRO 2033 Redux, METRO Last Light Redux
+    // SkipD3D11FeatureLevelElevation: the games create several D3D11 devices at startup and crashed after the
+    // elevated first one, they keep the levels they ask for. The D3D12 interop takes 11_0.
     {
         .exes = { "metro.exe" },
         .defaults = { DxgiSpoofing = false },
+        .quirks = { SkipD3D11FeatureLevelElevation },
     },
 
     // Kingdom Come: Deliverance II
@@ -553,14 +581,6 @@ const std::vector<GameConfig> gameConfigs = {
     {
         .exes = { "kingdomcome.exe" },
         .quirks = { DLSSGFrameLatencyWaitable },
-    },
-
-    // Star Wars: Outlaws
-    // SL spoof enough to unlock everything DLSS, Hudfix incompatible
-    {
-        .exes = { "outlaws.exe", "outlaws_plus.exe" },
-        .defaults = { EnableFsr2Inputs = false, EnableFsr3Inputs = false, DxgiSpoofing = false,
-                      WithUpscalerFGInput(FGDisableHUDFix = true) },
     },
 
     // Lies of P

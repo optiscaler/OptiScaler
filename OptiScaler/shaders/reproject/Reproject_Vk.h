@@ -32,6 +32,8 @@ class Reproject_Vk : public Shader_Vk, public Reproject
     VkPipeline _latchPipeline = VK_NULL_HANDLE;
     VkPipeline _cachePipeline = VK_NULL_HANDLE;
     VkPipeline _statsPipeline = VK_NULL_HANDLE;
+    VkPipeline _clearPipeline = VK_NULL_HANDLE;
+    VkPipeline _splatPipeline = VK_NULL_HANDLE;
 
     // The bilinear one is _textureSampler
     VkSampler _pointSampler = VK_NULL_HANDLE;
@@ -41,7 +43,7 @@ class Reproject_Vk : public Shader_Vk, public Reproject
 
     // Late latching, the live input is written by the input thread
     Buffer _liveInput;
-    Buffer _latched; // rotation rows + used mouse delta, written by the latch pass
+    Buffer _latched; // warp transform + debugging, written by the latch pass
 
     Buffer _stats;
     Buffer _statsReadback[StatsLatency];
@@ -53,6 +55,11 @@ class Reproject_Vk : public Shader_Vk, public Reproject
     Image _cacheGeo[2];
     Image _emptyCube; // read by the reprojection in place of the cache when there is none
 
+    // Depth warp, see reproject_splat.hlsl, R32_UINT of the depth size, only created once the depth warp is used
+    // The reprojection always has one bound, _emptyWarpDepth when the depth warp is off as it isn't read then
+    Image _warpDepth;
+    Image _emptyWarpDepth;
+
     uint32_t InNumThreadsX = 16;
     uint32_t InNumThreadsY = 16;
 
@@ -63,6 +70,7 @@ class Reproject_Vk : public Shader_Vk, public Reproject
 
     bool CreateMaskImages(uint32_t width, uint32_t height);
     bool CreateCacheImages(uint32_t size);
+    bool CreateWarpDepthImage(uint32_t width, uint32_t height);
     void ToGeneral(VkCommandBuffer cmdBuffer, Image& image);
 
   public:

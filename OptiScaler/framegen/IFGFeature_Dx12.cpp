@@ -8,37 +8,6 @@
 
 #include <magic_enum.hpp>
 
-bool IFGFeature_Dx12::GetResourceCopy(FG_ResourceType type, D3D12_RESOURCE_STATES bufferState, ID3D12Resource* output)
-{
-    if (!InitCopyCmdList())
-        return false;
-
-    auto resource = GetResource(type);
-
-    if (!resource || (resource->copy == nullptr && resource->validity == FG_ResourceValidity::ValidNow))
-    {
-        LOG_WARN("No resource copy of type {} to use", magic_enum::enum_name(type));
-        return false;
-    }
-
-    auto fIndex = GetIndex();
-
-    if (!_uiCommandListResetted[fIndex])
-    {
-        auto result = _copyCommandAllocator[fIndex]->Reset();
-        if (result != S_OK)
-            return false;
-
-        result = _copyCommandList[fIndex]->Reset(_copyCommandAllocator[fIndex], nullptr);
-        if (result != S_OK)
-            return false;
-    }
-
-    _copyCommandList[fIndex]->CopyResource(output, resource->GetResource());
-
-    return true;
-}
-
 ID3D12CommandQueue* IFGFeature_Dx12::GetCommandQueue() { return _gameCommandQueue; }
 
 bool IFGFeature_Dx12::HasResource(FG_ResourceType type, int index)
@@ -316,6 +285,144 @@ LockedDx12Resource IFGFeature_Dx12::GetResource(FG_ResourceType type, int index)
     return { nullptr, std::move(lock) };
 }
 
+std::optional<Dx12Resource> IFGFeature_Dx12::ReadyResource(FG_ResourceType type, int index)
+{
+    if (auto resource = GetResource(type, index); resource && IsResourceReady(type, index))
+        return *resource;
+
+    return std::nullopt;
+}
+
+InputRect IFGFeature_Dx12::UsedRect(const Dx12Resource& resource)
+{
+    // The game can have released its own by now if there is a copy
+    const auto desc = resource.GetResource()->GetDesc();
+    return InputRect::Within(resource.left, resource.top, resource.width, resource.height, desc.Width, desc.Height);
+}
+
+DistortionInput IFGFeature_Dx12::GetDistortionInput(const Dx12Resource& field)
+{
+    if (field.distortion.has_value())
+        return { UsedRect(field), field.distortion->scale, field.distortion->bias, false };
+
+    // Its size is the interpolated area's, FFX samples the whole texture
+    const auto desc = field.GetResource()->GetDesc();
+    return { { 0, 0, (uint32_t) desc.Width, desc.Height }, 1.0f, 0.0f, true };
+}
+
+ID3D12Resource* IFGFeature_Dx12::ConvertInput(std::unique_ptr<RegionConvert_Dx12>& convert, const char* name,
+                                              ID3D12GraphicsCommandList* cmdList, const Dx12Resource& input,
+                                              const Dx12Resource* distortion, const RegionConvertParams& params,
+                                              FfxApiDimensions2D size, DXGI_FORMAT format)
+{
+    constexpr auto readState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+    std::lock_guard<std::mutex> lock(_inputConvertMutex);
+
+    if (convert == nullptr)
+        convert = std::make_unique<RegionConvert_Dx12>(name, _device);
+
+    if (!convert->IsInit())
+        return nullptr;
+
+    auto barrier = [&](const Dx12Resource& resource, bool toRead)
+    {
+        if ((resource.state & readState) != 0)
+            return;
+
+        ResourceBarrier(cmdList, resource.GetResource(), toRead ? resource.state : readState,
+                        toRead ? readState : resource.state);
+    };
+
+    barrier(input, true);
+
+    if (distortion != nullptr)
+        barrier(*distortion, true);
+
+    auto result =
+        convert->Dispatch(cmdList, input.GetResource(), distortion != nullptr ? distortion->GetResource() : nullptr,
+                          params, size.width, size.height, format);
+
+    barrier(input, false);
+
+    if (distortion != nullptr)
+        barrier(*distortion, false);
+
+    return result;
+}
+
+bool IFGFeature_Dx12::ConvertDepthVelocity(InputConverts& converts, ID3D12GraphicsCommandList* cmdList,
+                                           Dx12Resource& depth, Dx12Resource& velocity, const Dx12Resource* distortion,
+                                           const std::optional<FfxApiDimensions2D>& displaySize, bool depthLikeVelocity,
+                                           float (&velocityScale)[2])
+{
+    std::optional<DistortionInput> field;
+
+    if (distortion != nullptr)
+    {
+        field = GetDistortionInput(*distortion);
+
+        LOG_TRACE("Distortion field: {:X}, used: {}x{} at {},{}, scale: {}, bias: {}, UVs: {}",
+                  (size_t) distortion->GetResource(), field->rect.width, field->rect.height, field->rect.x,
+                  field->rect.y, field->scale, field->bias, field->uvs);
+    }
+
+    auto inputs = FfxInputs::GetPrepareInputs(UsedRect(depth), UsedRect(velocity), velocityScale, displaySize, field);
+    auto depthSize = inputs.renderSize;
+
+    if (depthLikeVelocity &&
+        (depthSize.width != inputs.velocitySize.width || depthSize.height != inputs.velocitySize.height))
+    {
+        if (!inputs.depth.has_value())
+            inputs.depth = FfxInputs::GetRegion(UsedRect(depth), {});
+
+        depthSize = inputs.velocitySize;
+        inputs.depth->targetSize[0] = (int32_t) depthSize.width;
+        inputs.depth->targetSize[1] = (int32_t) depthSize.height;
+    }
+
+    auto convert = [&](std::unique_ptr<RegionConvert_Dx12>& shader, const char* name, const Dx12Resource& input,
+                       const std::optional<RegionConvertParams>& params, FfxApiDimensions2D size, DXGI_FORMAT format)
+    {
+        auto result = input;
+
+        if (!params.has_value())
+            return result;
+
+        result.copy = ConvertInput(shader, name, cmdList, input, distortion, params.value(), size, format);
+        result.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        result.validity = FG_ResourceValidity::UntilPresent;
+        result.left = 0;
+        result.top = 0;
+        result.width = size.width;
+        result.height = size.height;
+
+        // Not to be used without a conversion that was needed
+        if (result.copy == nullptr)
+        {
+            LOG_ERROR("Couldn't convert {}", name);
+            result.resource = nullptr;
+        }
+
+        return result;
+    };
+
+    const auto newDepth =
+        convert(converts.depth, "Convert_Depth", depth, inputs.depth, depthSize, DXGI_FORMAT_R32_FLOAT);
+    const auto newVelocity = convert(converts.velocity, "Convert_Velocity", velocity, inputs.velocity,
+                                     inputs.velocitySize, DXGI_FORMAT_R16G16_FLOAT);
+
+    if (newDepth.resource == nullptr || newVelocity.resource == nullptr)
+        return false;
+
+    depth = newDepth;
+    velocity = newVelocity;
+    velocityScale[0] = inputs.velocityScale[0];
+    velocityScale[1] = inputs.velocityScale[1];
+
+    return true;
+}
+
 void IFGFeature_Dx12::NewFrame()
 {
     if (_waitingNewFrameData)
@@ -342,11 +449,25 @@ void IFGFeature_Dx12::NewFrame()
 
 void IFGFeature_Dx12::ReleaseResourceCopies()
 {
+    bool converted[BUFFER_COUNT] {};
+
+    {
+        // Destructors defer the release of their buffers
+        std::lock_guard<std::mutex> lock(_inputConvertMutex);
+
+        for (size_t i = 0; i < BUFFER_COUNT; i++)
+        {
+            auto& converts = _inputConverts[i];
+            converted[i] = converts.depth || converts.velocity || converts.hudless || converts.distortion;
+            converts = {};
+        }
+    }
+
     for (size_t i = 0; i < BUFFER_COUNT; i++)
     {
         std::unique_lock<std::shared_mutex> lock(_resourceMutex[i]);
 
-        bool released = false;
+        bool released = converted[i];
 
         // Entries are kept, callbacks without the lock index the map
         for (auto& [type, copy] : _resourceCopy[i])
@@ -368,6 +489,17 @@ void IFGFeature_Dx12::ReleaseResourceCopies()
     _hudlessFlip.reset();
 
     Hudfix_Dx12::ReleaseBuffers();
+}
+
+void IFGFeature_Dx12::ForgetDevice()
+{
+    for (size_t i = 0; i < BUFFER_COUNT; i++)
+    {
+        std::unique_lock<std::shared_mutex> lock(_resourceMutex[i]);
+        _frameResources[i].clear();
+    }
+
+    _device = nullptr;
 }
 
 bool IFGFeature_Dx12::WillFlip(const Dx12Resource* resource) const
@@ -570,60 +702,6 @@ bool IFGFeature_Dx12::CreateBufferResourceWithSize(ID3D12Device* device, ID3D12R
     return true;
 }
 
-bool IFGFeature_Dx12::InitCopyCmdList()
-{
-    if (_copyCommandList[0] != nullptr && _copyCommandAllocator[0] != nullptr)
-        return true;
-
-    if (_device == nullptr)
-        return false;
-
-    if (_copyCommandList[0] == nullptr || _copyCommandAllocator[0] == nullptr)
-        DestroyCopyCmdList();
-
-    for (size_t i = 0; i < BUFFER_COUNT; i++)
-    {
-        auto result =
-            _device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&_copyCommandAllocator[i]));
-        if (result != S_OK)
-        {
-            LOG_ERROR("_copyCommandAllocator: {:X}", (unsigned long) result);
-            return false;
-        }
-
-        _copyCommandAllocator[i]->SetName(L"_copyCommandAllocator");
-        ReplaceWithRealObject(__FUNCTION__, _copyCommandAllocator[i]);
-
-        result = _device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, _copyCommandAllocator[i], NULL,
-                                            IID_PPV_ARGS(&_copyCommandList[i]));
-        if (result != S_OK)
-        {
-            LOG_ERROR("_copyCommandAllocator: {:X}", (unsigned long) result);
-            return false;
-        }
-        _copyCommandList[i]->SetName(L"_copyCommandList");
-        ReplaceWithRealObject(__FUNCTION__, _copyCommandList[i]);
-
-        result = _copyCommandList[i]->Close();
-        if (result != S_OK)
-        {
-            LOG_ERROR("_copyCommandList->Close: {:X}", (unsigned long) result);
-            return false;
-        }
-    }
-
-    return true;
-}
-
-void IFGFeature_Dx12::DestroyCopyCmdList()
-{
-    for (size_t i = 0; i < BUFFER_COUNT; i++)
-    {
-        DeferredRelease::Release(_copyCommandAllocator[i]);
-        DeferredRelease::Release(_copyCommandList[i]);
-    }
-}
-
 bool IFGFeature_Dx12::CreateBufferResource(ID3D12Device* device, ID3D12Resource* source,
                                            D3D12_RESOURCE_STATES initialState, ID3D12Resource** target, bool UAV,
                                            bool depth, DXGI_FORMAT format)
@@ -707,6 +785,24 @@ bool IFGFeature_Dx12::CopyResource(ID3D12GraphicsCommandList* cmdList, ID3D12Res
     return result;
 }
 
+// DXGI rejects (E_INVALIDARG) a resize that adds or removes these, they stay as the swapchain was created. Only for
+// Flip Meter, the other outputs recover from a failed reuse by discarding the kept swapchain and creating a new one
+// with the game's flags.
+static UINT FlagsForSwapchainReuse(IDXGISwapChain* swapchain, UINT flags)
+{
+    if (State::Instance().activeFgOutput != FGOutput::FlipMeter)
+        return flags;
+    constexpr UINT immutable = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    DXGI_SWAP_CHAIN_DESC kept {};
+    if (swapchain == nullptr || FAILED(swapchain->GetDesc(&kept)))
+        return flags;
+    if ((flags & immutable) == (kept.Flags & immutable))
+        return flags;
+    LOG_WARN("Reusing swapchain with flags {:X}, it was created with {:X}, keeping its creation flags", flags,
+             kept.Flags);
+    return (flags & ~immutable) | (kept.Flags & immutable);
+}
+
 bool IFGFeature_Dx12::CreateSwapchain(IDXGIFactory* factory, ID3D12CommandQueue* cmdQueue, DXGI_SWAP_CHAIN_DESC* desc,
                                       IDXGISwapChain** swapChain, bool readyToRelease)
 {
@@ -715,15 +811,17 @@ bool IFGFeature_Dx12::CreateSwapchain(IDXGIFactory* factory, ID3D12CommandQueue*
         if (Config::Instance()->FGPreserveSwapChain.value_or_default())
         {
             LOG_WARN("FG swapchain already created for the same output window!");
-            auto result = State::Instance().currentFGSwapchain->ResizeBuffers(
-                              desc->BufferCount, desc->BufferDesc.Width, desc->BufferDesc.Height,
-                              desc->BufferDesc.Format, desc->Flags) == S_OK;
+            auto result =
+                State::Instance().currentFGSwapchain->ResizeBuffers(
+                    desc->BufferCount, desc->BufferDesc.Width, desc->BufferDesc.Height, desc->BufferDesc.Format,
+                    FlagsForSwapchainReuse(State::Instance().currentFGSwapchain, desc->Flags)) == S_OK;
 
             if (!result)
                 return false;
 
             *swapChain = State::Instance().currentFGSwapchain;
             (*swapChain)->AddRef();
+            SwapchainReused();
 
             return true;
         }
@@ -754,13 +852,15 @@ bool IFGFeature_Dx12::CreateSwapchain1(IDXGIFactory* factory, ID3D12CommandQueue
         {
             LOG_WARN("FG swapchain already created for the same output window!");
             auto result = State::Instance().currentFGSwapchain->ResizeBuffers(
-                              desc->BufferCount, desc->Width, desc->Height, desc->Format, desc->Flags) == S_OK;
+                              desc->BufferCount, desc->Width, desc->Height, desc->Format,
+                              FlagsForSwapchainReuse(State::Instance().currentFGSwapchain, desc->Flags)) == S_OK;
 
             if (!result)
                 return false;
 
             *swapChain = (IDXGISwapChain1*) State::Instance().currentFGSwapchain;
             (*swapChain)->AddRef();
+            SwapchainReused();
 
             return true;
         }

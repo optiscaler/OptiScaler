@@ -10,11 +10,13 @@
 #include <wrapped/wrapped_factory.h>
 
 #include <hudfix/Hudfix_Dx11.h>
+#include <upscalers/UpscalerInstances.h>
 #include <resource_tracking/ResTrack_dx11.h>
 
 #include <Util.h>
 #include <Config.h>
 #include <misc/IdentifyGpu.h>
+#include <misc/DeferredRelease.h>
 
 #include <d3d11.h>
 #include <d3d11_4.h>
@@ -358,6 +360,12 @@ ULONG STDMETHODCALLTYPE Dx11wDx12SC::Release()
 
         State::Instance().swapchainInteropApi = SwapchainInteropApi::None;
 
+        // XeFG destroys its swapchain context only when no reference to its swapchain is left
+        // (XEFG_SWAPCHAIN_RESULT_ERROR_POINTER_STILL_IN_USE otherwise), so the copies into its backbuffers
+        // finish and our reference goes before the FG releases its swapchain context
+        _WaitForCopyQueueIdle();
+        SafeRelease(_fgSwapChain);
+
         auto fg = State::Instance().currentFG;
         if (fg != nullptr && fg->Mutex.getOwner() != 1 && fg->SwapchainContext() != nullptr)
         {
@@ -461,6 +469,11 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
     const bool fgHookedPresenter =
         State::Instance().currentFGSwapchain == _fgSwapChain && !FGHooks::IsDx12InteropPresentSC(_fgSwapChain);
 
+    // Has to be on the game's thread, FG's present thread can't use the immediate context.
+    // Native D3D12 upscalers can also run on an interop swapchain, they aren't read with the context
+    if (_dx11Context != nullptr)
+        UpscalerInstances::ReadGpuTimes(nullptr, _dx11Context);
+
     // The game-facing DX11 swapchain is never presented in this wrapper.
     // For a plain external DX12 presenter, draw Opti's overlay here.
     // For a real FG swapchain, FGHooks::FGPresent/LocalPresent owns overlay/present-side work;
@@ -487,6 +500,10 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
     }
 
     auto result = _fgSwapChain->Present(SyncInterval, ValidPresentFlags(_fgSwapChain, SyncInterval, Flags));
+
+    // FG presents through a wrapped swapchain, which does this. A plain external DX12 presenter isn't wrapped
+    if (!fgHookedPresenter)
+        DeferredRelease::Process();
 
     if (dx11HudfixPresent)
         Hudfix_Dx11::PresentEnd();
@@ -620,6 +637,7 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::ResizeBuffers(UINT BufferCount, UINT Widt
         _fgResizedFullscreen = fgFullscreen;
         _fgColorSpaceDirty = true;
         _RefreshCachedSwapchainDesc();
+        _RefreshGlobalSwapchainDesc();
 
         if (Config::Instance()->IsFGEnabled())
         {
@@ -897,6 +915,7 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::ResizeBuffers1(UINT BufferCount, UINT Wid
         _fgResizedFullscreen = fgFullscreen;
         _fgColorSpaceDirty = true;
         _RefreshCachedSwapchainDesc();
+        _RefreshGlobalSwapchainDesc();
 
         if (Config::Instance()->IsFGEnabled())
         {
@@ -1487,6 +1506,25 @@ void Dx11wDx12SC::_RefreshCachedSwapchainDesc()
     _bufferCount = ResolveBufferCount(_real, _real1);
     _bufferFormat = ResolveBufferFormat(_real, _real1);
     _currentFakeIndex = _bufferCount > 0 ? _currentFakeIndex % _bufferCount : 0;
+}
+
+// Game recreates its views before the next present, resource tracking and hudfix filter them by swapchain size.
+// Factory seeds the global desc from the FG swapchain, keep doing that so format/count/flags stay FG side.
+void Dx11wDx12SC::_RefreshGlobalSwapchainDesc()
+{
+    auto& state = State::Instance();
+    if (state.currentSwapchain != this || _fgSwapChain == nullptr)
+        return;
+
+    DXGI_SWAP_CHAIN_DESC desc {};
+    if (_fgSwapChain->GetDesc(&desc) != S_OK)
+    {
+        LOG_WARN("Can't get FG swapchain desc!");
+        return;
+    }
+
+    desc.OutputWindow = state.currentSwapchainDesc.OutputWindow;
+    state.currentSwapchainDesc = desc;
 }
 
 // D3D11 always renders to buffer 0, the runtime rotates the buffers
