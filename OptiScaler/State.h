@@ -523,7 +523,7 @@ class State
     inline static thread_local bool creatingD3DDevice = false;
     // Per thread, set while vkCreateInstance runs, layers load dlls from inside it
     inline static thread_local bool creatingVulkanInstance = false;
-    bool vulkanSkipHooks = false;
+    inline static thread_local bool vulkanSkipHooks = false;
     VkInstance VulkanInstance = nullptr;
 
     // Framegraph

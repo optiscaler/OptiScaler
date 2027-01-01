@@ -967,20 +967,28 @@ VkResult VulkanSpoofing::hkvkCreateDevice(VkPhysicalDevice physicalDevice, VkDev
                                           const VkAllocationCallbacks* pAllocator, VkDevice* pDevice,
                                           VulkanDeviceFeatureState* featureState, uint32_t requestedApiVersion)
 {
-    if (State::Instance().creatingD3DDevice)
-    {
-        LOG_INFO("Skipping because DXVK/VKD3D is creating a D3D device");
+    const bool hasSwapchain = HasExtension(pCreateInfo, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
-        // DXVK/VKD3D also see the spoofed extensions, enabling them fails with VK_ERROR_EXTENSION_NOT_PRESENT
+    if (State::Instance().creatingD3DDevice || State::Instance().vulkanSkipHooks || !hasSwapchain)
+    {
+        if (State::Instance().creatingD3DDevice)
+            LOG_INFO("Skipping because DXVK/VKD3D is creating a D3D device");
+        else
+            LOG_DEBUG("Skipping device extension injection (vulkanSkipHooks={}, hasSwapchain={})",
+                      State::Instance().vulkanSkipHooks, hasSwapchain);
+
+        // Non-swapchain/DXVK/VKD3D callers may still see spoofed extensions, enabling them fails with
+        // VK_ERROR_EXTENSION_NOT_PRESENT
         if (Config::Instance()->VulkanExtensionSpoofing.value_or_default() &&
-            o_vkEnumerateDeviceExtensionProperties != nullptr)
+            o_vkEnumerateDeviceExtensionProperties != nullptr && pCreateInfo->enabledExtensionCount > 0 &&
+            pCreateInfo->ppEnabledExtensionNames != nullptr)
         {
             uint32_t count = 0;
             o_vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, nullptr);
             std::vector<VkExtensionProperties> supported(count);
             o_vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, supported.data());
 
-            static std::vector<const char*> filteredExtensions;
+            thread_local std::vector<const char*> filteredExtensions;
             filteredExtensions.clear();
 
             for (uint32_t i = 0; i < pCreateInfo->enabledExtensionCount; i++)
@@ -997,8 +1005,11 @@ VkResult VulkanSpoofing::hkvkCreateDevice(VkPhysicalDevice physicalDevice, VkDev
                 filteredExtensions.push_back(extName);
             }
 
-            pCreateInfo->enabledExtensionCount = static_cast<uint32_t>(filteredExtensions.size());
-            pCreateInfo->ppEnabledExtensionNames = filteredExtensions.data();
+            if (filteredExtensions.size() != pCreateInfo->enabledExtensionCount)
+            {
+                pCreateInfo->enabledExtensionCount = static_cast<uint32_t>(filteredExtensions.size());
+                pCreateInfo->ppEnabledExtensionNames = filteredExtensions.data();
+            }
         }
 
         return VK_SUCCESS;

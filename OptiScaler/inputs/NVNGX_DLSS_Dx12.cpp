@@ -917,7 +917,10 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_GetFeatureRequirements(
         customRR != nullptr)
     {
         if (customRR->ngx.D3D12_GetFeatureRequirements != nullptr)
+        {
+            ScopedSkipVulkanHooks skipVulkanHooks {};
             return customRR->ngx.D3D12_GetFeatureRequirements(Adapter, FeatureDiscoveryInfo, OutSupported);
+        }
 
         return Nvngx_RR::ReportSupported(OutSupported);
     }

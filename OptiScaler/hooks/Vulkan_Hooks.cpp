@@ -450,8 +450,20 @@ static bool Synchronization2Enabled(const VkDeviceCreateInfo* pCreateInfo)
     return false;
 }
 
+static bool HasExtension(const VkInstanceCreateInfo* pCreateInfo, const char* extension)
+{
+    if (pCreateInfo == nullptr || pCreateInfo->ppEnabledExtensionNames == nullptr)
+        return false;
+
+    return std::ranges::any_of(std::span(pCreateInfo->ppEnabledExtensionNames, pCreateInfo->enabledExtensionCount),
+                               [extension](const char* ext) { return std::strcmp(ext, extension) == 0; });
+}
+
 static bool HasExtension(const VkDeviceCreateInfo* pCreateInfo, const char* extension)
 {
+    if (pCreateInfo == nullptr || pCreateInfo->ppEnabledExtensionNames == nullptr)
+        return false;
+
     return std::ranges::any_of(std::span(pCreateInfo->ppEnabledExtensionNames, pCreateInfo->enabledExtensionCount),
                                [extension](const char* ext) { return std::strcmp(ext, extension) == 0; });
 }
@@ -795,15 +807,22 @@ static IFGFeature_Vk* CreateFGFeature()
     {
         if (!StreamlineProxy::LoadStreamline())
         {
-            ImGui::InsertNotification(
-                { ImGuiToastType::Error, 20000, "Can't init DLSSG Output\nAre you missing the streamline folder?" });
+            if (state.currentFG == nullptr)
+            {
+                ImGui::InsertNotification({ ImGuiToastType::Error, 20000,
+                                            "Can't init DLSSG Output\nAre you missing the streamline folder?" });
 
-            LOG_ERROR("Can't load Streamline, disabling FGOutput");
-            Config::Instance()->FGOutput.set_volatile_value(FGOutput::NoFG);
-            state.activeFgOutput = Config::Instance()->FGOutput.value_or_default();
+                LOG_ERROR("Can't load Streamline, disabling FGOutput");
+                Config::Instance()->FGOutput.set_volatile_value(FGOutput::NoFG);
+                state.activeFgOutput = Config::Instance()->FGOutput.value_or_default();
 
-            Config::Instance()->FGNvngxReplacement.set_volatile_value(FGNvngxReplacement::None);
-            state.activeFgNvngx = Config::Instance()->FGNvngxReplacement.value_or_default();
+                Config::Instance()->FGNvngxReplacement.set_volatile_value(FGNvngxReplacement::None);
+                state.activeFgNvngx = Config::Instance()->FGNvngxReplacement.value_or_default();
+            }
+            else
+            {
+                LOG_WARN("Can't load Streamline for Vulkan, keeping existing D3D12 FGOutput");
+            }
         }
         else if (DLSSG_Vk::InitStreamline())
             state.currentVkFG = new DLSSG_Vk();
@@ -822,7 +841,7 @@ static IFGFeature_Vk* CreateFGFeature()
         {
             state.currentVkFG = new FlipMeterFG_Vk();
         }
-        else
+        else if (state.currentFG == nullptr)
         {
             ImGui::InsertNotification({ ImGuiToastType::Error, 20000,
                                         "Flip Meter output needs a FG Nvngx Replacement that supports Vulkan" });
@@ -830,6 +849,10 @@ static IFGFeature_Vk* CreateFGFeature()
             LOG_ERROR("No Nvngx replacement for Vulkan, disabling FGOutput");
             Config::Instance()->FGOutput.set_volatile_value(FGOutput::NoFG);
             state.activeFgOutput = Config::Instance()->FGOutput.value_or_default();
+        }
+        else
+        {
+            LOG_WARN("No Nvngx replacement for Vulkan, keeping existing D3D12 FGOutput");
         }
     }
 
@@ -1060,8 +1083,13 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
             ? pCreateInfo->pApplicationInfo->apiVersion
             : VK_API_VERSION_1_0;
 
-    if (State::Instance().isRunningOnLinux && !State::Instance().vulkanSkipHooks &&
-        !State::Instance().creatingD3DDevice)
+    // Headless instances without VK_KHR_surface can't create surfaces or swapchains (e.g. plugin/compute probes)
+    const bool hasSurface = HasExtension(&localCreateInfo, VK_KHR_SURFACE_EXTENSION_NAME);
+    const bool dxgiBacked = IsDxgiBackedCaller(_ReturnAddress());
+    const bool skipInstanceHooks =
+        State::Instance().vulkanSkipHooks || State::Instance().creatingD3DDevice || !hasSurface;
+
+    if (State::Instance().isRunningOnLinux && !skipInstanceHooks)
     {
         static const bool radvCooperativeMatrix2Enabled = EnableRadvCooperativeMatrix2();
         if (radvCooperativeMatrix2Enabled)
@@ -1070,14 +1098,15 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
         }
     }
 
-    VulkanSpoofing::hkvkCreateInstance(&localCreateInfo, pAllocator, pInstance);
+    if (!skipInstanceHooks)
+        VulkanSpoofing::hkvkCreateInstance(&localCreateInfo, pAllocator, pInstance);
 
     // FFX and Streamline use Vulkan 1.2 core functions like vkWaitSemaphores. Wine only provides those to 1.2 apps,
     // older ones crash calling them. Streamline's own vkCreateInstance raises the version to 1.3
     VkApplicationInfo appInfo { VK_STRUCTURE_TYPE_APPLICATION_INFO };
     const auto fgOutput = State::Instance().activeFgOutput;
 
-    if ((fgOutput == FGOutput::FSRFG || fgOutput == FGOutput::DLSSG) && !State::Instance().creatingD3DDevice)
+    if ((fgOutput == FGOutput::FSRFG || fgOutput == FGOutput::DLSSG) && !skipInstanceHooks && !dxgiBacked)
     {
         if (localCreateInfo.pApplicationInfo != nullptr)
             appInfo = *localCreateInfo.pApplicationInfo;
@@ -1101,8 +1130,7 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
     std::vector<const char*> customExtensionNames;
     bool customsAdded = false;
 
-    if (!State::Instance().vulkanSkipHooks && !State::Instance().creatingD3DDevice &&
-        !StreamlineProxy::IsInitializing() && !IsDxgiBackedCaller(_ReturnAddress()))
+    if (!skipInstanceHooks && !StreamlineProxy::IsInitializing() && !dxgiBacked)
     {
         if (const auto customs = CustomVulkan::Providers(API::Vulkan); !customs.empty())
             customsAdded =
@@ -1143,7 +1171,7 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
                                       localCreateInfo.ppEnabledExtensionNames + localCreateInfo.enabledExtensionCount);
         }
 
-        if (!State::Instance().creatingD3DDevice)
+        if (!skipInstanceHooks && !dxgiBacked)
         {
             State::Instance().VulkanInstance = *pInstance;
             LOG_DEBUG("State::Instance().VulkanInstance captured: {0:X}", (UINT64) State::Instance().VulkanInstance);
@@ -1264,17 +1292,30 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
         }
     }
 
+    const bool hasSwapchain = HasExtension(&localCreateInfo, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    const bool dxgiBacked = IsDxgiBackedCaller(_ReturnAddress());
+    // Devices without VK_KHR_swapchain can't present (e.g. compute/probe devices from plugins or D3D12 backends)
+    const bool swapchainGameDevice =
+        !State::Instance().vulkanSkipHooks && !State::Instance().creatingD3DDevice && hasSwapchain && !dxgiBacked;
+
+    // The game's own device, FG and LatencyFleX 2 need its timeline semaphores. Spoofing adds VK_KHR_timeline_semaphore
+    // for the feature struct below Vulkan 1.2.
+    const bool gameDevice = swapchainGameDevice && getPhysicalDeviceFeatures2 != nullptr;
+    // Custom D3D12 providers can run on it through vkd3d-proton's interop
+    const bool vkd3dDevice =
+        !State::Instance().vulkanSkipHooks && getPhysicalDeviceFeatures2 != nullptr && IsVkd3dCaller(_ReturnAddress());
+
     // Check support for AntiLag before spoof
-    VkPhysicalDeviceFeatures2 features2 = {};
-    features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-
-    VkPhysicalDeviceAntiLagFeaturesAMD antiLagFeatures = {};
-    antiLagFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD;
-
-    features2.pNext = &antiLagFeatures;
-
-    if (getPhysicalDeviceFeatures2)
+    if (gameDevice)
     {
+        VkPhysicalDeviceFeatures2 features2 = {};
+        features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+
+        VkPhysicalDeviceAntiLagFeaturesAMD antiLagFeatures = {};
+        antiLagFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD;
+
+        features2.pNext = &antiLagFeatures;
+
         getPhysicalDeviceFeatures2(physicalDevice, &features2);
         State::Instance().vkAntiLagSupported = antiLagFeatures.antiLag != 0;
     }
@@ -1282,13 +1323,6 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     IFGFeature_Vk* fg = nullptr;
     VulkanDeviceFeatureState fgFeatures(&localCreateInfo, getPhysicalDeviceFeatures2);
 
-    // The game's own device, FG and LatencyFleX 2 need its timeline semaphores. Spoofing adds VK_KHR_timeline_semaphore
-    // for the feature struct below Vulkan 1.2.
-    const bool gameDevice = !State::Instance().vulkanSkipHooks && !State::Instance().creatingD3DDevice &&
-                            getPhysicalDeviceFeatures2 != nullptr && !IsDxgiBackedCaller(_ReturnAddress());
-    // Custom D3D12 providers can run on it through vkd3d-proton's interop
-    const bool vkd3dDevice =
-        !State::Instance().vulkanSkipHooks && getPhysicalDeviceFeatures2 != nullptr && IsVkd3dCaller(_ReturnAddress());
     const bool timelineSemaphoresSupported = gameDevice && fgFeatures.EnableTimelineSemaphores(physicalDevice);
 
     // Before spoofing, which drops the extensions it only pretends to have
@@ -1312,12 +1346,14 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     {
         VulkanDeviceFeatureState deviceFeatures(&localCreateInfo, getPhysicalDeviceFeatures2);
         VulkanDeviceFeatureState* featureState = nullptr;
-        if (!State::Instance().vulkanSkipHooks && !State::Instance().creatingD3DDevice &&
-            getPhysicalDeviceFeatures2 != nullptr)
+        if (gameDevice)
             featureState = &deviceFeatures;
 
-        VulkanSpoofing::hkvkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice, featureState,
-                                         requestedApiVersion);
+        if (!State::Instance().vulkanSkipHooks || State::Instance().creatingD3DDevice)
+        {
+            VulkanSpoofing::hkvkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice, featureState,
+                                             requestedApiVersion);
+        }
 
         timelineSemaphoresEnabled = TimelineSemaphoresEnabled(&localCreateInfo);
 
@@ -1418,7 +1454,8 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             trackDevice(localCreateInfo, nullptr);
     }
 
-    if (result == VK_SUCCESS && !State::Instance().creatingD3DDevice &&
+    if (result == VK_SUCCESS && !State::Instance().creatingD3DDevice && !State::Instance().vulkanSkipHooks &&
+        hasSwapchain &&
         std::ranges::any_of(std::span(localCreateInfo.ppEnabledExtensionNames, localCreateInfo.enabledExtensionCount),
                             [](const char* ext)
                             {
@@ -1437,7 +1474,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     }
 
     // The FG output should use the instance that owns the device from here on
-    if (result == VK_SUCCESS && !State::Instance().creatingD3DDevice && physicalDeviceInstance != VK_NULL_HANDLE &&
+    if (result == VK_SUCCESS && swapchainGameDevice && physicalDeviceInstance != VK_NULL_HANDLE &&
         State::Instance().VulkanInstance != physicalDeviceInstance)
     {
         LOG_DEBUG("State::Instance().VulkanInstance {0:X} -> {1:X} (device owner)",
@@ -1454,14 +1491,14 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 
     if (result == VK_SUCCESS && Config::Instance()->OverlayMenu.value_or_default())
     {
-        if (!State::Instance().vulkanSkipHooks)
+        if (!State::Instance().vulkanSkipHooks && (hasSwapchain || dxgiBacked))
         {
             // Disabled to prevent unnecessary object release
             // MenuOverlayVk::DestroyVulkanObjects(false);
 
             HookDevice(*pDevice);
 
-            if (!State::Instance().creatingD3DDevice)
+            if (swapchainGameDevice)
             {
                 _PD = physicalDevice;
                 LOG_DEBUG("_PD captured: {0:X}", (UINT64) _PD);
@@ -1471,27 +1508,30 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             }
         }
 
-        ScopedSkipSpoofingThread skipSpoofingThread {};
-
-        VkPhysicalDeviceIDProperties idProps {};
-        idProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
-
-        VkPhysicalDeviceProperties2 props2 {};
-        props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-        props2.pNext = &idProps;
-
-        vkGetPhysicalDeviceProperties2(physicalDevice, &props2);
-
-        if (idProps.deviceLUIDValid == VK_TRUE)
+        if (swapchainGameDevice)
         {
-            auto primaryGpu = IdentifyGpu::getPrimaryGpu();
-            auto luid = (PLUID) idProps.deviceLUID;
-            if (!IsEqualLUID(*luid, primaryGpu.luid))
-                LOG_WARN("VkDevice created with non-primary GPU");
+            ScopedSkipSpoofingThread skipSpoofingThread {};
+
+            VkPhysicalDeviceIDProperties idProps {};
+            idProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+
+            VkPhysicalDeviceProperties2 props2 {};
+            props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            props2.pNext = &idProps;
+
+            vkGetPhysicalDeviceProperties2(physicalDevice, &props2);
+
+            if (idProps.deviceLUIDValid == VK_TRUE)
+            {
+                auto primaryGpu = IdentifyGpu::getPrimaryGpu();
+                auto luid = (PLUID) idProps.deviceLUID;
+                if (!IsEqualLUID(*luid, primaryGpu.luid))
+                    LOG_WARN("VkDevice created with non-primary GPU");
+            }
         }
     }
 
-    if (State::Instance().vkAntiLagSupported)
+    if (gameDevice && State::Instance().vkAntiLagSupported)
     {
         if (result == VK_SUCCESS && o_vkGetDeviceProcAddr && antiLagFeatureEnabled)
         {
@@ -1510,8 +1550,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
         VulkanHooks::o_vkAntiLagUpdateAMD = nullptr;
 
     // The driver's VK_NV_low_latency2, only there when the device has it enabled
-    if (result == VK_SUCCESS && o_vkGetDeviceProcAddr && !State::Instance().vulkanSkipHooks &&
-        !State::Instance().creatingD3DDevice && timelineSemaphoresEnabled)
+    if (result == VK_SUCCESS && o_vkGetDeviceProcAddr && gameDevice && timelineSemaphoresEnabled)
     {
         auto getProc = [&](const char* name) { return o_vkGetDeviceProcAddr(*pDevice, name); };
 
@@ -1534,7 +1573,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
         hkvkGetDeviceProcAddr(*pDevice, "vkQueueSubmit2KHR");
 #endif
 
-    if (result == VK_SUCCESS && IsDxgiBackedCaller(_ReturnAddress()))
+    if (result == VK_SUCCESS && dxgiBacked)
     {
         LOG_INFO("dxvk/vkd3d-proton device: {:X}", (size_t) *pDevice);
         State::Instance().dxgiOnVulkan = true;
