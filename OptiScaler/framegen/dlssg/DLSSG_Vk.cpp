@@ -617,10 +617,10 @@ bool DLSSG_Vk::Dispatch()
     FollowProvider();
     const int appliedCount = _framesToInterpolate;
     const int targetCount = TargetCount();
-    const bool countChange = appliedCount > 0 && targetCount != appliedCount &&
-                             appliedCount <= _maxInterpolationCount &&
-                             state.activeFgNvngx == FGNvngxReplacement::Custom && !Nvngx_FG::SwitchPending() &&
-                             !Config::Instance()->FGFollowsGame() && !XeFG_DynamicMFG::DLSSGSettings().enabled;
+    const bool countChange =
+        appliedCount > 0 && targetCount != appliedCount && appliedCount <= _maxInterpolationCount &&
+        state.activeFgNvngx == FGNvngxReplacement::Custom && !Nvngx_FG::SwitchPending() &&
+        !Config::Instance()->FGFollowsGame() && !XeFG_DynamicMFG::DLSSGSettings(UsesOwnDynamicMode()).enabled;
 
     // Another fgChanged consumer can have restarted FG before EvaluateState saw the request
     if (_countRestart == CountRestart::Requested && !state.fgChanged)

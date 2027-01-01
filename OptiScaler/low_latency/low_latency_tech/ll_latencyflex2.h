@@ -73,6 +73,13 @@ class LatencyFlex2 : public LowLatencyTech
     void set_marker(IUnknown* pDevice, const MarkerParams& marker_params) override;
     void set_async_marker(IUnknown* pCommandQueue, const MarkerParams& marker_params) override;
 
+    // For the FPS limit: the presents of a game frame when they're known, 0 to count them
+    void set_known_presents(uint32_t presents)
+    {
+        if (lfx2 != nullptr)
+            lfx2->set_known_presents(presents);
+    }
+
     // The 64 latest frame reports in NV_LATENCY_RESULT_PARAMS, oldest first with the game's frame ids. All zero until
     // there are 64 frames with markers, as with the driver.
     NvAPI_Status get_latency(NV_LATENCY_RESULT_PARAMS* latency_params);

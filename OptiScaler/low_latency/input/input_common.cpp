@@ -1590,6 +1590,14 @@ void InputCommon::update()
         // LatencyFleX 2 counts the presents of each game frame and limits the presented frames
         bool lfx2CountsFg = activeOutput == LowLatencyMode::LatencyFlex2;
 
+        // Dynamic MFG changes these outputs' count at any time, it's judged before LatencyFleX 2's average follows
+        if (auto lfx2 = std::dynamic_pointer_cast<LatencyFlex2>(current_tech))
+        {
+            const bool countKnown =
+                fgActive && (state.activeFgOutput == FGOutput::XeFG || state.activeFgOutput == FGOutput::DLSSG);
+            lfx2->set_known_presents(countKnown ? fg->GetInterpolatedFrameCount() + 1 : 0);
+        }
+
         if (xefg_paced() || driverCountsFg || driverCountsGameDlssg || lfx2CountsFg)
         {
             // XeLL already counts XeFG's generated frames, the driver DLSSG's

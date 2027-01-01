@@ -206,6 +206,8 @@ class IFGFeature
     UINT GetInterpolatedFrameCount() const;
     int GetMaxInterpolationCount() const;
     bool GetDMFGSupport() const;
+    // The output's own Dynamic mode picks the count, OptiScaler's Dynamic MFG steps aside
+    virtual bool UsesOwnDynamicMode() const { return false; }
 
     void ResetCounters();
     void UpdateTarget();

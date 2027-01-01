@@ -38,6 +38,8 @@ class Lfx2Device
     // Marker types are VkLatencyMarkerNV's
     HRESULT set_sleep_mode(bool enabled, uint32_t minimum_interval_us);
     void sleep();
+    // For the FPS limit: the presents of a game frame when they're known, 0 to count them
+    void set_known_presents(uint32_t presents) { reflex.set_known_presents(presents); }
     void set_marker(uint64_t frame_id, uint32_t marker);
 
     // The REPORT_FRAME_COUNT latest frames, oldest first. false until there are that many.

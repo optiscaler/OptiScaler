@@ -283,6 +283,8 @@ class ReflexContext
     // The GPU timing takes implicit frames
     bool uses_implicit_frames();
     void set_frame_interval(Interval interval_ns);
+    // The presents of a game frame when they're known, 0 to average the counted ones
+    void set_known_presents(uint32_t presents) { known_presents.store(presents, std::memory_order_relaxed); }
     void notify_present();
     void sleep();
     // The frame of RENDERSUBMIT_START or _END, and the other pacing markers, for the GPU timing
@@ -311,6 +313,7 @@ class ReflexContext
     ModePolicy policy;
     std::shared_ptr<ReportLog> reports = std::make_shared<ReportLog>();
     std::atomic_uint32_t presents = 0;
+    std::atomic_uint32_t known_presents = 0;
 
     std::mutex mutex;
     std::shared_ptr<Context> context;

@@ -27,7 +27,8 @@ class XeFG_DynamicMFG
 
     // [DLSSG]: changes go to Streamline's numFramesToGenerate, and the cap. No 1X (DLSSG's mode off isn't known to
     // be seamless). Its waits aren't headroom: it always runs a low latency sleep.
-    static Settings DLSSGSettings();
+    // ownDynamicMode: Streamline's Dynamic mode picks the count (IFGFeature::UsesOwnDynamicMode)
+    static Settings DLSSGSettings(bool ownDynamicMode);
 
     struct Result
     {

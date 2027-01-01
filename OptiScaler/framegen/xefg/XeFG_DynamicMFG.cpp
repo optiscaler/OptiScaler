@@ -19,13 +19,13 @@ XeFG_DynamicMFG::Settings XeFG_DynamicMFG::XeFGSettings()
     return settings;
 }
 
-XeFG_DynamicMFG::Settings XeFG_DynamicMFG::DLSSGSettings()
+XeFG_DynamicMFG::Settings XeFG_DynamicMFG::DLSSGSettings(bool ownDynamicMode)
 {
     auto config = Config::Instance();
 
     // Streamline's own Dynamic mode (Force Dynamic MFG) picks the count itself
     Settings settings;
-    settings.enabled = config->FGDLSSGDynamicMFG.value_or_default() && !config->FGDLSSGForceDMFG.value_or_default();
+    settings.enabled = config->FGDLSSGDynamicMFG.value_or_default() && !ownDynamicMode;
     // The target is shared with Force Dynamic MFG, whose slider goes down to 0: under the Dynamic MFG slider's
     // lowest target (its Auto step ends at 9.5) it is Auto
     const float target = config->FGDLSSGFramerateTargetDMFG.value_or_default();

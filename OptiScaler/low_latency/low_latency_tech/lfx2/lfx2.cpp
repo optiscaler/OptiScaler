@@ -620,6 +620,10 @@ Interval ReflexContext::update_frame_interval(uint32_t presents_since)
     // Rounded to whole presents, 1 without present reports
     auto per_frame = std::clamp<uint64_t>((total + frame_count / 2) / frame_count, 1, MAX_PRESENTS_PER_FRAME);
 
+    // The average would limit for the old count for a while after a change
+    if (auto known = known_presents.load(std::memory_order_relaxed); known != 0)
+        per_frame = std::min<uint64_t>(known, MAX_PRESENTS_PER_FRAME);
+
     if (min_interval != 0 && per_frame != presents_per_frame)
         LOG_INFO("LFX2: Frame rate limit counts {} presented frames per game frame", per_frame);
 

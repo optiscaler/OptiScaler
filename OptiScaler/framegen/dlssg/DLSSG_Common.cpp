@@ -128,6 +128,12 @@ void DLSSG_Common::FollowProvider()
         LOG_INFO("Nvngx FG provider limit changed max interpolations {} -> {}", previous, _maxInterpolationCount);
 }
 
+bool DLSSG_Common::UsesOwnDynamicMode() const
+{
+    // Under a provider limit below Streamline's max the limited count goes with eOn
+    return Config::Instance()->FGDLSSGForceDMFG.value_or_default() && (_supportsDMFG || !_streamlineSupportsDMFG);
+}
+
 int DLSSG_Common::TargetCount() const
 {
     auto config = Config::Instance();
@@ -156,8 +162,9 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline, HWND window)
     // Dynamic MFG, up to the Frame Gen setting. The game's wait in the present path is its last present to
     // Streamline's swapchain with OptiScaler's Reflex sleep and FPS limiter. Streamline hands the count to the
     // provider (the default one or an Nvngx replacement) with each frame's evaluations (DLSSG.MultiFrameCount).
-    const auto dynamic = _dynamic.Update(XeFG_DynamicMFG::DLSSGSettings(), targetCount, _framesToInterpolate, false,
-                                         State::Instance().lastFGPresentMs, window);
+    const bool ownDynamicMode = UsesOwnDynamicMode();
+    const auto dynamic = _dynamic.Update(XeFG_DynamicMFG::DLSSGSettings(ownDynamicMode), targetCount,
+                                         _framesToInterpolate, false, State::Instance().lastFGPresentMs, window);
     targetCount = dynamic.count;
 
     sl::DLSSGOptions options {};
@@ -172,8 +179,7 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline, HWND window)
         options.flags |= sl::DLSSGFlags::eEnableFullscreenMenuDetection;
     }
 
-    // Under a provider limit below Streamline's max the limited count goes with eOn
-    if (config->FGDLSSGForceDMFG.value_or_default() && (_supportsDMFG || !_streamlineSupportsDMFG))
+    if (ownDynamicMode)
     {
         options.mode = sl::DLSSGMode::eDynamic;
         options.dynamicTargetFrameRate = config->FGDLSSGFramerateTargetDMFG.value_or_default();

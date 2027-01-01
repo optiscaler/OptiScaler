@@ -6405,15 +6405,17 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             }
         }
 
+        // OptiScaler's Dynamic MFG picks from 2X up (no 1X), Streamline's own (Force Dynamic MFG) replaces it where the
+        // provider can do it
+        const bool forceDMFG = dlssg->UsesOwnDynamicMode();
+
         // Restarting Vulkan FG for a count change could leave custom providers (XeFG) without frame generation
         const bool liveCountChange = state.currentVkFG != nullptr && dlssg == state.currentVkFG &&
                                      state.activeFgNvngx == FGNvngxReplacement::Custom && dlssg->IsActive() &&
-                                     !dlssg->IsPaused() && !config->FGDLSSGForceDMFG.value_or_default();
+                                     !dlssg->IsPaused() && !forceDMFG;
 
         const int dlssgMaxCount = dlssg->GetMaxInterpolationCount();
 
-        // OptiScaler's Dynamic MFG picks from 2X up (no 1X), Streamline's own (Force Dynamic MFG) replaces it
-        const bool forceDMFG = config->FGDLSSGForceDMFG.value_or_default();
         const bool dynamicMFG = dlssgMaxCount > 1 && !forceDMFG && config->FGDLSSGDynamicMFG.value_or_default();
 
         // Dynamic MFG: the Frame Gen setting is the most, the multiplier follows the game's frame rate
@@ -6489,7 +6491,8 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
 
         if (dlssgMaxCount > 1)
         {
-            if (dlssg->GetDMFGSupport())
+            // Also while it's on without support, so it can be turned off here
+            if (dlssg->GetDMFGSupport() || forceDMFG)
             {
                 // Streamline's own Dynamic mode: OptiScaler's steps aside while it is on, and it stays off while
                 // OptiScaler's is ticked
