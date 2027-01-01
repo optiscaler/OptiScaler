@@ -256,11 +256,14 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp32_crisp_Shader_Dx11.h" />
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_natural_Shader.h" />
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_natural_Shader_Vk.h" />
+    <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_natural_Shader_Vk_Fp16.h" />
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_crisp_Shader.h" />
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_crisp_Shader_Vk.h" />
+    <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_crisp_Shader_Vk_Fp16.h" />
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp32_b50_Shader_Dx11.h" />
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_b50_Shader.h" />
     <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_b50_Shader_Vk.h" />
+    <ClInclude Include="shaders\rcas\precompile\opti_sharpen_fp16p_b50_Shader_Vk_Fp16.h" />
     <ClInclude Include="shaders\reproject\mouseInputs\InputCollection.h" />
     <ClInclude Include="shaders\reproject\CameraLatch.h" />
     <ClInclude Include="shaders\reproject\CameraGate_Dx12.h" />

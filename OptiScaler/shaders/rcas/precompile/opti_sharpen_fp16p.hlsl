@@ -40,7 +40,8 @@ cbuffer Params : register(b0)
 
     int MotionWidth;
     int MotionHeight;
-    int IsHdr; // only the texture boost's edge guard reads it (kTexE0 / kTexE0Sdr), the rest is the same for SDR and HDR
+    int IsHdr; // only the texture boost's edge guard reads it (kTexE0 / kTexE0Sdr), the rest is the same for SDR and
+               // HDR
 
     float TextureStrength; // texture boost on top of the preset: 0 = off, 1.5 = light, 2.9 = strong (up to 4)
 };
@@ -648,7 +649,10 @@ float RunNet(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3, min
 #define BORDER ((TILE - 16) / 2)
 // Pad row stride to 16 (mod 32) so 16-wide rows in a 32-lane wave hit distinct LDS banks (1-way Wave32, 2-way Wave64)
 #define TILE_STRIDE ((((TILE) + 15) / 32) * 32 + 16)
-groupshared float s_luma[TILE][TILE_STRIDE];
+// 1D groupshared array so all 5x5 taps use compile-time constant offsets from one base VGPR (enables ds_read2_b32 /
+// immediate LDS offsets)
+groupshared float s_luma[TILE * TILE_STRIDE];
+#define S_LUMA(dy, dx) s_luma[base + ((BORDER + (dy)) * TILE_STRIDE + (BORDER + (dx)))]
 
 float GetLuma(float3 rgb) { return dot(rgb, kLumaCoeff); }
 
@@ -661,7 +665,8 @@ bool IsFinite(float x) { return (asuint(x) & 0x7f800000) != 0x7f800000; }
 float TileLuma(float3 rgb)
 {
     float l = GetLuma(rgb);
-    return IsFinite(l) ? max(l, 0.0) : asfloat(0x7f800000);
+    float ml = max(l, 0.0);
+    return IsFinite(l) ? ml : asfloat(0x7f800000);
 }
 
 int2 ClampCoord(int2 p) { return int2(clamp(p.x, 0, DisplayWidth - 1), clamp(p.y, 0, DisplayHeight - 1)); }
@@ -742,36 +747,46 @@ void WritePassthroughDeferred(int2 p, float3 c, float alpha)
 // 3x3 ring, c = centre / mean. Returns the luma multiplier.
 static const float kTexScale = 0.821;
 static const float kTexNoise2 = 0.0016;
-static const float kTexE0 = 0.35;    // edge guard, HDR (linear values)
-static const float kTexE0Sdr = 0.25; // SDR: gamma-coded edges look weaker; not lower, some SDR-flagged games feed HDR (Witcher 3)
+static const float kTexE0 = 0.35; // edge guard, HDR (linear values)
+static const float kTexE0Sdr =
+    0.25; // SDR: gamma-coded edges look weaker; not lower, some SDR-flagged games feed HDR (Witcher 3)
 
 float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3, min16float4 d4, min16float4 d5,
-                  float c)
+                  float c, float lo13, float hi13, float mu3)
 {
     if (c <= 1e-6)
         return 1.0;
 
-    const min16float4 lo4 = min(min(min(d0, d1), min(d2, d3)), min(d4, d5));
-    const min16float4 hi4 = max(max(max(d0, d1), max(d2, d3)), max(d4, d5));
-    const min16float lo = min((min16float) 0.0, min(min(lo4.x, lo4.y), min(lo4.z, lo4.w)));
-    const min16float hi = max((min16float) 0.0, max(max(hi4.x, hi4.y), max(hi4.z, hi4.w)));
-    const min16float mu = dot(d0 + d1, (min16float4) 1.0) / (min16float) 9.0; // 3x3 mean - centre
-    const min16float m5 = (min16float) (1.0 - c);                             // 5x5 mean - centre
-    const min16float q3 = dot(d0, d0) + dot(d1, d1);
-    const min16float q5 = q3 + dot(d2, d2) + dot(d3, d3) + dot(d4, d4) + dot(d5, d5);
-    const min16float var3 = max(q3 / (min16float) 9.0 - mu * mu, (min16float) 0.0);
-    const min16float var5 = max(q5 / (min16float) 25.0 - m5 * m5, (min16float) 0.0);
+    // d0..d2 and 0.0 are already bounded by [lo13, hi13]; only reduce the 12 outer taps (d3..d5)
+    const min16float4 lo4 = min(min(d3, d4), d5);
+    const min16float4 hi4 = max(max(d3, d4), d5);
+    const min16float lo = min((min16float) lo13, min(min(lo4.x, lo4.y), min(lo4.z, lo4.w)));
+    const min16float hi = max((min16float) hi13, max(max(hi4.x, hi4.y), max(hi4.z, hi4.w)));
+    const min16float mu = (min16float) mu3;       // 3x3 mean - centre (from precomputed 3x3 sum)
+    const min16float m5 = (min16float) (1.0 - c); // 5x5 mean - centre
+    // Vertical mad accumulation packs into f16x2 FMAs instead of 6 scalarized dot4 reductions
+    const min16float4 s3 = mad(d1, d1, d0 * d0);
+    const min16float4 s5 = mad(d5, d5, mad(d4, d4, mad(d3, d3, mad(d2, d2, s3))));
+    const min16float2 p3 = s3.xy + s3.zw;
+    const min16float2 p5 = s5.xy + s5.zw;
+    const min16float q3 = p3.x + p3.y;
+    const min16float q5 = p5.x + p5.y;
+    const min16float var3 = max(q3 * (min16float) (1.0 / 9.0) - mu * mu, (min16float) 0.0);
+    const min16float var5 = max(q5 * (min16float) (1.0 / 25.0) - m5 * m5, (min16float) 0.0);
     const min16float e = (hi - lo) * (IsHdr != 0 ? (min16float) (1.0 / kTexE0) : (min16float) (1.0 / kTexE0Sdr));
     const min16float ee = min(e * e, (min16float) 200.0);
     // Divisions in float: with min16float ones the Intel driver (A750) returned NaN on ordinary pixels
     // busy texture eases off earlier at low strength, 0.01 at Strong (2.9)
-    const float ease = (0.01 / 2.9) * clamp(TextureStrength, 0.0, 4.0);
-    float r = -1.5 * (float) mu * (ease / ((float) var3 + ease)) * ((float) var5 / ((float) var5 + kTexNoise2)) /
-              (1.0 + (float) ee * (float) ee);
-    r *= rsqrt(1.0 + r * r * (1.0 / 0.0144));
-    const float ic = 1.0 / c;
-    const float lamp = ((float) hi + c) * ic * (1.0 / 16.0);
-    const float q = max(1.0 + (0.5 * kTexScale) * clamp(TextureStrength, 0.0, 4.0) * r * ic / (1.0 + lamp * lamp), 0.5);
+    const float texStr = clamp(TextureStrength, 0.0, 4.0);
+    const float ease = (0.01 / 2.9) * texStr;
+    const float var5f = (float) var5;
+    const float eef = (float) ee;
+    float r =
+        ((-1.5 * ease) * (float) mu * var5f) / (((float) var3 + ease) * (var5f + kTexNoise2) * mad(eef, eef, 1.0));
+    r *= rsqrt(mad(r * r, 1.0 / 0.0144, 1.0));
+    // (r / c) / (1 + ((hi + c) / (16 * c))^2) == (r * c) / (c^2 + ((hi + c) / 16)^2), avoids 1 / c
+    const float h16 = ((float) hi + c) * (1.0 / 16.0);
+    const float q = max(1.0 + (0.5 * kTexScale) * texStr * (r * c) / mad(c, c, h16 * h16), 0.5);
     return q * q;
 }
 
@@ -797,19 +812,21 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
     }
 
     const int2 groupOrigin = int2(Gid.xy) * 16 - BORDER;
+    const uint base = GTid.y * TILE_STRIDE + GTid.x;
 
     // Luma tile of the group, borders are clamped (replicated).
     // For 18x18 / 20x20 tiles, each thread loads its own interior pixel (eliminating the post-barrier center reload:
     // 656 -> 400 loads/group for 20x20) while threads 0..borderCount-1 issue one border load concurrently.
 #if TILE == 20
-    const float4 source = Source.Load(int3(ClampCoord(p), 0));
+    const int2 pClamped = int2(min(DTid.xy, uint2(DisplayWidth - 1, DisplayHeight - 1)));
+    const float4 source = Source.Load(int3(pClamped, 0));
 
     if (GIndex < 144)
     {
         int2 bLocal;
         if (GIndex < 80)
         {
-            uint r = GIndex / 20;
+            uint r = (GIndex * 103u) >> 11; // exact GIndex / 20 for GIndex in [0, 79]
             bLocal = int2((int) (GIndex - r * 20), (int) ((r < 2) ? r : (r + 16)));
         }
         else
@@ -819,19 +836,21 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
         }
 
         const float3 bc = LoadColor(groupOrigin + bLocal);
-        s_luma[bLocal.y][bLocal.x] = TileLuma(bc);
+        s_luma[(uint) bLocal.y * TILE_STRIDE + (uint) bLocal.x] = TileLuma(bc);
     }
 
-    s_luma[GTid.y + BORDER][GTid.x + BORDER] = TileLuma(source.rgb);
+    const float lumaC = TileLuma(source.rgb);
+    S_LUMA(0, 0) = lumaC;
 #elif TILE == 18
-    const float4 source = Source.Load(int3(ClampCoord(p), 0));
+    const int2 pClamped = int2(min(DTid.xy, uint2(DisplayWidth - 1, DisplayHeight - 1)));
+    const float4 source = Source.Load(int3(pClamped, 0));
 
     if (GIndex < 68)
     {
         int2 bLocal;
         if (GIndex < 36)
         {
-            uint r = GIndex / 18;
+            uint r = (GIndex >= 18) ? 1u : 0u;
             bLocal = int2((int) (GIndex - r * 18), (int) (r * 17));
         }
         else
@@ -841,10 +860,11 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
         }
 
         const float3 bc = LoadColor(groupOrigin + bLocal);
-        s_luma[bLocal.y][bLocal.x] = TileLuma(bc);
+        s_luma[(uint) bLocal.y * TILE_STRIDE + (uint) bLocal.x] = TileLuma(bc);
     }
 
-    s_luma[GTid.y + BORDER][GTid.x + BORDER] = TileLuma(source.rgb);
+    const float lumaC = TileLuma(source.rgb);
+    S_LUMA(0, 0) = lumaC;
 #else
     for (uint tp = GIndex; tp < TILE * TILE / 2; tp += 256)
     {
@@ -853,8 +873,9 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
         const int2 q = groupOrigin + local;
         const float3 c0 = LoadColor(q);
         const float3 c1 = LoadColor(q + int2(1, 0));
-        s_luma[local.y][local.x] = TileLuma(c0);
-        s_luma[local.y][local.x + 1] = TileLuma(c1);
+        const uint idx = (uint) local.y * TILE_STRIDE + (uint) local.x;
+        s_luma[idx] = TileLuma(c0);
+        s_luma[idx + 1] = TileLuma(c1);
     }
 #endif
 
@@ -866,14 +887,14 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
 
 #if TILE != 20 && TILE != 18
     const float4 source = Source.Load(int3(p, 0));
+    const float lumaC = S_LUMA(0, 0);
 #endif
     const float3 c = source.rgb;
 
     // Luma of the 3x3 neighbourhood from shared memory, row major (0 1 2 / 3 4 5 / 6 7 8)
-    const int2 s = int2(GTid.xy) + BORDER;
-    float4 t0 = float4(s_luma[s.y - 1][s.x - 1], s_luma[s.y - 1][s.x], s_luma[s.y - 1][s.x + 1], s_luma[s.y][s.x - 1]);
-    float lumaC = s_luma[s.y][s.x];
-    float4 t1 = float4(s_luma[s.y][s.x + 1], s_luma[s.y + 1][s.x - 1], s_luma[s.y + 1][s.x], s_luma[s.y + 1][s.x + 1]);
+    // lumaC is already in a register from the tile write (avoids a post-barrier LDS reload)
+    float4 t0 = float4(S_LUMA(-1, -1), S_LUMA(-1, 0), S_LUMA(-1, 1), S_LUMA(0, -1));
+    float4 t1 = float4(S_LUMA(0, 1), S_LUMA(1, -1), S_LUMA(1, 0), S_LUMA(1, 1));
 
     // Balanced 3x3 min / max / sum
     float4 lo3 = min(t0, t1);
@@ -889,7 +910,7 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
     // Distance-2 taps in training order: up, left, right, down (models with 13 or 25 taps)
     const bool wideMean = (OPTI_MODEL_SEL == 1) ? kWideMean1 : kWideMean0;
     const bool wideBounds = (OPTI_MODEL_SEL == 1) ? kWideBounds1 : kWideBounds0;
-    float4 tapsW = float4(s_luma[s.y - 2][s.x], s_luma[s.y][s.x - 2], s_luma[s.y][s.x + 2], s_luma[s.y + 2][s.x]);
+    float4 tapsW = float4(S_LUMA(-2, 0), S_LUMA(0, -2), S_LUMA(0, 2), S_LUMA(2, 0));
 
     if (wideBounds)
     {
@@ -911,12 +932,9 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
     // The rest of the 5x5 (25-tap models), row major: D0 = row -2, D1 = the outer pixels of rows -1 / +1, D2 = row +2
     const bool fullMean = (OPTI_MODEL_SEL == 1) ? kFullMean1 : kFullMean0;
     const bool fullBounds = (OPTI_MODEL_SEL == 1) ? kFullBounds1 : kFullBounds0;
-    float4 tapsD0 =
-        float4(s_luma[s.y - 2][s.x - 2], s_luma[s.y - 2][s.x - 1], s_luma[s.y - 2][s.x + 1], s_luma[s.y - 2][s.x + 2]);
-    float4 tapsD1 =
-        float4(s_luma[s.y - 1][s.x - 2], s_luma[s.y - 1][s.x + 2], s_luma[s.y + 1][s.x - 2], s_luma[s.y + 1][s.x + 2]);
-    float4 tapsD2 =
-        float4(s_luma[s.y + 2][s.x - 2], s_luma[s.y + 2][s.x - 1], s_luma[s.y + 2][s.x + 1], s_luma[s.y + 2][s.x + 2]);
+    float4 tapsD0 = float4(S_LUMA(-2, -2), S_LUMA(-2, -1), S_LUMA(-2, 1), S_LUMA(-2, 2));
+    float4 tapsD1 = float4(S_LUMA(-1, -2), S_LUMA(-1, 2), S_LUMA(1, -2), S_LUMA(1, 2));
+    float4 tapsD2 = float4(S_LUMA(2, -2), S_LUMA(2, -1), S_LUMA(2, 1), S_LUMA(2, 2));
 
     if (fullBounds)
     {
@@ -938,22 +956,31 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
     }
 #endif
 
-    // An Inf / NaN would poison the whole neighbourhood, leave the pixel as it is
-    if (!IsFinite(finiteCheck))
-    {
-        WritePassthroughDeferred(p, c, source.a);
-        return;
-    }
-
     // Negative luma (wide gamut / scRGB) was clamped to 0 at the tile load (TileLuma)
-    float meanClamped = max(mean, kEps);
-    float range = mx - mn;
+    const bool nonFinite = !IsFinite(finiteCheck);
+    const float meanClamped = max(mean, kEps);
+    const float range = mx - mn;
 
-    // Flat skip: keeps flat areas bit exact and skips both the inv division and Motion.Load
-    bool flat = range < kFlatT * meanClamped;
+    // Flat / non-finite skip: keeps flat areas bit exact and avoids Motion.Load, inv division, and the network
+    // Unified early-out also avoids duplicating ComputeAdaptiveSharpness in DXIL/DXBC and drops flat live range
+    const bool flat = range < kFlatT * meanClamped;
 
-    [branch] if (flat && ViewMode == 0)
+    [branch] if (nonFinite || flat)
     {
+        if (!nonFinite && ViewMode != 0)
+        {
+            if (ViewMode == 1)
+            {
+                Dest[p] = float4(0.5, 0.5, 0.5, source.a);
+                return;
+            }
+            if (ViewMode == 2)
+            {
+                Dest[p] = float4(0.0, 0.0, 0.0, source.a);
+                return;
+            }
+        }
+
         WritePassthroughDeferred(p, c, source.a);
         return;
     }
@@ -968,7 +995,8 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
     }
 
     float inv = 1.0 / meanClamped;
-    float negCInv = -lumaC * inv;
+    float cNorm = lumaC * inv;
+    float negCInv = -cNorm;
     float4 inv4 = (float4) inv;
     float4 negCInv4 = (float4) negCInv;
 
@@ -981,21 +1009,45 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
     min16float4 d3 = (min16float4) mad(tapsD0, inv4, negCInv4);
     min16float4 d4 = (min16float4) mad(tapsD1, inv4, negCInv4);
     min16float4 d5 = (min16float4) mad(tapsD2, inv4, negCInv4);
+
+    // Evaluate TextureLite before RunNet so d0..d5 (24 values) don't stay live across the entire MLP
+    float texMult = 1.0;
+    [branch] if (TextureStrength > 0.0 && ViewMode == 0)
+    {
+        float lo13 = mad(mn, inv, negCInv);
+        float hi13 = mad(mx, inv, negCInv);
+        if (!wideBounds)
+        {
+            lo13 = min(lo13, (float) min(min(d2.x, d2.y), min(d2.z, d2.w)));
+            hi13 = max(hi13, (float) max(max(d2.x, d2.y), max(d2.z, d2.w)));
+        }
+        texMult = TextureLite(d0, d1, d2, d3, d4, d5, cNorm, lo13, hi13, mad(sum, inv * (1.0 / 9.0), negCInv));
+    }
+
+    // Texture-only mode or MAS-zeroed pixel: skip the MLP, contrast limiters, and luma ratio blend
+    [branch] if (intensity <= 0.0 && ViewMode == 0)
+    {
+        WritePassthrough(p, c * texMult, source.a, intensity);
+        return;
+    }
+
 #if OPTI_DIAG_NONET // timing diagnostic only: everything but the network (features still used, so they are kept)
     float r = 1e-30 * dot((float4) (d0 + d1 + d2 + d3 + d4 + d5), 1.0);
 #elif OPTI_SPARSE
-    float r = RunNetSparse(d0, d1, d2, d3, d4, d5, s, p, groupOrigin, lumaC, inv);
+    float r = RunNetSparse(d0, d1, d2, d3, d4, d5, int2(GTid.xy) + BORDER, p, groupOrigin, lumaC, inv);
 #else
     float r = RunNet(d0, d1, d2, d3, d4, d5);
 #endif
 #elif OPTI_WIDE
     min16float4 d2 = (min16float4) mad(tapsW, inv4, negCInv4);
+    float texMult = 1.0;
 #if OPTI_DIAG_NONET
     float r = 1e-30 * dot((float4) (d0 + d1 + d2), 1.0);
 #else
     float r = RunNet(d0, d1, d2);
 #endif
 #else
+    float texMult = 1.0;
 #if OPTI_DIAG_NONET
     float r = 1e-30 * dot((float4) (d0 + d1), 1.0);
 #else
@@ -1048,24 +1100,25 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
 
     // Clamp to the neighbourhood range, overshoot K per model (0: none beyond the [min, max])
     float spread = ClampK() * range;
-    // ClampLowRel(): below the min only K x min(range, min), no dark rings next to bright objects
-    float spreadLo = ClampLowRel() ? ClampK() * min(range, mn) : spread;
-    // LowP() > 0: contrast-aware undershoot, x (min / max) ** LowP(): avoid SFU pow() for LowP == 4
-    float lp = LowP();
-    if (lp == 4.0)
+    lumaOut = min(lumaOut, mx + spread);
+    [branch] if (lumaOut < mn)
     {
-        float lr = mn / max(mx, kEps);
-        float lr2 = lr * lr;
-        spreadLo *= lr2 * lr2;
+        // ClampLowRel(): below the min only K x min(range, min), no dark rings next to bright objects
+        float spreadLo = ClampLowRel() ? ClampK() * min(range, mn) : spread;
+        // LowP() > 0: contrast-aware undershoot, x (min / max) ** LowP(): avoid SFU pow() for LowP == 4
+        float lp = LowP();
+        if (lp == 4.0)
+        {
+            float lr = mn / max(mx, kEps);
+            float lr2 = lr * lr;
+            spreadLo *= lr2 * lr2;
+        }
+        else if (lp > 0.0)
+        {
+            spreadLo *= pow(mn / max(mx, kEps), lp);
+        }
+        lumaOut = max(lumaOut, mn - spreadLo);
     }
-    else if (lp > 0.0)
-    {
-        spreadLo *= pow(mn / max(mx, kEps), lp);
-    }
-    lumaOut = clamp(lumaOut, mn - spreadLo, mx + spread);
-
-    if (flat)
-        lumaOut = lumaC;
 
     [branch] if (ViewMode != 0)
     {
@@ -1088,18 +1141,19 @@ float TextureLite(min16float4 d0, min16float4 d1, min16float4 d2, min16float4 d3
 
     // Colour: scale rgb by the luma ratio (keeps hue). Near black, or where luma is ~0 next to a large channel (wide
     // gamut), add the luma change instead, blended over kRatioT .. 2 * kRatioT of the largest channel. The blend
-    // weight is > 0 only where lumaC > kEps, so the ratio there divides by lumaC itself
+    // weight is > 0 only where lumaC > kEps, so lerp(c + delta, c * (lumaOut / lumaC), w) == mad(c, 1 + w*delta/lumaC,
+    // (1-w)*delta)
     float3 absC = abs(c);
     float maxC = max(absC.r, max(absC.g, absC.b));
     float ratioWeight = saturate(lumaC / max(kRatioT * maxC, kEps) - 1.0);
-    float3 added = c + (lumaOut - lumaC);
-    float3 scaled = c * (lumaOut / max(lumaC, kEps));
+    float delta = lumaOut - lumaC;
+    float scale = mad(ratioWeight, delta / max(lumaC, kEps), 1.0);
+    float bias = (1.0 - ratioWeight) * delta;
 
     // Nothing goes below the input's own negative (wide gamut) values, or below 0 for the rest
-    float3 outColor = max(lerp(added, scaled, ratioWeight), min(c, 0.0));
+    float3 outColor = max(mad(c, scale, bias), min(c, 0.0));
 
-    if (TextureStrength > 0.0)
-        outColor *= TextureLite(d0, d1, d2, d3, d4, d5, lumaC * inv);
+    outColor *= texMult;
 
     if (Debug > 0 && DynamicSharpenEnabled > 0)
         outColor = ApplyMasDebugTint(outColor, Sharpness, intensity);

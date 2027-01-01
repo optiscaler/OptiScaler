@@ -30,16 +30,6 @@ int RCAS_Common::OptiModelSetting()
     return std::clamp(Config::Instance()->OptiSharpenModel.value_or_default(), 0, (int) OptiVariant::Count - 1);
 }
 
-bool RCAS_Common::TextureBoostActive()
-{
-    auto config = Config::Instance();
-
-    // RcasEnabled false is "Upscaler's default", unset is the shader for XeSS and DLSS
-    return config->RcasEnabled.value_or(true) &&
-           config->SharpnessShader.value_or_default() == SharpenShader::OptiSharpen &&
-           config->OptiSharpenTexture.value_or_default() > 0.0f;
-}
-
 #ifdef OPTI_LIMITER_TEST
 bool RCAS_Common::LimiterTestActive()
 {

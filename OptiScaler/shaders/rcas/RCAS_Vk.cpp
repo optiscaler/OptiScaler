@@ -8,11 +8,41 @@
 
 #include "precompile/baba_neural_sharpen_Shader_Vk.h"
 #include "precompile/opti_sharpen_fp16p_crisp_Shader_Vk.h"
+#include "precompile/opti_sharpen_fp16p_crisp_Shader_Vk_Fp16.h"
 #include "precompile/opti_sharpen_fp16p_natural_Shader_Vk.h"
+#include "precompile/opti_sharpen_fp16p_natural_Shader_Vk_Fp16.h"
 #include "precompile/opti_sharpen_fp16p_b50_Shader_Vk.h"
+#include "precompile/opti_sharpen_fp16p_b50_Shader_Vk_Fp16.h"
 #ifdef OPTI_LIMITER_TEST
 #include "precompile/opti_sharpen_fp16p_b50_limiters_Shader_Vk.h"
 #endif
+
+static bool SupportsVulkanShaderFloat16(VkPhysicalDevice physicalDevice)
+{
+    if (physicalDevice == VK_NULL_HANDLE)
+        return false;
+
+    VkPhysicalDeviceProperties props {};
+    vkGetPhysicalDeviceProperties(physicalDevice, &props);
+    if (props.apiVersion < VK_API_VERSION_1_1)
+        return false;
+
+    auto vulkanModule = GetModuleHandleA("vulkan-1.dll");
+    if (vulkanModule == nullptr)
+        return false;
+
+    auto getFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+        GetProcAddress(vulkanModule, "vkGetPhysicalDeviceFeatures2"));
+    if (getFeatures2 == nullptr)
+        return false;
+
+    VkPhysicalDeviceShaderFloat16Int8Features f16Features {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES
+    };
+    VkPhysicalDeviceFeatures2 features2 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f16Features };
+    getFeatures2(physicalDevice, &features2);
+    return f16Features.shaderFloat16 == VK_TRUE;
+}
 
 RCAS_Vk::RCAS_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevice InPhysicalDevice)
     : Shader_Vk(InName, InDevice, InPhysicalDevice)
@@ -246,25 +276,41 @@ bool RCAS_Vk::EnsureOptiPipeline(OptiVariant InVariant)
         return false;
 
     std::vector<char> code;
+    std::vector<char> codeFp16;
 
-    auto assign = [&code](const auto& spv) { code.assign(spv, spv + sizeof(spv)); };
+    auto assign = [](std::vector<char>& dst, const auto& spv) { dst.assign(spv, spv + sizeof(spv)); };
 
-    // Vulkan runs the fp16 packed shaders
+    // Vulkan runs the fp16 packed shaders (native OpTypeFloat 16 when supported, cs_6_0 RelaxedPrecision fallback)
     switch (InVariant)
     {
     case OptiVariant::Natural:
-        assign(opti_sharpen_fp16p_natural_spv);
+        assign(code, opti_sharpen_fp16p_natural_spv);
+        assign(codeFp16, opti_sharpen_fp16p_natural_fp16_spv);
         break;
     case OptiVariant::B50:
 #ifdef OPTI_LIMITER_TEST
-        assign(opti_sharpen_fp16p_b50_limiters_spv);
+        assign(code, opti_sharpen_fp16p_b50_limiters_spv);
 #else
-        assign(opti_sharpen_fp16p_b50_spv);
+        assign(code, opti_sharpen_fp16p_b50_spv);
+        assign(codeFp16, opti_sharpen_fp16p_b50_fp16_spv);
 #endif
         break;
     default:
-        assign(opti_sharpen_fp16p_crisp_spv);
+        assign(code, opti_sharpen_fp16p_crisp_spv);
+        assign(codeFp16, opti_sharpen_fp16p_crisp_fp16_spv);
         break;
+    }
+
+    if (!codeFp16.empty() && SupportsVulkanShaderFloat16(_physicalDevice))
+    {
+        LOG_INFO("[{0}] Creating OptiSharpen ({1}) pipeline (native FP16)", _name, OptiVariantName(InVariant));
+
+        if (CreateComputePipeline(_device, _pipelineLayout, &pipeline, codeFp16))
+            return true;
+
+        LOG_WARN("[{0}] Failed to create native FP16 pipeline for OptiSharpen ({1}), falling back to RelaxedPrecision",
+                 _name, OptiVariantName(InVariant));
+        pipeline = VK_NULL_HANDLE;
     }
 
     LOG_INFO("[{0}] Creating OptiSharpen ({1}) pipeline", _name, OptiVariantName(InVariant));

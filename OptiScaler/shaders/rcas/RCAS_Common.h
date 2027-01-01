@@ -45,9 +45,6 @@ class RCAS_Common
     // The OptiSharpenModel setting, 0 - 2
     static int OptiModelSetting();
 
-    // OptiSharpen's texture boost is on, it works without sharpness too
-    static bool TextureBoostActive();
-
     static const char* OptiVariantName(OptiVariant InVariant);
     // The preset of the variant's shader (OPTI_MODEL): Crisp (D10 export) and B50-E1 (nv4p2_e1 export) are Model 1
     static constexpr int OptiModel(OptiVariant InVariant)

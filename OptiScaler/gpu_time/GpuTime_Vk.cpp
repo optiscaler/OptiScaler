@@ -74,7 +74,8 @@ void GpuTime_Vk::Start(VkCommandBuffer cmdBuffer)
     }
 
     vkCmdResetQueryPool(cmdBuffer, _queryPool, _currentFrameIndex * 2, 2);
-    vkCmdWriteTimestamp(cmdBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, _queryPool, _currentFrameIndex * 2);
+    // BOTTOM_OF_PIPE matches D3D12 EndQuery(TIMESTAMP) so preceding work / layout barriers aren't counted
+    vkCmdWriteTimestamp(cmdBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _queryPool, _currentFrameIndex * 2);
 }
 
 void GpuTime_Vk::End(VkCommandBuffer cmdBuffer)

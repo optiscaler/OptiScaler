@@ -8271,9 +8271,17 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
         // Only show MAS and Advanced parameters if a custom sharpness mode is active
         if (selectedMode != 0)
         {
+            const bool masEnabled = config->MotionSharpnessEnabled.value_or_default();
+            const bool masPositive = masEnabled && config->MotionSharpness.value_or_default() > 0.0f;
+            bool sharpnessActive = featuresCurrentSharpness > 0.0f || masPositive;
+#ifdef OPTI_LIMITER_TEST
+            if (RCAS_Common::LimiterTestActive())
+                sharpnessActive = true;
+#endif
+
             ImGui::Spacing();
 
-            if (bool overrideMotionSharpness = config->MotionSharpnessEnabled.value_or_default();
+            if (bool overrideMotionSharpness = masEnabled;
                 ImGui::Checkbox("Enable Motion Adaptive Sharpness", &overrideMotionSharpness))
                 config->MotionSharpnessEnabled = overrideMotionSharpness;
             ShowTooltip("Enables sharpness adjustments according to the motion");
@@ -8295,14 +8303,18 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                             "Off when not set, games that report SDR can still send HDR color");
             };
 
+            ImGui::BeginDisabled(!sharpnessActive);
+
             if (Config::Instance()->SharpnessShader.value_or_default() == SharpenShader::BabaNeural)
             {
+                ImGui::BeginDisabled(!masEnabled);
                 if (bool overrideMSDebug = config->MotionSharpnessDebug.value_or_default();
                     ImGui::Checkbox("MAS Debug", &overrideMSDebug))
                     config->MotionSharpnessDebug = overrideMSDebug;
 
                 ShowTooltip("Areas that are more red will have more sharpness applied\n"
                             "Green areas will get reduced sharpness");
+                ImGui::EndDisabled();
 
                 if (auto ch = ScopedCollapsingHeader("Neural Sharpening Parameters"); ch.IsHeaderOpen())
                 {
@@ -8350,12 +8362,14 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
             }
             else if (Config::Instance()->SharpnessShader.value_or_default() == SharpenShader::OptiSharpen)
             {
+                ImGui::BeginDisabled(!masEnabled);
                 if (bool overrideMSDebug = config->MotionSharpnessDebug.value_or_default();
                     ImGui::Checkbox("MAS Debug", &overrideMSDebug))
                     config->MotionSharpnessDebug = overrideMSDebug;
 
                 ShowTooltip("Areas that are more red will have more sharpness applied\n"
                             "Green areas will get reduced sharpness");
+                ImGui::EndDisabled();
 
                 const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50" };
                 int optiModel =
@@ -8399,8 +8413,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                 ImGui::TextUnformatted("Texture Strength");
                 ImGui::EndGroup();
 
-                ShowTooltip("Brings out fine texture on top of the sharpening.\n"
-                            "Doesn't depend on Strength, it also works when that's 0.\n\n"
+                ShowTooltip("Brings out fine texture on top of the sharpening.\n\n"
                             "0 is off, 1.5 is light, 2.9 is strong.");
 #endif
 
@@ -8546,6 +8559,8 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
 
                 ImGui::EndDisabled();
             }
+
+            ImGui::EndDisabled();
 
             ImGui::Spacing();
 
