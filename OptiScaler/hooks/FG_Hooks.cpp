@@ -1170,6 +1170,28 @@ HRESULT FGHooks::hkGetFullscreenState(IDXGISwapChain* This, BOOL* pFullscreen, I
     return result;
 }
 
+static void ResolveDlssgResizeSize(IDXGISwapChain* swapchain, UINT& width, UINT& height)
+{
+    const auto& state = State::Instance();
+    if ((width != 0 && height != 0) || state.activeFgOutput != FGOutput::DLSSG || state.currentFGSwapchain != swapchain)
+        return;
+
+    // DXGI takes zero dimensions from the window, Streamline builds its proxy backbuffers from the arguments
+    DXGI_SWAP_CHAIN_DESC desc {};
+    if (swapchain->GetDesc(&desc) != S_OK || !desc.Windowed || desc.OutputWindow == nullptr)
+        return;
+
+    // A minimized window has no client area, the buffers keep their size until it's restored
+    RECT client {};
+    const bool hasArea = !IsIconic(desc.OutputWindow) && GetClientRect(desc.OutputWindow, &client) &&
+                         client.right > client.left && client.bottom > client.top;
+
+    if (width == 0)
+        width = hasArea ? static_cast<UINT>(client.right - client.left) : desc.BufferDesc.Width;
+    if (height == 0)
+        height = hasArea ? static_cast<UINT>(client.bottom - client.top) : desc.BufferDesc.Height;
+}
+
 HRESULT FGHooks::hkResizeBuffers(IDXGISwapChain* This, UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat,
                                  UINT SwapChainFlags)
 {
@@ -1225,6 +1247,8 @@ HRESULT FGHooks::hkResizeBuffers(IDXGISwapChain* This, UINT BufferCount, UINT Wi
         LOG_DEBUG("Keeping DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING for DLSSG");
         SwapChainFlags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     }
+
+    ResolveDlssgResizeSize(This, Width, Height);
 
     LOG_DEBUG("BufferCount: {}, Width: {}, Height: {}, NewFormat:{}, SwapChainFlags: {:X}", BufferCount, Width, Height,
               (UINT) NewFormat, SwapChainFlags);
@@ -1427,6 +1451,8 @@ HRESULT FGHooks::hkResizeBuffers1(IDXGISwapChain3* This, UINT BufferCount, UINT 
         LOG_DEBUG("Keeping DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING for DLSSG");
         SwapChainFlags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     }
+
+    ResolveDlssgResizeSize(This, Width, Height);
 
     LOG_DEBUG("BufferCount: {}, Width: {}, Height: {}, NewFormat:{}, SwapChainFlags: {:X}, Caller: {}", BufferCount,
               Width, Height, (UINT) Format, SwapChainFlags, Util::WhoIsTheCaller(_ReturnAddress()));
