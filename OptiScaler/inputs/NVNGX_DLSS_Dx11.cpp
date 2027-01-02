@@ -306,6 +306,9 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_Shutdown()
     if (!_clients.Remove(_ReturnAddress()))
         return NVSDK_NGX_Result_Success;
 
+    // Before NGX and the device are gone
+    FeatureProvider_Dx11::ReleaseReplaced(true);
+
     shutdown = true;
 
     if (const auto dlssFeature = dynamic_cast<DLSSFeatureDx11*>(State::Instance().currentFeature))
@@ -334,6 +337,9 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_Shutdown1(ID3D11Device* InDevice)
 {
     if (!_clients.Remove(_ReturnAddress()))
         return NVSDK_NGX_Result_Success;
+
+    // Before NGX and the device are gone
+    FeatureProvider_Dx11::ReleaseReplaced(true);
 
     shutdown = true;
 
@@ -657,6 +663,10 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_ReleaseFeature(NVSDK_NGX_Handle* 
         }
     }
 
+    // The game might not evaluate again, also when it releases in the middle of a change
+    if (!shutdown)
+        FeatureProvider_Dx11::ReleaseReplaced(true);
+
     return NVSDK_NGX_Result_Success;
 }
 
@@ -732,6 +742,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_EvaluateFeature(ID3D11DeviceConte
             return NVSDK_NGX_Result_FAIL_FeatureNotFound;
         }
     }
+
+    FeatureProvider_Dx11::ReleaseReplaced();
 
     evalCounter++;
     if (Config::Instance()->SkipFirstFrames.has_value() && evalCounter < Config::Instance()->SkipFirstFrames.value())

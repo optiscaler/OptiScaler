@@ -135,6 +135,52 @@ bool FeatureProvider_Dx11::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NG
     return loaded;
 }
 
+// Raw pointers, nothing should be destroyed when the dll is unloaded
+struct ReplacedFeature
+{
+    IFeature_Dx11* feature;
+    std::chrono::steady_clock::time_point time;
+};
+
+static std::mutex replacedMutex;
+static std::vector<ReplacedFeature> replacedFeatures;
+
+void FeatureProvider_Dx11::ReleaseReplaced(bool all)
+{
+    if (State::Instance().isShuttingDown)
+        return;
+
+    std::vector<ReplacedFeature> ready;
+
+    {
+        std::lock_guard lock(replacedMutex);
+
+        const auto now = std::chrono::steady_clock::now();
+
+        std::erase_if(replacedFeatures,
+                      [&](const ReplacedFeature& replaced)
+                      {
+                          if (!all && now - replaced.time < std::chrono::seconds(2))
+                              return false;
+
+                          ready.push_back(replaced);
+                          return true;
+                      });
+    }
+
+    if (ready.empty())
+        return;
+
+    if (all)
+        std::this_thread::sleep_until(ready.back().time + std::chrono::milliseconds(500));
+
+    for (const auto& replaced : ready)
+    {
+        LOG_DEBUG("Destroying the replaced upscaler");
+        delete replaced.feature;
+    }
+}
+
 bool FeatureProvider_Dx11::ChangeFeature(Upscaler upscaler, ID3D11Device* device, ID3D11DeviceContext* devContext,
                                          UINT handleId, NVSDK_NGX_Parameter* parameters,
                                          ContextData<IFeature_Dx11>* contextData)
@@ -185,7 +231,9 @@ bool FeatureProvider_Dx11::ChangeFeature(Upscaler upscaler, ID3D11Device* device
             State::Instance().currentFeature = nullptr;
 
             UpscalerInstances::Remove(contextData->feature.get());
-            Util::DelayedDestroy(std::move(contextData->feature));
+
+            std::lock_guard lock(replacedMutex);
+            replacedFeatures.push_back({ contextData->feature.release(), std::chrono::steady_clock::now() });
         }
         else
         {
