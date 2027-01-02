@@ -48,6 +48,23 @@ template <typename Fn, typename... Args> static xell_result_t CallReal(Fn real, 
     return real != nullptr ? real(args...) : XELL_RESULT_ERROR_NOT_IMPLEMENTED;
 }
 
+// xellSetDisplayInfo's argument, not in XeLL's headers: libxess_fg 1.3 fills it, libxell 1.3 reads it. XeLL takes at
+// most one present mode.
+struct XeLLDisplayInfo
+{
+    uint32_t version; // 1
+    uint32_t syncInterval;
+    uint64_t refreshPeriodNs;
+    uint64_t vrrMinIntervalNs;
+    uint64_t vrrMaxIntervalNs;
+    uint32_t vrrVsync;
+    uint32_t vrrTearing;
+    uint32_t fixedVsync;
+    uint32_t fixedTearing;
+};
+
+static_assert(sizeof(XeLLDisplayInfo) == 48);
+
 bool InputXeLL::CreateReal(xell_input_handle_t context)
 {
     if (context->real != nullptr)
@@ -477,13 +494,38 @@ xell_result_t InputXeLL::SetDisplayInfo(xell_input_handle_t context, void* displ
 
     return context->real ? CallReal(XeLLProxy::RealSetDisplayInfo(), context->real, displayInfo) : XELL_RESULT_SUCCESS;
 }
-xell_result_t InputXeLL::SetFgEnabled(xell_input_handle_t context, uint32_t enabled, uint32_t frameId)
+xell_result_t InputXeLL::SetVsyncOffDisplayInfo(xell_input_handle_t context)
+{
+    if (!context || !context->real)
+        return XELL_RESULT_ERROR_INVALID_CONTEXT;
+
+    // The argument's layout is libxell 1.3's
+    auto version = XeLLProxy::Version();
+
+    if (version.major != 1 || version.minor < 3)
+        return XELL_RESULT_ERROR_NOT_IMPLEMENTED;
+
+    XeLLDisplayInfo info {};
+    info.version = 1;
+    info.fixedTearing = 1;
+
+    return CallReal(XeLLProxy::RealSetDisplayInfo(), context->real, (void*) &info);
+}
+xell_result_t InputXeLL::SetFgEnabled(xell_input_handle_t context, uint32_t enabled, uint32_t maxGeneratedFramesCount)
 {
     if (!context)
         return XELL_RESULT_ERROR_INVALID_CONTEXT;
 
-    return context->real ? CallReal(XeLLProxy::RealSetFgEnabled(), context->real, enabled, frameId)
+    return context->real ? CallReal(XeLLProxy::RealSetFgEnabled(), context->real, enabled, maxGeneratedFramesCount)
                          : XELL_RESULT_SUCCESS;
+}
+
+xell_result_t InputXeLL::AddFgMarker(xell_input_handle_t context, uint32_t frame_id, uint32_t marker)
+{
+    if (!context || !context->real)
+        return XELL_RESULT_ERROR_INVALID_CONTEXT;
+
+    return XeLLProxy::RealAddMarkerData()(context->real, frame_id, (xell_latency_marker_type_t) marker);
 }
 
 xell_result_t InputXeLL::SetGeneratedFramesCount(xell_input_handle_t context, uint32_t frameId, uint32_t framesCount)

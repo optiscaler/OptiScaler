@@ -2,6 +2,7 @@
 
 #include "low_latency_tech.h"
 
+#include <atomic>
 #include <xell_d3d12.h>
 #include "low_latency/input/input_xell.h"
 #include <proxies/XeLL_Proxy.h>
@@ -39,6 +40,26 @@ class XeLL : public LowLatencyTech
     uint32_t flush_without_sleep_streak = 0;
     bool defer_rendersubmit_until_sleep = false;
 
+    // libxell takes 0 to 3 generated frames
+    static constexpr uint32_t max_fg_frames = 3;
+
+    // What report_frame_generation last told XeLL. The present and the game's marker threads both get there. XeLL keeps
+    // using the queue, it stays referenced until XeLL lets go.
+    std::mutex fg_report_mutex;
+    ID3D12CommandQueue* app_queue = nullptr;
+    bool app_queue_sent = false;          // XeLL still uses app_queue, as far as known
+    std::atomic_bool fg_reported = false; // XeLL took it and counts the generated frames
+    std::atomic_bool fg_refused = false;  // It didn't, until the next queue
+    uint32_t fg_reported_frames = 0;
+    uint32_t fg_count_failures = 0;
+    bool queue_refused_logged = false;
+
+    // How much it slept for the reported frame generation, for the log
+    double reported_sleep_ms = 0.0;
+    uint32_t reported_sleeps = 0;
+    uint32_t reported_slept = 0;
+    uint32_t reported_sleep_logs = 0;
+
     decltype(&xellDestroyContext) o_xellDestroyContext = nullptr;
     decltype(&xellSetSleepMode) o_xellSetSleepMode = nullptr;
     decltype(&xellGetSleepMode) o_xellGetSleepMode = nullptr;
@@ -54,6 +75,9 @@ class XeLL : public LowLatencyTech
     void note_sleep_in_rendersubmit();
     void flush_deferred_rendersubmit_same_thread();
     void finish_rendersubmit(uint32_t frame_id);
+
+    // With fg_report_mutex held
+    void tell_frame_generation(ID3D12CommandQueue* gameQueue, bool enabled, uint32_t generatedFrames);
 
   public:
     XeLL() : LowLatencyTech()
@@ -101,4 +125,29 @@ class XeLL : public LowLatencyTech
     xell_result_t xellGetFramesReports(xell_frame_report_t* outdata) const;
 
     void set_markers_only(bool value) { markers_only = value; }
+
+    // XeLL on every GPU but Intel's only sleeps for XeFG: it times the GPU on XeFG's queue, its algorithm needs the
+    // present mode and that frame generation runs. Frame generation other than XeFG tells it the same here, before the
+    // game's present.
+    void report_frame_generation(ID3D12CommandQueue* gameQueue, bool enabled, uint32_t generatedFrames);
+
+    // Whether XeLL took the frame generation, its FPS limit then counts the generated frames itself
+    bool follows_frame_generation() const { return fg_reported; }
+
+    // Whether it can take that many generated frames, it's told frame generation is off with more
+    bool can_follow_frame_generation(uint32_t generatedFrames) const
+    {
+        return !fg_refused && generatedFrames <= max_fg_frames;
+    }
+
+    // DLSSG is gone: nothing says so when the game's own stops or the FG output changes, XeLL would keep counting its
+    // generated frames in the FPS limit
+    void stop_frame_generation();
+
+    // A XeFG tells this context about its own frames now, only forget what was sent
+    void forget_frame_generation();
+
+    // Around the game's present, as XeFG's proxy swapchain: the frame's generated frame count and the markers XeFG
+    // sends around its work. The last one is what XeLL times the end of the frame's GPU work with.
+    void report_present(uint64_t frame_id, uint32_t generatedFrames, bool presented);
 };
