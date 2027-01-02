@@ -104,7 +104,7 @@ class XeFGInputs
                                                         xefg_swapchain_present_status_t* status);
     static xefg_swapchain_result_t Destroy(xefg_swapchain_handle_t);
 
-    // The game's own XeFG without the XeFG input
+    // The game's own XeFG running for real
     static xefg_swapchain_result_t GameSetLatencyReduction(xefg_swapchain_handle_t hSwapChain, void* hXeLLContext);
     static xefg_swapchain_result_t GameSetEnabled(xefg_swapchain_handle_t hSwapChain, uint32_t enable);
 
@@ -138,7 +138,8 @@ class XeFGInputs
         { "xefgSwapChainEnableDebugFeature", (PVOID) &Ok },
     };
 
-    // The game's own XeFG without the XeFG input, only for its XeLL (the XeFG passthrough knows it from the start)
+    // The game's own XeFG runs for real when no FG output answers for it (EmulatesGameXeFG), only its XeLL is hooked
+    // (the XeFG passthrough knows it from the start)
     inline static HookEntry _nativeHooks[] = {
         { "xefgSwapChainSetLatencyReduction", (PVOID) &GameSetLatencyReduction },
         { "xefgSwapChainSetEnabled", (PVOID) &GameSetEnabled },
