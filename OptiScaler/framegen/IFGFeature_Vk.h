@@ -16,8 +16,11 @@ struct VkFGResource
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     uint32_t imageWidth = 0; // Whole image
     uint32_t imageHeight = 0;
-    uint32_t width = 0; // Used area
+    uint32_t left = 0; // Used area
+    uint32_t top = 0;
+    uint32_t width = 0;
     uint32_t height = 0;
+    std::optional<FG_DistortionFormat> distortion;
     VkCommandBuffer cmdBuffer = VK_NULL_HANDLE;
     FG_ResourceValidity validity = FG_ResourceValidity::ValidNow;
     int frameIndex = -1;
@@ -50,6 +53,8 @@ class IFGFeature_Vk : public virtual IFGFeature
     std::vector<VkDeviceQueueCreateInfo> _queueCreateInfos;
     std::vector<std::vector<float>> _queuePriorities;
 
+    void DestroyCopies();
+
     // Flips the copied depth or velocity of Unity games into a storage image, points the resource to it
     bool FlipResource(VkCommandBuffer cmdBuffer, VkFGResource& resource, int fIndex);
 
@@ -71,8 +76,9 @@ class IFGFeature_Vk : public virtual IFGFeature
     VkQueue _gameQueue = VK_NULL_HANDLE;
     uint32_t _gameQueueFamily = UINT32_MAX;
 
-    // Layout the output wants its own copies of Depth, Velocity and HudlessColor left in, VK_IMAGE_LAYOUT_UNDEFINED
-    // keeps the one the copy ended in. The game's own images always stay in the game's layout.
+    // Layout the output wants its own copies of Depth, Velocity, HudlessColor and Distortion left in,
+    // VK_IMAGE_LAYOUT_UNDEFINED keeps the one the copy ended in. The game's own images always stay in the game's
+    // layout.
     virtual VkImageLayout InputCopyLayout() const { return VK_IMAGE_LAYOUT_UNDEFINED; }
 
     // The swapchain handle the game got from the output
@@ -109,9 +115,19 @@ class IFGFeature_Vk : public virtual IFGFeature
     bool CreateCopy(ImageCopy& copy, FG_ResourceType type, VkFormat format, uint32_t width, uint32_t height,
                     VkImageUsageFlags usage);
 
+    // Part of an image to copy into one of another size, the rest of that is black. Color images only
+    struct CopyRegion
+    {
+        VkOffset2D source {};
+        VkOffset2D target {};
+        VkExtent2D size {};
+        VkExtent2D targetSize {};
+    };
+
     // Copies the resource into target in the given format, then points the resource to the copy.
     // Formats only differing in sRGB keep the stored values, others get blitted.
-    bool CopyImage(VkCommandBuffer cmdBuffer, VkFGResource& resource, ImageCopy& target, VkFormat format);
+    bool CopyImage(VkCommandBuffer cmdBuffer, VkFGResource& resource, ImageCopy& target, VkFormat format,
+                   const CopyRegion* region = nullptr);
 
     // Destroyed once in flight frames are done with it
     void DestroyCopy(ImageCopy& copy);
@@ -128,6 +144,11 @@ class IFGFeature_Vk : public virtual IFGFeature
     // Called around vkCreateDevice to add what the output needs, like the extra queues, to the game's device
     virtual void PrepareDevice(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo);
     virtual void OnDeviceCreated(VkDevice device);
+
+    // Called before the device is destroyed, objects created on it have to go. The output is kept for the next device
+    virtual void OnDeviceDestroyed();
+
+    VkDevice Device() const { return _device; }
 
     bool HasSwapchain() const { return _swapchain != VK_NULL_HANDLE; }
     VkFormat SwapchainFormat() const { return _swapchainFormat; }

@@ -36,21 +36,6 @@ bool Dx12Context::init(ID3D12Device* base_device)
         return false;
     }
 
-    D3D12_QUERY_HEAP_DESC heap_desc { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0 };
-
-    if (FAILED(device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&query_heap))))
-        return false;
-
-    for (auto& list : timestamp_command_list)
-    {
-        if (FAILED(device->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_FLAG_NONE,
-                                              IID_PPV_ARGS(&list))))
-            return false;
-    }
-
-    if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
-        return false;
-
     event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
     if (event == nullptr)
@@ -65,8 +50,8 @@ Dx12Context::~Dx12Context()
     // Waits for the submissions handed out, their lists and allocators are done with then
     worker.stop();
 
-    for (auto& list : timestamp_command_list)
-        release(list);
+    for (auto& [_, queue] : queues)
+        queue.release();
 
     for (auto allocator : command_allocators)
         allocator->Release();
@@ -74,12 +59,45 @@ Dx12Context::~Dx12Context()
     for (auto buffer : buffers)
         buffer->Release();
 
-    release(query_heap);
-    release(fence);
     release(device);
 
     if (event != nullptr)
         CloseHandle(event);
+}
+
+void Dx12Context::Queue::release()
+{
+    for (auto& list : timestamp_command_list)
+        lfx2::release(list);
+
+    lfx2::release(query_heap);
+    lfx2::release(fence);
+}
+
+Dx12Context::Queue* Dx12Context::get_queue(ID3D12CommandQueue* queue)
+{
+    if (auto it = queues.find(queue); it != queues.end())
+        return &it->second;
+
+    Queue created;
+    D3D12_QUERY_HEAP_DESC heap_desc { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0 };
+
+    bool success = SUCCEEDED(device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&created.query_heap))) &&
+                   SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&created.fence)));
+
+    for (auto& list : created.timestamp_command_list)
+    {
+        success = success && SUCCEEDED(device->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                                  D3D12_COMMAND_LIST_FLAG_NONE, IID_PPV_ARGS(&list)));
+    }
+
+    if (!success)
+    {
+        created.release();
+        return nullptr;
+    }
+
+    return &queues.emplace(queue, created).first->second;
 }
 
 bool Dx12Context::get_query(Query& query)
@@ -139,14 +157,16 @@ ID3D12CommandAllocator* Dx12Context::get_allocator()
     return allocator;
 }
 
-bool Dx12Context::build_timestamp_list(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator,
-                                       uint32_t heap_index, const Query& query)
+bool Dx12Context::build_timestamp_list(const Queue& queue, uint32_t index, ID3D12CommandAllocator* allocator,
+                                       const Query& query)
 {
+    auto list = queue.timestamp_command_list[index];
+
     if (FAILED(list->Reset(allocator, nullptr)))
         return false;
 
-    list->EndQuery(query_heap, D3D12_QUERY_TYPE_TIMESTAMP, heap_index);
-    list->ResolveQueryData(query_heap, D3D12_QUERY_TYPE_TIMESTAMP, heap_index, 1, query.buffer,
+    list->EndQuery(queue.query_heap, D3D12_QUERY_TYPE_TIMESTAMP, index);
+    list->ResolveQueryData(queue.query_heap, D3D12_QUERY_TYPE_TIMESTAMP, index, 1, query.buffer,
                            query.index * sizeof(uint64_t));
     return SUCCEEDED(list->Close());
 }
@@ -156,6 +176,11 @@ Dx12SubmitAux Dx12Context::before_submit(ID3D12CommandQueue* queue)
     std::scoped_lock lock(mutex);
 
     if (!has_current_frame)
+        return {};
+
+    auto timing = get_queue(queue);
+
+    if (timing == nullptr)
         return {};
 
     auto allocator = get_allocator();
@@ -170,7 +195,7 @@ Dx12SubmitAux Dx12Context::before_submit(ID3D12CommandQueue* queue)
     {
         Query query;
 
-        if (!get_query(query) || !build_timestamp_list(timestamp_command_list[0], allocator, 0, query))
+        if (!get_query(query) || !build_timestamp_list(*timing, 0, allocator, query))
         {
             command_allocators.push_back(allocator);
             return {};
@@ -180,7 +205,7 @@ Dx12SubmitAux Dx12Context::before_submit(ID3D12CommandQueue* queue)
         current_frame_begun = true;
     }
 
-    if (!get_query(end_query) || !build_timestamp_list(timestamp_command_list[1], allocator, 1, end_query))
+    if (!get_query(end_query) || !build_timestamp_list(*timing, 1, allocator, end_query))
     {
         // The frame's begin timestamp is lost then, as its end would be
         if (begin_query)
@@ -190,22 +215,22 @@ Dx12SubmitAux Dx12Context::before_submit(ID3D12CommandQueue* queue)
         return {};
     }
 
-    auto value = fence_value++;
+    auto value = timing->fence_value++;
 
     queue->AddRef();
-    worker.send(FenceWait { timestamp_now(), value, queue, allocator, begin_query, end_query });
+    worker.send(FenceWait { timestamp_now(), timing->fence, value, queue, allocator, begin_query, end_query });
 
     Dx12SubmitAux aux;
 
     if (begin_query)
     {
-        aux.execute_before = timestamp_command_list[0];
+        aux.execute_before = timing->timestamp_command_list[0];
         aux.execute_before->AddRef();
     }
 
-    aux.execute_after = timestamp_command_list[1];
+    aux.execute_after = timing->timestamp_command_list[1];
     aux.execute_after->AddRef();
-    aux.signal_fence = fence;
+    aux.signal_fence = timing->fence;
     aux.signal_fence->AddRef();
     aux.signal_fence_value = value;
     return aux;
@@ -264,7 +289,8 @@ void Dx12Context::process_fence_wait(FenceWait& job)
         query_staging.push_back(job.end_ts);
     };
 
-    if (FAILED(fence->SetEventOnCompletion(job.value, event)) || WaitForSingleObject(event, INFINITE) != WAIT_OBJECT_0)
+    if (FAILED(job.fence->SetEventOnCompletion(job.value, event)) ||
+        WaitForSingleObject(event, INFINITE) != WAIT_OBJECT_0)
     {
         give_back();
         return;

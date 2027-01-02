@@ -1,8 +1,44 @@
 #include "pch.h"
 #include "Streamline_Inputs.h"
 #include <Config.h>
+#include <framegen/CameraProjection.h>
+#include <hooks/Streamline_Hooks.h>
 #include <resource_tracking/ResTrack_dx12.h>
 #include <magic_enum.hpp>
+
+// Both outputs stay around when the game switches between DX12 and Vulkan
+static IFGFeature* CurrentOutput()
+{
+    auto& state = State::Instance();
+    const auto renderApi = StreamlineHooks::RenderApi();
+
+    if (renderApi == sl::RenderAPI::eVulkan)
+        return state.currentVkFG;
+
+    // Also the default of games that don't set it
+    if (renderApi != sl::RenderAPI::eCount && state.currentFG != nullptr)
+        return state.currentFG;
+
+    return state.CurrentFG();
+}
+
+static VkExtent2D BackbufferSize(const IFGFeature* fg)
+{
+    auto& state = State::Instance();
+
+    if (fg == state.currentVkFG)
+        return state.currentVkFG->SwapchainExtent();
+
+    return { state.currentSwapchainDesc.BufferDesc.Width, state.currentSwapchainDesc.BufferDesc.Height };
+}
+
+// The whole backbuffer until something tells where the image is, not what a frame before had
+static void ResetInterpolationArea(IFGFeature* fg, int frameIndex)
+{
+    const auto size = BackbufferSize(fg);
+    fg->SetInterpolationRect(size.width, size.height, frameIndex);
+    fg->SetInterpolationPos(0, 0, frameIndex);
+}
 
 void Sl_Inputs::CheckForFrame(IFGFeature* fg, uint32_t frameId)
 {
@@ -21,6 +57,7 @@ void Sl_Inputs::CheckForFrame(IFGFeature* fg, uint32_t frameId)
 
         fg->StartNewFrame();
         _currentIndex = fg->GetIndex();
+        ResetInterpolationArea(fg, _currentIndex);
         _currentFrameId++;
         _frameIdIndex[_currentIndex] = _currentFrameId;
     }
@@ -34,6 +71,7 @@ void Sl_Inputs::CheckForFrame(IFGFeature* fg, uint32_t frameId)
 
         fg->StartNewFrame();
         _currentIndex = fg->GetIndex();
+        ResetInterpolationArea(fg, _currentIndex);
         _currentFrameId = frameId;
         _frameIdIndex[_currentIndex] = _currentFrameId;
     }
@@ -53,7 +91,7 @@ int Sl_Inputs::IndexForFrameId(uint32_t frameId) const
 bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
 {
     auto& state = State::Instance();
-    auto fgOutput = state.CurrentFG();
+    auto fgOutput = CurrentOutput();
 
     if (fgOutput == nullptr)
         return false;
@@ -85,6 +123,24 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
     {
         auto config = Config::Instance();
 
+        // Known before the flags are set, the FG outputs take an infinite far plane as one of those
+        // The projection is what the game renders with, the separate values don't have to match it: Unreal's near and
+        // far are settings of its Streamline plugin (0.01 and 75000), and its FOV can be the horizontal one
+        CameraFrustum frustum { data.cameraNear, data.cameraFar, data.cameraFOV };
+        const bool fromProjection = data.orthographicProjection != sl::Boolean::eTrue &&
+                                    CameraProjection::GetFrustum(&data.cameraViewToClip, frustum);
+
+        // A CameraFar value of zero indicates an infinite far plane
+        if (frustum.nearPlane != 0.0f && frustum.farPlane == 0.0f)
+            frustum.farPlane = std::numeric_limits<float>::infinity();
+
+        if (!fromProjection)
+            CameraProjection::FixSeparateValues(frustum);
+
+        LOG_TRACE("Camera near: {}, far: {}, vertical FOV: {}, from the projection: {}, game sent: {}, {}, {}",
+                  frustum.nearPlane, frustum.farPlane, frustum.verticalFov, fromProjection, data.cameraNear,
+                  data.cameraFar, data.cameraFOV);
+
         // FG Evaluate part
         FG_Constants fgConstants {};
 
@@ -109,7 +165,7 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
         if (config->FGAsync.value_or_default())
             fgConstants.flags |= FG_Flags::Async;
 
-        if (infiniteDepth)
+        if (frustum.IsInfinite())
             fgConstants.flags |= FG_Flags::InfiniteDepth;
 
         if (config->FGXeFGDepthInverted.value_or_default() != (data.depthInverted == sl::Boolean::eTrue) ||
@@ -125,10 +181,10 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
             config->SaveXeFG();
         }
 
-        if (state.currentFG != nullptr)
-            state.currentFG->EvaluateState(state.currentD3D12Device, fgConstants);
-        else
+        if (fgOutput == state.currentVkFG)
             state.currentVkFG->EvaluateState(fgConstants);
+        else
+            state.currentFG->EvaluateState(state.currentD3D12Device, fgConstants);
 
         if (!config->IsFGEnabled())
         {
@@ -161,82 +217,13 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
         }
 
         // Frame data part
-        // Nukem's function, licensed under GPLv3
-        auto loadCameraMatrix = [&]()
-        {
-            if (data.orthographicProjection)
-                return false;
+        fgOutput->SetGameConstants(data);
 
-            float projMatrix[4][4];
-            memcpy(projMatrix, (void*) &data.cameraViewToClip, sizeof(projMatrix));
+        // Due to a bug in FSR's setupDeviceDepthToViewSpaceDepthParams function, CameraFar must always be greater than
+        // CameraNear, even when it isn't used
+        const float cameraFar = frustum.IsInfinite() ? frustum.nearPlane + 1.0f : frustum.farPlane;
 
-            // BUG: Various RTX Remix-based games pass in an identity matrix which is completely useless. No
-            // idea why.
-            const bool isEmptyOrIdentityMatrix = [&]()
-            {
-                float m[4][4] = {};
-                if (memcmp(projMatrix, m, sizeof(m)) == 0)
-                    return true;
-
-                m[0][0] = m[1][1] = m[2][2] = m[3][3] = 1.0f;
-                return memcmp(projMatrix, m, sizeof(m)) == 0;
-            }();
-
-            if (isEmptyOrIdentityMatrix)
-                return false;
-
-            // a 0 0 0
-            // 0 b 0 0
-            // 0 0 c e
-            // 0 0 d 0
-            const double b = projMatrix[1][1];
-            const double c = projMatrix[2][2];
-            const double d = projMatrix[3][2];
-            const double e = projMatrix[2][3];
-
-            if (e < 0.0)
-            {
-                data.cameraNear = static_cast<float>((c == 0.0) ? 0.0 : (d / c));
-                data.cameraFar = static_cast<float>(d / (c + 1.0));
-            }
-            else
-            {
-                data.cameraNear = static_cast<float>((c == 0.0) ? 0.0 : (-d / c));
-                data.cameraFar = static_cast<float>(-d / (c - 1.0));
-            }
-
-            if (data.depthInverted)
-                std::swap(data.cameraNear, data.cameraFar);
-
-            data.cameraFOV = static_cast<float>(2.0 * std::atan(1.0 / b));
-            return true;
-        };
-
-        static bool dontRecalc = false;
-
-        LOG_TRACE("Camera from SL pre recalc near: {}, far: {}", data.cameraNear, data.cameraFar);
-
-        // UE seems to not be passing the correct cameraViewToClip
-        // and we can't use it to calculate cameraNear and cameraFar.
-        if (engineType != sl::EngineType::eUnreal && !dontRecalc)
-            loadCameraMatrix();
-
-        // Workaround for more games with broken cameraViewToClip
-        if (!dontRecalc && (data.cameraNear < 0.0f || data.cameraFar < 0.0f))
-            dontRecalc = true;
-
-        infiniteDepth = false;
-        if (data.cameraNear != 0.0f && data.cameraFar == 0.0f)
-        {
-            // A CameraFar value of zero indicates an infinite far plane. Due to a bug in FSR's
-            // setupDeviceDepthToViewSpaceDepthParams function, CameraFar must always be greater than
-            // CameraNear when in use.
-
-            infiniteDepth = true;
-            data.cameraFar = data.cameraNear + 1.0f;
-        }
-
-        fgOutput->SetCameraValues(data.cameraNear, data.cameraFar, data.cameraFOV, data.cameraAspectRatio, 0.0f);
+        fgOutput->SetCameraValues(frustum.nearPlane, cameraFar, frustum.verticalFov, data.cameraAspectRatio, 0.0f);
 
         fgOutput->SetJitter(data.jitterOffset.x, data.jitterOffset.y);
 
@@ -249,7 +236,50 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
         else
             fgOutput->SetMVScale(data.mvecScale.x, data.mvecScale.y);
 
-        fgOutput->SetCameraData(reinterpret_cast<float*>(&data.cameraPos), reinterpret_cast<float*>(&data.cameraUp),
+        float cameraPos[3] = { data.cameraPos.x, data.cameraPos.y, data.cameraPos.z };
+
+        // UE 5.4+ sends only the float rounding remainder of its double camera position, which doesn't follow the
+        // world. Its prevClipToClip has the real movement, so the position is rebuilt by adding that up. Only the
+        // differences mean anything, the origin is wherever the first frame was.
+        // UE's projection is (a 0 0 0) (0 b 0 0) (jx jy 0 1) (0 0 near 0): the previous camera origin in clip space
+        // is near * row 2 of prevClipToClip, taken back to the current view without the jitter
+        const auto& proj = data.cameraViewToClip;
+        const auto& prevRow = data.prevClipToClip[2];
+
+        const bool unrealProjection = !data.orthographicProjection && proj[2].z == 0.0f && proj[2].w == 1.0f &&
+                                      proj[3].z > 0.0f && proj[3].w == 0.0f && proj[0].x != 0.0f && proj[1].y != 0.0f;
+
+        if (unrealProjection)
+        {
+            const double nearPlane = proj[3].z;
+            const double scale = prevRow.z != 0.0f ? nearPlane / prevRow.z : 0.0;
+
+            // Previous camera origin in the current view space
+            const double prevInView[3] = { scale * prevRow.x / proj[0].x, scale * prevRow.y / proj[1].y,
+                                           scale * prevRow.w };
+
+            const bool usable = scale != 0.0 && std::isfinite(prevInView[0]) && std::isfinite(prevInView[1]) &&
+                                std::isfinite(prevInView[2]);
+
+            // A camera cut has no movement to speak of, the position stays where it was
+            if (usable && data.reset != sl::Boolean::eTrue)
+            {
+                const float* right = reinterpret_cast<const float*>(&data.cameraRight);
+                const float* up = reinterpret_cast<const float*>(&data.cameraUp);
+                const float* forward = reinterpret_cast<const float*>(&data.cameraFwd);
+
+                for (int i = 0; i < 3; i++)
+                    _cameraOrigin[i] -= prevInView[0] * right[i] + prevInView[1] * up[i] + prevInView[2] * forward[i];
+            }
+
+            for (int i = 0; i < 3; i++)
+                cameraPos[i] = static_cast<float>(_cameraOrigin[i]);
+
+            LOG_TRACE("Camera position from prevClipToClip: {:.3f} {:.3f} {:.3f}, game sent: {:.3f} {:.3f} {:.3f}",
+                      cameraPos[0], cameraPos[1], cameraPos[2], data.cameraPos.x, data.cameraPos.y, data.cameraPos.z);
+        }
+
+        fgOutput->SetCameraData(cameraPos, reinterpret_cast<float*>(&data.cameraUp),
                                 reinterpret_cast<float*>(&data.cameraRight), reinterpret_cast<float*>(&data.cameraFwd));
 
         fgOutput->SetReset(data.reset == sl::Boolean::eTrue);
@@ -266,7 +296,7 @@ bool Sl_Inputs::setConstants(const sl::Constants& values, uint32_t frameId)
 
 bool Sl_Inputs::evaluateState()
 {
-    auto fgOutput = State::Instance().CurrentFG();
+    auto fgOutput = CurrentOutput();
 
     if (fgOutput == nullptr)
         return false;
@@ -310,7 +340,35 @@ static std::optional<FG_ResourceType> GetResourceType(sl::BufferType type)
     if (type == sl::kBufferTypeUIColorAndAlpha)
         return FG_ResourceType::UIColor;
 
+    // The other outputs would copy it for nothing
+    if (type == sl::kBufferTypeBidirectionalDistortionField)
+    {
+        const auto output = State::Instance().activeFgOutput;
+
+        if (output == FGOutput::FSRFG || output == FGOutput::DLSSG || output == FGOutput::XeFG)
+            return FG_ResourceType::Distortion;
+    }
+
     return std::nullopt;
+}
+
+// Low precision fields come with a formula to convert them
+static FG_DistortionFormat GetDistortionFormat(const sl::ResourceTag& tag)
+{
+    for (auto next = tag.next; next != nullptr; next = next->next)
+    {
+        if (next->structType != sl::PrecisionInfo::s_structType)
+            continue;
+
+        auto info = (const sl::PrecisionInfo*) next;
+
+        if (info->conversionFormula == sl::PrecisionInfo::eLinearTransform)
+            return { info->scale, info->bias };
+
+        break;
+    }
+
+    return {};
 }
 
 void Sl_Inputs::reportTagState(const sl::ResourceTag& tag)
@@ -319,6 +377,50 @@ void Sl_Inputs::reportTagState(const sl::ResourceTag& tag)
 
     if (type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity)
         _inputsUntagged = tag.resource == nullptr || tag.resource->native == nullptr;
+
+    // Only the extent is of use, games can leave the resource empty
+    if (tag.type == sl::kBufferTypeBackbuffer)
+    {
+        std::scoped_lock lock(_backbufferMutex);
+        _backbufferExtent = tag.extent;
+    }
+}
+
+// False when the game doesn't tag a usable part
+bool Sl_Inputs::SetBackbufferArea(IFGFeature* fg, int frameIndex)
+{
+    const auto size = BackbufferSize(fg);
+    sl::Extent area {};
+
+    {
+        std::scoped_lock lock(_backbufferMutex);
+        area = _backbufferExtent;
+    }
+
+    if (!area || (uint64_t) area.left + area.width > size.width || (uint64_t) area.top + area.height > size.height)
+        return false;
+
+    fg->SetInterpolationRect(area.width, area.height, frameIndex);
+    fg->SetInterpolationPos(area.left, area.top, frameIndex);
+
+    return true;
+}
+
+// Where the image is in the backbuffer, the bars of a letterboxed one aren't interpolated
+void Sl_Inputs::SetInterpolationArea(IFGFeature* fg, const sl::ResourceTag& tag, uint64_t textureWidth,
+                                     uint32_t textureHeight, int frameIndex)
+{
+    if (SetBackbufferArea(fg, frameIndex))
+        return;
+
+    fg->SetInterpolationRect(tag.extent ? tag.extent.width : textureWidth,
+                             tag.extent ? tag.extent.height : textureHeight, frameIndex);
+
+    // A texture like the backbuffer has the image at the same place, otherwise it's not known
+    if (const auto size = BackbufferSize(fg); textureWidth == size.width && textureHeight == size.height)
+        fg->SetInterpolationPos(tag.extent.left, tag.extent.top, frameIndex);
+    else
+        fg->ClearInterpolationPos(frameIndex);
 }
 
 bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint32_t frameId)
@@ -326,7 +428,7 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
     auto& state = State::Instance();
     state.dlssgLastFrame = state.fgLastFrame;
 
-    auto fgOutput = state.CurrentFG();
+    auto fgOutput = CurrentOutput();
     auto config = Config::Instance();
 
     // It's possible for only some resources to be marked ready if FGEnabled is enabled during resource tagging
@@ -399,15 +501,19 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
     }
 
     // Vulkan resources come with their size
-    const bool isVulkan = state.currentFG == nullptr;
+    const bool isVulkan = fgOutput == state.currentVkFG;
     auto d3dRes = (ID3D12Resource*) tag.resource->native;
     D3D12_RESOURCE_DESC desc {};
 
     if (!isVulkan)
         desc = d3dRes->GetDesc();
 
-    uint64_t width = tag.extent ? tag.extent.width : (isVulkan ? tag.resource->width : desc.Width);
-    uint32_t height = tag.extent ? tag.extent.height : (isVulkan ? tag.resource->height : desc.Height);
+    const uint64_t textureWidth = isVulkan ? tag.resource->width : desc.Width;
+    const uint32_t textureHeight = isVulkan ? tag.resource->height : desc.Height;
+    const uint64_t width = tag.extent ? tag.extent.width : textureWidth;
+    const uint32_t height = tag.extent ? tag.extent.height : textureHeight;
+    const uint32_t left = tag.extent ? tag.extent.left : 0;
+    const uint32_t top = tag.extent ? tag.extent.top : 0;
 
     if (type == FG_ResourceType::Velocity)
     {
@@ -415,19 +521,20 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
         mvsWidth = width;
         mvsHeight = height;
     }
+    else if (type == FG_ResourceType::Depth)
+    {
+        // For games that tag no hudless or UI
+        SetBackbufferArea(fgOutput, frameIndex);
+    }
     else if (type == FG_ResourceType::HudlessColor)
     {
-        fgOutput->SetInterpolationRect(width, height);
+        SetInterpolationArea(fgOutput, tag, textureWidth, textureHeight, frameIndex);
     }
     else if (type == FG_ResourceType::UIColor)
     {
         // Fallback size logic
-        UINT64 rectWidth = 0;
-        UINT rectHeight = 0;
-        fgOutput->GetInterpolationRect(rectWidth, rectHeight, _currentIndex);
-
-        if (rectWidth == 0)
-            fgOutput->SetInterpolationRect(width, height);
+        if (!fgOutput->IsUsingHudless(frameIndex))
+            SetInterpolationArea(fgOutput, tag, textureWidth, textureHeight, frameIndex);
     }
 
     if (isVulkan)
@@ -440,11 +547,16 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
         res.layout = (VkImageLayout) tag.resource->state;
         res.imageWidth = tag.resource->width;
         res.imageHeight = tag.resource->height;
+        res.left = left;
+        res.top = top;
         res.width = (uint32_t) width;
         res.height = height;
         res.cmdBuffer = (VkCommandBuffer) cmdBuffer;
         res.validity = validity;
         res.frameIndex = frameIndex;
+
+        if (type == FG_ResourceType::Distortion)
+            res.distortion = GetDistortionFormat(tag);
 
         state.currentVkFG->SetResource(&res);
     }
@@ -454,21 +566,20 @@ bool Sl_Inputs::reportResource(const sl::ResourceTag& tag, void* cmdBuffer, uint
         res.type = type.value();
         res.resource = d3dRes;
         res.cmdList = (ID3D12GraphicsCommandList*) cmdBuffer; // Critical for eOnlyValidNow
+        res.left = left;
+        res.top = top;
         res.width = width;
         res.height = height;
         res.state = (D3D12_RESOURCE_STATES) tag.resource->state;
         res.validity = validity;
         res.frameIndex = frameIndex;
 
+        if (type == FG_ResourceType::Distortion)
+            res.distortion = GetDistortionFormat(tag);
+
         state.currentFG->SetResource(&res);
     }
 
-    return true;
-}
-
-bool Sl_Inputs::dispatchFG()
-{
-    LOG_FUNC();
     return true;
 }
 
@@ -479,6 +590,6 @@ void Sl_Inputs::markPresent(uint64_t frameId)
     _isFrameFinished = true;
     _lastPresentFrameId = static_cast<uint32_t>(frameId);
 
-    if (auto fg = State::Instance().CurrentFG(); fg != nullptr)
+    if (auto fg = CurrentOutput(); fg != nullptr)
         fg->SetFrameCount(frameId);
 }

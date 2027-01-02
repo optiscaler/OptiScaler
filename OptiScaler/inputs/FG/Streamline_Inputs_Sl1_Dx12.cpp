@@ -2,6 +2,7 @@
 #include "Streamline_Inputs_Sl1_Dx12.h"
 
 #include <Config.h>
+#include <framegen/CameraProjection.h>
 #include <magic_enum.hpp>
 #include <resource_tracking/ResTrack_dx12.h>
 #include <sl1_reflex.h>
@@ -73,6 +74,27 @@ bool Sl1_Inputs_Dx12::setTag(const sl1::Resource* resource, sl1::BufferType type
     return true;
 }
 
+// Everything up to depthInverted is the same in both versions
+static_assert(offsetof(sl1::Constants, depthInverted) ==
+              offsetof(sl::Constants, depthInverted) - offsetof(sl::Constants, cameraViewToClip));
+
+static sl::Constants ToSl2(const sl1::Constants& constants)
+{
+    auto convert = [](sl1::Boolean value) { return static_cast<sl::Boolean>(value); };
+
+    sl::Constants result {};
+    memcpy(&result.cameraViewToClip, &constants, offsetof(sl1::Constants, depthInverted));
+    result.depthInverted = convert(constants.depthInverted);
+    result.cameraMotionIncluded = convert(constants.cameraMotionIncluded);
+    result.motionVectors3D = convert(constants.motionVectors3D);
+    result.reset = convert(constants.reset);
+    result.orthographicProjection = convert(constants.orthographicProjection);
+    result.motionVectorsDilated = convert(constants.motionVectorsDilated);
+    result.motionVectorsJittered = convert(constants.motionVectorsJittered);
+
+    return result;
+}
+
 bool Sl1_Inputs_Dx12::setConstants(const sl1::Constants& constants, uint32_t frameIndex, uint32_t id)
 {
     {
@@ -94,6 +116,25 @@ bool Sl1_Inputs_Dx12::applyConstants(const sl1::Constants& values, uint32_t fram
     auto data = values;
     auto config = Config::Instance();
 
+    // Known before the flags are set, the FG outputs take an infinite far plane as one of those
+    // The projection is what the game renders with, the separate values don't have to match it: Unreal's near and
+    // far are settings of its Streamline plugin (0.01 and 75000), and its FOV can be the horizontal one
+    CameraFrustum frustum { data.cameraNear, data.cameraFar, data.cameraFOV };
+    const bool fromProjection =
+        !IsTrue(data.orthographicProjection) && CameraProjection::GetFrustum(&data.cameraViewToClip, frustum);
+
+    // A CameraFar value of zero indicates an infinite far plane
+    if (frustum.nearPlane != 0.0f && frustum.farPlane == 0.0f)
+        frustum.farPlane = std::numeric_limits<float>::infinity();
+
+    if (!fromProjection)
+        CameraProjection::FixSeparateValues(frustum);
+
+    LOG_TRACE("SL1 Camera near: {}, far: {}, vertical FOV: {}, from the projection: {}, game sent: {}, {}, {}, "
+              "frameIndex: {}, id: {}",
+              frustum.nearPlane, frustum.farPlane, frustum.verticalFov, fromProjection, data.cameraNear, data.cameraFar,
+              data.cameraFOV, frameIndex, id);
+
     FG_Constants fgConstants {};
     fgConstants.displayWidth = 0;
     fgConstants.displayHeight = 0;
@@ -111,7 +152,7 @@ bool Sl1_Inputs_Dx12::applyConstants(const sl1::Constants& values, uint32_t fram
     if (config->FGAsync.value_or_default())
         fgConstants.flags |= FG_Flags::Async;
 
-    if (infiniteDepth)
+    if (frustum.IsInfinite())
         fgConstants.flags |= FG_Flags::InfiniteDepth;
 
     if (config->FGXeFGDepthInverted.value_or_default() != IsTrue(data.depthInverted) ||
@@ -151,69 +192,13 @@ bool Sl1_Inputs_Dx12::applyConstants(const sl1::Constants& values, uint32_t fram
         return true;
     }
 
-    auto loadCameraMatrix = [&]()
-    {
-        if (IsTrue(data.orthographicProjection))
-            return false;
+    fgOutput->SetGameConstants(ToSl2(data));
 
-        float projMatrix[4][4];
-        memcpy(projMatrix, &data.cameraViewToClip, sizeof(projMatrix));
+    // Due to a bug in FSR's setupDeviceDepthToViewSpaceDepthParams function, CameraFar must always be greater than
+    // CameraNear, even when it isn't used
+    const float cameraFar = frustum.IsInfinite() ? frustum.nearPlane + 1.0f : frustum.farPlane;
 
-        const bool isEmptyOrIdentityMatrix = [&]()
-        {
-            float m[4][4] = {};
-            if (memcmp(projMatrix, m, sizeof(m)) == 0)
-                return true;
-
-            m[0][0] = m[1][1] = m[2][2] = m[3][3] = 1.0f;
-            return memcmp(projMatrix, m, sizeof(m)) == 0;
-        }();
-
-        if (isEmptyOrIdentityMatrix)
-            return false;
-
-        const double b = projMatrix[1][1];
-        const double c = projMatrix[2][2];
-        const double d = projMatrix[3][2];
-        const double e = projMatrix[2][3];
-
-        if (e < 0.0)
-        {
-            data.cameraNear = static_cast<float>((c == 0.0) ? 0.0 : (d / c));
-            data.cameraFar = static_cast<float>(d / (c + 1.0));
-        }
-        else
-        {
-            data.cameraNear = static_cast<float>((c == 0.0) ? 0.0 : (-d / c));
-            data.cameraFar = static_cast<float>(-d / (c - 1.0));
-        }
-
-        if (IsTrue(data.depthInverted))
-            std::swap(data.cameraNear, data.cameraFar);
-
-        data.cameraFOV = static_cast<float>(2.0 * std::atan(1.0 / b));
-        return true;
-    };
-
-    static bool dontRecalc = false;
-
-    LOG_TRACE("SL1 Camera from SL pre recalc near: {}, far: {}, frameIndex: {}, id: {}", data.cameraNear,
-              data.cameraFar, frameIndex, id);
-
-    if (!dontRecalc)
-        loadCameraMatrix();
-
-    if (!dontRecalc && (data.cameraNear < 0.0f || data.cameraFar < 0.0f))
-        dontRecalc = true;
-
-    infiniteDepth = false;
-    if (data.cameraNear != 0.0f && data.cameraFar == 0.0f)
-    {
-        infiniteDepth = true;
-        data.cameraFar = data.cameraNear + 1.0f;
-    }
-
-    fgOutput->SetCameraValues(data.cameraNear, data.cameraFar, data.cameraFOV, data.cameraAspectRatio, 0.0f);
+    fgOutput->SetCameraValues(frustum.nearPlane, cameraFar, frustum.verticalFov, data.cameraAspectRatio, 0.0f);
     fgOutput->SetJitter(data.jitterOffset.x, data.jitterOffset.y);
 
     const bool multiplyByResolution = true;
@@ -257,6 +242,8 @@ bool Sl1_Inputs_Dx12::reportCachedResource(const CachedTag& tag, ID3D12GraphicsC
     Dx12Resource res {};
     res.resource = d3dRes;
     res.cmdList = cmdBuffer;
+    res.left = tag.hasExtent ? tag.extent.left : 0;
+    res.top = tag.hasExtent ? tag.extent.top : 0;
     res.width = tag.hasExtent ? tag.extent.width : desc.Width;
     res.height = tag.hasExtent ? tag.extent.height : desc.Height;
     res.state = static_cast<D3D12_RESOURCE_STATES>(tag.resource.state);
@@ -331,7 +318,16 @@ bool Sl1_Inputs_Dx12::reportCachedResource(const CachedTag& tag, ID3D12GraphicsC
             res.validity = FG_ResourceValidity::ValidNow;
 
         res.type = FG_ResourceType::HudlessColor;
-        fgOutput->SetInterpolationRect(res.width, res.height);
+        fgOutput->SetInterpolationRect(res.width, res.height, res.frameIndex);
+
+        // A texture like the backbuffer has the image at the same place, otherwise it's not known
+        const auto& backbuffer = state.currentSwapchainDesc.BufferDesc;
+
+        if (desc.Width == backbuffer.Width && desc.Height == backbuffer.Height)
+            fgOutput->SetInterpolationPos(res.left, res.top, res.frameIndex);
+        else
+            fgOutput->ClearInterpolationPos(res.frameIndex);
+
         fgOutput->SetResource(&res);
     }
     else
@@ -385,33 +381,6 @@ bool Sl1_Inputs_Dx12::evaluateFeature(sl1::CommandBuffer* cmdBuffer, sl1::Featur
         LOG_TRACE("SL1 evaluateFeature feature: {}, frameIndex: {}, id: {}, cmd: {:X}, cachedTags {}",
                   magic_enum::enum_name(feature), frameIndex, id, reinterpret_cast<size_t>(cmdBuffer), _tags.size());
     }
-    // else
-    //{
-    //     std::vector<CachedTag> localTags;
-
-    //    {
-    //        std::scoped_lock lock(_mutex);
-
-    //        for (const auto& [key, tag] : _tags)
-    //        {
-    //            if (tag.id == id)
-    //                localTags.push_back(tag);
-    //        }
-
-    //        if (hasLastConstants)
-    //        {
-    //            constants = lastConstants;
-    //            applyLastConstants = true;
-    //        }
-    //    }
-
-    //    LOG_TRACE("SL1 evaluateFeature feature: {}, frameIndex: {}, id: {}, cmd: {:X}, cachedTags: {}",
-    //              magic_enum::enum_name(feature), frameIndex, id, reinterpret_cast<size_t>(cmdBuffer),
-    //              localTags.size());
-
-    //    for (const auto& tag : localTags)
-    //        handled |= reportCachedResource(tag, dxCmd, frameIndex);
-    //}
 
     // Re-apply constants after resources, because MV scale depends on the tagged MV resource resolution.
     if (applyLastConstants)

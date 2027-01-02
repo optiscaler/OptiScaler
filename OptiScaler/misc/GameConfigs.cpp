@@ -145,6 +145,13 @@ const std::vector<GameConfig> gameConfigs = {
         .quirks = { HideFsr4 },
     },
 
+    // Keeper (+ WinGDK PaganIdol), Witchfire, Satisfactory, The Sinking City Remastered
+    // FG Input Nvngx: they present on an XeFG / FSR FG swapchain and never hand a swapchain to Streamline
+    {
+        .ueExes = { "keeper", "paganidol", "witchfire", "factorygamesteam", "thesinkingcityremastered" },
+        .quirks = { NvngxSwapchainUpgrade },
+    },
+
     // Red Dead Redemption 2
     // Spoofing causes FSR2 inputs crash, DLSS inputs need OptiPatcher to avoid artifacts/crashes anyway
     {
@@ -194,27 +201,26 @@ const std::vector<GameConfig> gameConfigs = {
     },
 
     // Path of Exile 2
+    // Vulkan: crashes when a present mode override creates more swapchain images than the 3 it asks for
     {
         .exes = { "pathofexile.exe", "pathofexile_x64.exe", "pathofexile_kg.exe", "pathofexile_x64_kg.exe",
                   "pathofexilesteam.exe", "pathofexile_x64steam.exe" },
         .defaults = { DxgiSpoofing = false },
-        .quirks = { LoadD3D12Manually },
+        .quirks = { LoadD3D12Manually, ExactSwapchainImageCount },
     },
 
     // Where Winds Meet
     // SL spoof enough to unlock everything DLSS, required to avoid forced DLSS dilated MVs
     {
-        .exes = { "wwm.exe" },
+        .exes = { "wwm.exe", "yysls.exe" },
         .defaults = { DxgiSpoofing = false },
         .quirks = { ForceFGRenderSizeMVs },
     },
 
     // Arknights: Endfield
-    // DX12: Reflex hooking crashes the game
     {
         .exes = { "endfield.exe" },
-        .defaults = { UseFakenvapi = false, OnNonNvidia(VulkanSpoofing = true),
-                      OnNonNvidia(VulkanExtensionSpoofing = true) },
+        .defaults = { OnNonNvidia(VulkanSpoofing = true), OnNonNvidia(VulkanExtensionSpoofing = true) },
         .quirks = { ForceCreateD3D12Device, VulkanDLSSBarrierFixup, IgnoreTagsWithoutHudlessForFG },
     },
 
@@ -453,6 +459,13 @@ const std::vector<GameConfig> gameConfigs = {
         .defaults = { SkipFirstFrames = 10 },
     },
 
+    // Final Fantasy XVI
+    // Sleeps between its render submit start and its draw calls, XeLL would count the sleep as GPU time
+    {
+        .exes = { "ffxvi.exe", "ffxvi_demo.exe" },
+        .quirks = { XeLLSleepInRenderSubmit },
+    },
+
     // Final Fantasy XIV
     {
         .exes = { "ffxiv_dx11.exe" },
@@ -542,6 +555,7 @@ const std::vector<GameConfig> gameConfigs = {
         .exes = { "dead space.exe" },
         .defaults = { DxgiSpoofing = false, WithXeFG(OverrideVsync = true), WithXeFG(FGXeFGForceBorderless = true),
                       FGSkipResizeBuffers = false },
+        .quirks = { ReleaseDlssMemoryWithFeature },
     },
 
     // Metro Exodus Enhanced Edition

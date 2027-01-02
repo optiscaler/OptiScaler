@@ -604,16 +604,6 @@ ffxReturnCode_t ffxConfigure_Dx12FG(ffxContext* context, ffxConfigureDescHeader*
                 if (fg->FrameGenerationContext() != nullptr && crDesc->uiResource.resource != nullptr)
                 {
                     auto validity = FG_ResourceValidity::UntilPresent;
-                    // if ((crDesc->flags & FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_ENABLE_INTERNAL_UI_DOUBLE_BUFFERING)
-                    // >
-                    //     0)
-                    //{
-                    //     LOG_WARN("FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_ENABLE_INTERNAL_UI_DOUBLE_BUFFERING is
-                    //     set!");
-
-                    //    // Not sure which cmdList to use
-                    //     validity = FG_ResourceValidity::ValidButMakeCopy;
-                    //}
 
                     Dx12Resource ui {};
                     ui.cmdList = nullptr; // Not sure about this
@@ -1282,14 +1272,6 @@ void ffxPresentCallback()
     auto fg = State::Instance().currentFG;
     if (fg == nullptr || fg->FrameGenerationContext() == nullptr || fg->SwapchainContext() == nullptr)
         return;
-
-    // if (_lastCallbackFrameId == 0 || _lastCallbackFrameId > _callbackFrameId ||
-    //     (_callbackFrameId - _lastCallbackFrameId) > 2)
-    //{
-    //     _lastCallbackFrameId = _callbackFrameId - 1;
-    // }
-
-    //_lastCallbackFrameId++;
 
     auto fIndex = fg->GetIndexWillBeDispatched();
 

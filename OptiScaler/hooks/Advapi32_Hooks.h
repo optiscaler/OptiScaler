@@ -699,38 +699,3 @@ static void hookAdvapi32()
         o_RegQueryValueExA = nullptr;
     }
 }
-
-static void unhookAdvapi32()
-{
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    if (o_RegOpenKeyExW)
-        DetourDetach(&(PVOID&) o_RegOpenKeyExW, hkRegOpenKeyExW);
-
-    if (o_RegEnumValueW)
-        DetourDetach(&(PVOID&) o_RegEnumValueW, hkRegEnumValueW);
-
-    if (o_RegCloseKey)
-        DetourDetach(&(PVOID&) o_RegCloseKey, hkRegCloseKey);
-
-    if (o_RegQueryValueExW)
-        DetourDetach(&(PVOID&) o_RegQueryValueExW, hkRegQueryValueExW);
-
-    if (o_RegQueryValueExA)
-        DetourDetach(&(PVOID&) o_RegQueryValueExA, hkRegQueryValueExA);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("DetourTransactionCommit error: {:X}", detourResult);
-    }
-    else
-    {
-        o_RegCloseKey = nullptr;
-        o_RegEnumValueW = nullptr;
-        o_RegOpenKeyExW = nullptr;
-        o_RegQueryValueExA = nullptr;
-        o_RegQueryValueExW = nullptr;
-    }
-}

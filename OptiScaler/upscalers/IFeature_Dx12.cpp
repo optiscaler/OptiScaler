@@ -5,6 +5,7 @@
 
 #include "IFeature_Dx12.h"
 #include "State.h"
+#include <Util.h>
 #include <misc/DeferredRelease.h>
 #include <shaders/resource_copy/RC_Common.h>
 
@@ -324,14 +325,15 @@ bool IFeature_Dx12::Init(ID3D12Device* InDevice, ID3D12GraphicsCommandList* InCo
 {
     Device = InDevice;
 
-    auto result = InitInternal(InCommandList, InParameters);
+    auto result = Util::RunWithStackHeadroom([&] { return InitInternal(InCommandList, InParameters); });
 
     if (result)
     {
         if (!Config::Instance()->OverlayMenu.value_or_default() && (Imgui == nullptr || Imgui.get() == nullptr))
             Imgui = std::make_unique<Menu_Dx12>(Util::GetProcessWindow(), InDevice);
 
-        OutputScaler = std::make_unique<OS_Dx12>("Output Scaling", InDevice, (TargetWidth() < DisplayWidth()));
+        OutputScaler =
+            std::make_unique<OS_Dx12>("Output Scaling", InDevice, (float) TargetWidth() / (float) DisplayWidth());
         RCAS = std::make_unique<RCAS_Dx12>("RCAS", InDevice);
         // DLSS/DLSSD take the bias mask as is
         if (GetUpscalerType() != Upscaler::DLSS && GetUpscalerType() != Upscaler::DLSSD)
@@ -376,7 +378,12 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     if (!useRcas)
         useRcas = Config::Instance()->RcasEnabled.value_or_default();
 
-    if (_sharpness == 0.0f)
+#ifdef OPTI_LIMITER_TEST
+    if (useRcas)
+        _sharpness = RCAS_Common::LimiterSharpness(_sharpness);
+#endif
+
+    if (_sharpness <= 0.0f)
         useRcas = false;
 
     // Need RCAS for MAS
@@ -389,8 +396,9 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     if (!RCAS->IsInit())
         useRcas = false;
 
-    bool useOutputScaling =
-        Config::Instance()->OutputScalingEnabled.value_or_default() && (LowResMV() || RenderWidth() == DisplayWidth());
+    bool useOutputScaling = (Config::Instance()->OutputScalingEnabled.value_or_default() &&
+                             (LowResMV() || RenderWidth() == DisplayWidth())) ||
+                            TargetWidth() != DisplayWidth() || TargetHeight() != DisplayHeight();
 
     if (!OutputScaler->IsInit())
         useOutputScaling = false;

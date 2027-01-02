@@ -38,6 +38,17 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     bool DestroySwapchainContext();
     xefg_swapchain_d3d12_resource_data_t GetResourceData(FG_ResourceType type, int index = -1);
 
+    // XeFG has no input for distortion fields, depth and motion vectors get distorted with it instead. All three have
+    // to be there for that, so with a game that sends fields those two are only kept by SetResource and tagged at the
+    // present.
+    UINT64 _lastDistortionFrame = 0;
+    bool _tagAtPresent[BUFFER_COUNT][2] {}; // Depth and Velocity
+    bool _highResMVs = false;               // What the context was made with
+
+    bool SendsDistortion() const;
+    void DistortInputs(int fIndex);
+    bool TagResource(FG_ResourceType type, int fIndex);
+
     bool Dispatch();
 
   protected:

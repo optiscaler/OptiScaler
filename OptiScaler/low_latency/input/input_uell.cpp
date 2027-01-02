@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "input_uell.h"
+#include "ue_camera.h"
 
 #include <DirectXMath.h>
 
@@ -112,6 +113,9 @@ void InputUeLowLatency::cameraUpdate(int64_t frameId, float cameraPosition[3], f
     // if (State::Instance().activeFgInput == FGInput::DLSSG)
     //    return;
 
+    // The built-in reader of the same camera stays off
+    UeCamera::ExternalCameraSeen();
+
     if (auto fg = State::Instance().currentFG)
     {
         auto index = (int) (frameId % BUFFER_COUNT);
@@ -122,7 +126,7 @@ void InputUeLowLatency::cameraUpdate(int64_t frameId, float cameraPosition[3], f
 
         GetCameraBasis(cameraRotation, cameraUp, cameraRight, cameraForward);
 
-        fg->SetCameraData(cameraPosition, cameraUp, cameraRight, cameraForward, index);
+        fg->SetCameraData(cameraPosition, cameraUp, cameraRight, cameraForward, index, true);
 
         UINT64 width = 0;
         UINT height = 0;

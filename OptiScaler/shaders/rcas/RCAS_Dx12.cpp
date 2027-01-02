@@ -9,11 +9,13 @@
 #include "precompile/baba_neural_sharpen_Shader.h"
 #include "precompile/opti_sharpen_fp16p_crisp_Shader.h"
 #include "precompile/opti_sharpen_fp16p_natural_Shader.h"
-#include "precompile/opti_sharpen_fp32_crisp_Shader.h"
-#include "precompile/opti_sharpen_fp32_natural_Shader.h"
+#include "precompile/opti_sharpen_fp16p_b50_Shader.h"
+#ifdef OPTI_LIMITER_TEST
+#include "precompile/opti_sharpen_fp16p_b50_limiters_Shader.h"
+#endif
 
 #include "shaders/OPTI_SHARPEN_FP16P_Shader.h"
-#include "shaders/OPTI_SHARPEN_FP32_Shader.h"
+#include "shaders/OPTI_SHARPEN_NV4P2_B50_FP16P_Shader.h"
 
 #include <Config.h>
 
@@ -128,6 +130,17 @@ bool RCAS_Dx12::EnsureNeuralPipeline(SharpenShader InShader, OptiVariant InVaria
     if (failed || _device == nullptr)
         return false;
 
+#ifdef OPTI_LIMITER_TEST
+    // Always the precompiled one, the embedded source has no presets
+    if (isOpti && InVariant == OptiVariant::B50)
+    {
+        LOG_INFO("[{0}] Creating OptiSharpen (B50-E1) limiter test shader", _name);
+        failed = !CreateComputePipeline(_device, &pipelineState, opti_sharpen_fp16p_b50_limiters_cso,
+                                        sizeof(opti_sharpen_fp16p_b50_limiters_cso), nullptr);
+        return !failed;
+    }
+#endif
+
     const void* bytecode = baba_neural_sharpen_cso;
     size_t bytecodeSize = sizeof(baba_neural_sharpen_cso);
     std::string source = babaNeuralSharpenCode;
@@ -137,19 +150,19 @@ bool RCAS_Dx12::EnsureNeuralPipeline(SharpenShader InShader, OptiVariant InVaria
     {
         shaderName = std::format("OptiSharpen ({})", OptiVariantName(InVariant));
 
+        // Dx12 runs the fp16 packed shaders
+        const std::string* code = &optiSharpenFp16PackedCode;
+
         switch (InVariant)
         {
-        case OptiVariant::Fp32Natural:
-            bytecode = opti_sharpen_fp32_natural_cso;
-            bytecodeSize = sizeof(opti_sharpen_fp32_natural_cso);
-            break;
-        case OptiVariant::Fp32Crisp:
-            bytecode = opti_sharpen_fp32_crisp_cso;
-            bytecodeSize = sizeof(opti_sharpen_fp32_crisp_cso);
-            break;
-        case OptiVariant::Fp16PackedNatural:
+        case OptiVariant::Natural:
             bytecode = opti_sharpen_fp16p_natural_cso;
             bytecodeSize = sizeof(opti_sharpen_fp16p_natural_cso);
+            break;
+        case OptiVariant::B50:
+            bytecode = opti_sharpen_fp16p_b50_cso;
+            bytecodeSize = sizeof(opti_sharpen_fp16p_b50_cso);
+            code = &optiSharpenNv4p2B50Fp16PackedCode;
             break;
         default:
             bytecode = opti_sharpen_fp16p_crisp_cso;
@@ -158,8 +171,7 @@ bool RCAS_Dx12::EnsureNeuralPipeline(SharpenShader InShader, OptiVariant InVaria
         }
 
         // The runtime compiled one gets the preset the way the precompiled ones do
-        source = std::format("#define OPTI_MODEL {}\n", IsCrisp(InVariant) ? 1 : 0) +
-                 (IsFp16Packed(InVariant) ? optiSharpenFp16PackedCode : optiSharpenFp32Code);
+        source = std::format("#define OPTI_MODEL {}\n", OptiModel(InVariant)) + *code;
     }
 
     LOG_INFO("[{0}] Creating {1} sharpening shader", _name, shaderName);
@@ -265,7 +277,7 @@ bool RCAS_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* I
 
     // Read once, the menu can change it meanwhile. FillMotionConstants takes the shader's Model from it.
     _optiModel = OptiModelSetting();
-    const auto optiVariant = GetOptiVariant(_optiModel, false);
+    const auto optiVariant = (OptiVariant) _optiModel;
 
     // Neural shaders fall back to plain RCAS when their shader can't be created
     const bool isNeural = sharpnessShader == SharpenShader::BabaNeural || sharpnessShader == SharpenShader::OptiSharpen;

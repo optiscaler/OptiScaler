@@ -1,6 +1,9 @@
 #include "pch.h"
 #include "XeFG_Dx12.h"
 
+#include <Util.h>
+
+#include <framegen/CameraProjection.h>
 #include <hudfix/Hudfix_Dx11.h>
 #include <hudfix/Hudfix_Dx12.h>
 
@@ -49,6 +52,8 @@ int XeFG_Dx12::QueryMaxInterpolationCount(ID3D12Device* device)
     ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
 #endif // !DONT_USE_XMX
 
+    device = Util::WithoutReShade(device);
+
     xefg_swapchain_handle_t context = nullptr;
     auto result = XeFGProxy::D3D12CreateContext()(device, &context);
 
@@ -87,6 +92,8 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
 #ifndef DONT_USE_XMX
     ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
 #endif // !DONT_USE_XMX
+
+    device = Util::WithoutReShade(device);
 
     do
     {
@@ -350,9 +357,6 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
     if (_framesToInterpolate > intTarget)
         Config::Instance()->FGXeFGInterpolationCount.set_volatile_value(intTarget);
 
-    if (Config::Instance()->ForceXeLL.value_or_default())
-        params.maxInterpolatedFrames = 1;
-
     params.maxInterpolatedFrames = intTarget;
 
     params.initFlags = XEFG_SWAPCHAIN_INIT_FLAG_NONE;
@@ -365,6 +369,8 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
 
     if (Config::Instance()->FGXeFGHighResMV.value_or_default())
         params.initFlags |= XEFG_SWAPCHAIN_INIT_FLAG_HIGH_RES_MV;
+
+    _highResMVs = Config::Instance()->FGXeFGHighResMV.value_or_default();
 
     if (!Config::Instance()->FGUIPremultipliedAlpha.value_or_default())
         params.initFlags |= XEFG_SWAPCHAIN_INIT_FLAG_UITEXTURE_NOT_PREMUL_ALPHA;
@@ -402,12 +408,6 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
     {
         LOG_ERROR("D3D12GetSwapChainPtr error: {} ({})", magic_enum::enum_name(result), (UINT) result);
         return false;
-    }
-
-    // When forcing XeLL, always tell XeFG that FG is active, even tho we don't send anything
-    if (State::Instance().activeFgInput == FGInput::ForceXeLL)
-    {
-        XeFGProxy::SetEnabled()(_swapChainContext, true);
     }
 
     _gameCommandQueue = realQueue;
@@ -481,9 +481,6 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
     if (_framesToInterpolate > intTarget)
         Config::Instance()->FGXeFGInterpolationCount.set_volatile_value(intTarget);
 
-    if (Config::Instance()->ForceXeLL.value_or_default())
-        params.maxInterpolatedFrames = 1;
-
     params.maxInterpolatedFrames = intTarget;
 
     params.initFlags = XEFG_SWAPCHAIN_INIT_FLAG_NONE;
@@ -496,6 +493,8 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
 
     if (Config::Instance()->FGXeFGHighResMV.value_or_default())
         params.initFlags |= XEFG_SWAPCHAIN_INIT_FLAG_HIGH_RES_MV;
+
+    _highResMVs = Config::Instance()->FGXeFGHighResMV.value_or_default();
 
     if (!Config::Instance()->FGUIPremultipliedAlpha.value_or_default())
         params.initFlags |= XEFG_SWAPCHAIN_INIT_FLAG_UITEXTURE_NOT_PREMUL_ALPHA;
@@ -537,12 +536,6 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
         return false;
     }
 
-    // When forcing XeLL, always tell XeFG that FG is active, even tho we don't send anything
-    if (State::Instance().activeFgInput == FGInput::ForceXeLL)
-    {
-        XeFGProxy::SetEnabled()(_swapChainContext, true);
-    }
-
     _gameCommandQueue = realQueue;
     _swapChain = *swapChain;
     _hwnd = hwnd;
@@ -563,7 +556,6 @@ void XeFG_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgConstants)
         return;
     }
 
-    _device = device;
     CreateObjects(device);
 
     if (_fgContext == nullptr && _swapChainContext != nullptr)
@@ -658,6 +650,9 @@ void XeFG_Dx12::Deactivate()
 void XeFG_Dx12::DestroyFGContext()
 {
     Disable();
+
+    _lastDistortionFrame = 0;
+    std::fill_n(&_tagAtPresent[0][0], BUFFER_COUNT * 2, false);
 
     if (_fgContext != nullptr)
         _fgContext = nullptr;
@@ -823,14 +818,17 @@ bool XeFG_Dx12::Dispatch()
         }
     }
 
-    if (!_noDistortionField[fIndex])
+    for (auto type : { FG_ResourceType::Depth, FG_ResourceType::Velocity })
     {
-        auto res = &_frameResources[fIndex][FG_ResourceType::Distortion];
-        if (res->validity != FG_ResourceValidity::ValidNow)
+        if (std::exchange(_tagAtPresent[fIndex][type], false))
         {
-            res->validity = FG_ResourceValidity::UntilPresentFromDispatch;
-            res->frameIndex = fIndex;
-            SetResource(res);
+            std::unique_lock<std::shared_mutex> lock(_resourceMutex[fIndex]);
+
+            // The game's list is gone by now
+            _frameResources[fIndex][type].cmdList = nullptr;
+
+            if (!TagResource(type, fIndex))
+                return false;
         }
     }
 
@@ -877,8 +875,8 @@ bool XeFG_Dx12::Dispatch()
         if (XMScalarNearEqual(_cameraNear[fIndex], _cameraFar[fIndex], 0.00001f))
             _cameraFar[fIndex]++;
 
-        auto projectionMatrix = XMMatrixPerspectiveFovLH(_cameraVFov[fIndex], _cameraAspectRatio[fIndex],
-                                                         _cameraNear[fIndex], _cameraFar[fIndex]);
+        auto projectionMatrix = CameraProjection::Perspective(_cameraVFov[fIndex], _cameraAspectRatio[fIndex],
+                                                              _cameraNear[fIndex], _cameraFar[fIndex], false);
         memcpy(constData.projectionMatrix, projectionMatrix.r, sizeof(projectionMatrix));
     }
     else
@@ -1135,6 +1133,8 @@ void XeFG_Dx12::ReleaseObjects()
 
 void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
 {
+    // The game's queue is the real one, it can't execute command lists of ReShade's device
+    InDevice = Util::WithoutReShade(InDevice);
     _device = InDevice;
 
     if (_uiCommandAllocator[0] != nullptr)
@@ -1326,6 +1326,10 @@ bool XeFG_Dx12::Present()
         }
     }
 
+    // Goes with the UI command list
+    if (IsActive() && !IsPaused())
+        DistortInputs(fIndex);
+
     bool result = false;
 
     // if (IsActive() && !IsPaused())
@@ -1359,6 +1363,122 @@ bool XeFG_Dx12::Present()
     _fgFramePresentId++;
 
     return Dispatch();
+}
+
+// Called with the slot's _resourceMutex locked
+bool XeFG_Dx12::TagResource(FG_ResourceType type, int fIndex)
+{
+    static auto version = Version();
+    auto fResource = &_frameResources[fIndex][type];
+
+    xefg_swapchain_d3d12_resource_data_t resourceParam = GetResourceData(type, fIndex);
+    auto taggedState = resourceParam.incomingState;
+    bool movedToCopyDest = false;
+    auto tagCmdList = fResource->cmdList;
+
+    // SDK version 2.1.1 fixes those issues
+    if (version < feature_version { 1, 2, 2 })
+    {
+        // HACK: XeFG docs lie and cmd list is technically required as it checks for it
+        // But it doesn't seem to use it when the validity is UNTIL_NEXT_PRESENT
+        // https://github.com/intel/xess/issues/45
+        // Not stored, a later re-tag would use it for a barrier
+        if (tagCmdList == nullptr && resourceParam.validity == XEFG_SWAPCHAIN_RV_UNTIL_NEXT_PRESENT)
+            tagCmdList = (ID3D12GraphicsCommandList*) 1;
+
+        // HACK: XeFG seems to crash if the resource is in COPY_SOURCE state
+        // even though the docs say it's the preferred state
+        // https://github.com/intel/xess/issues/47
+        // Tagged resource can be our flip or invert copy
+        if (taggedState == D3D12_RESOURCE_STATE_COPY_SOURCE && fResource->cmdList != nullptr)
+        {
+            ResourceBarrier(fResource->cmdList, resourceParam.pResource, taggedState, D3D12_RESOURCE_STATE_COPY_DEST);
+
+            resourceParam.incomingState = D3D12_RESOURCE_STATE_COPY_DEST;
+            movedToCopyDest = true;
+        }
+    }
+
+    int indexDiff = GetIndex() - fIndex;
+    if (indexDiff < 0)
+        indexDiff += BUFFER_COUNT;
+
+    auto result = XEFG_SWAPCHAIN_RESULT_SUCCESS;
+
+    // We will us UI color later with Render UI
+    if (type != FG_ResourceType::UIColor ||
+        (XeFGProxy::SetUiCompositionState() != nullptr || Config::Instance()->FGDrawUIOverFG.value_or_default()))
+    {
+        auto frameId = static_cast<uint32_t>(_frameCount - indexDiff);
+        result = XeFGProxy::D3D12TagFrameResource()(_swapChainContext, tagCmdList, frameId, &resourceParam);
+        LOG_DEBUG("D3D12TagFrameResource, frameId: {}, type: {} result: {} ({})", frameId, magic_enum::enum_name(type),
+                  magic_enum::enum_name(result), (int32_t) result);
+    }
+
+    // Potentially we don't need to restore but do it just to be safe
+    if (movedToCopyDest)
+    {
+        ResourceBarrier(fResource->cmdList, resourceParam.pResource, D3D12_RESOURCE_STATE_COPY_DEST, taggedState);
+    }
+
+    if (result != XEFG_SWAPCHAIN_RESULT_SUCCESS)
+    {
+        State::Instance().fgChanged = true;
+        UpdateTarget();
+        Deactivate();
+
+        return false;
+    }
+
+    return true;
+}
+
+bool XeFG_Dx12::SendsDistortion() const
+{
+    return _lastDistortionFrame != 0 && _frameCount >= _lastDistortionFrame &&
+           _frameCount - _lastDistortionFrame < BUFFER_COUNT * 2;
+}
+
+void XeFG_Dx12::DistortInputs(int fIndex)
+{
+    if (!_tagAtPresent[fIndex][FG_ResourceType::Depth] || !_tagAtPresent[fIndex][FG_ResourceType::Velocity])
+        return;
+
+    auto field = ReadyResource(FG_ResourceType::Distortion, fIndex);
+    auto depth = ReadyResource(FG_ResourceType::Depth, fIndex);
+    auto velocity = ReadyResource(FG_ResourceType::Velocity, fIndex);
+
+    // The effect can be off for the frame, they go out as they are then
+    if (!field.has_value() || !depth.has_value() || !velocity.has_value())
+        return;
+
+    auto cmdList = GetUICommandList(fIndex);
+
+    if (cmdList == nullptr)
+        return;
+
+    const auto& backbuffer = State::Instance().currentSwapchainDesc.BufferDesc;
+    float velocityScale[2] = { _mvScaleX[fIndex], _mvScaleY[fIndex] };
+
+    // XeFG wants both at the same size
+    if (!ConvertDepthVelocity(_inputConverts[fIndex], cmdList, depth.value(), velocity.value(), &field.value(),
+                              _highResMVs ? std::optional(FfxApiDimensions2D { backbuffer.Width, backbuffer.Height })
+                                          : std::nullopt,
+                              true, velocityScale))
+    {
+        LOG_WARN("Can't distort depth and motion vectors, they are used undistorted");
+        return;
+    }
+
+    std::unique_lock<std::shared_mutex> lock(_resourceMutex[fIndex]);
+
+    // Used up, another present of the frame must not distort them again
+    _frameResources[fIndex].erase(FG_ResourceType::Distortion);
+
+    _frameResources[fIndex][FG_ResourceType::Depth] = depth.value();
+    _frameResources[fIndex][FG_ResourceType::Velocity] = velocity.value();
+    _mvScaleX[fIndex] = velocityScale[0];
+    _mvScaleY[fIndex] = velocityScale[1];
 }
 
 bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
@@ -1428,15 +1548,29 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
 
     if (type == FG_ResourceType::Distortion)
     {
-        if (!_noDistortionField[fIndex] && (_frameResources[fIndex][type].validity == FG_ResourceValidity::ValidNow))
-        {
+        if (!_noDistortionField[fIndex])
             return false;
-        }
+
+        _lastDistortionFrame = _frameCount;
     }
 
-    if ((type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity) && _frameResources[fIndex].contains(type))
+    const bool depthOrVelocity = type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity;
+
+    if (depthOrVelocity && _frameResources[fIndex].contains(type))
     {
         return false;
+    }
+
+    // The first frame's depth and motion vectors can be tagged already when its field comes, it goes without it
+    const bool tagAtPresent = depthOrVelocity && SendsDistortion();
+
+    if (depthOrVelocity)
+        _tagAtPresent[fIndex][type] = tagAtPresent;
+
+    if ((tagAtPresent || type == FG_ResourceType::Distortion) &&
+        inputResource->validity == FG_ResourceValidity::ValidNow)
+    {
+        inputResource->validity = FG_ResourceValidity::ValidButMakeCopy;
     }
 
     if (inputResource->cmdList == nullptr && inputResource->validity == FG_ResourceValidity::ValidNow)
@@ -1445,11 +1579,8 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
         return false;
     }
 
-    if (type == FG_ResourceType::Distortion)
-    {
-        LOG_TRACE("Distortion field is not supported by XeFG");
-        return false;
-    }
+    // XeFG and our shaders are on the real device
+    inputResource->cmdList = Util::WithoutReShade(inputResource->cmdList);
 
     auto fResource = &_frameResources[fIndex][type];
     fResource->type = type;
@@ -1462,6 +1593,7 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
     fResource->height = inputResource->height;
     fResource->cmdList = inputResource->cmdList;
     fResource->flip = inputResource->flip;
+    fResource->distortion = inputResource->distortion;
 
     // A new resource for the slot, its old copy is stale. A re-tag passes the slot itself
     if (inputResource != fResource)
@@ -1525,7 +1657,10 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
     }
 
     // We usually don't copy any resources for XeFG, the ones with this tag are the exception
-    if (inputResource->cmdList != nullptr && fResource->validity == FG_ResourceValidity::ValidButMakeCopy)
+    // The inverted depth is a copy already
+    if (tagAtPresent && fResource->copy != nullptr)
+        fResource->validity = FG_ResourceValidity::UntilPresent;
+    else if (inputResource->cmdList != nullptr && fResource->validity == FG_ResourceValidity::ValidButMakeCopy)
     {
         LOG_DEBUG("Making a resource copy of: {}", magic_enum::enum_name(type));
 
@@ -1548,10 +1683,21 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
         fResource->validity = FG_ResourceValidity::UntilPresent;
     }
 
+    if (type == FG_ResourceType::Distortion)
+    {
+        _noDistortionField[fIndex] = false;
+        SetResourceReady(type, fIndex);
+        return true;
+    }
+
+    if (tagAtPresent)
+    {
+        SetResourceReady(type, fIndex);
+        return true;
+    }
+
     if (type == FG_ResourceType::UIColor)
         _noUi[fIndex] = false;
-    else if (type == FG_ResourceType::Distortion)
-        _noDistortionField[fIndex] = false;
     else if (type == FG_ResourceType::HudlessColor)
         _noHudless[fIndex] = false;
 
@@ -1579,66 +1725,8 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
             lastFormat[fIndex] = desc.Format;
         }
 
-        xefg_swapchain_d3d12_resource_data_t resourceParam = GetResourceData(type, fIndex);
-        auto taggedState = resourceParam.incomingState;
-        bool movedToCopyDest = false;
-        auto tagCmdList = fResource->cmdList;
-
-        // SDK version 2.1.1 fixes those issues
-        if (version < feature_version { 1, 2, 2 })
-        {
-            // HACK: XeFG docs lie and cmd list is technically required as it checks for it
-            // But it doesn't seem to use it when the validity is UNTIL_NEXT_PRESENT
-            // https://github.com/intel/xess/issues/45
-            // Not stored, a later re-tag would use it for a barrier
-            if (tagCmdList == nullptr && resourceParam.validity == XEFG_SWAPCHAIN_RV_UNTIL_NEXT_PRESENT)
-                tagCmdList = (ID3D12GraphicsCommandList*) 1;
-
-            // HACK: XeFG seems to crash if the resource is in COPY_SOURCE state
-            // even though the docs say it's the preferred state
-            // https://github.com/intel/xess/issues/47
-            // Tagged resource can be our flip or invert copy
-            if (taggedState == D3D12_RESOURCE_STATE_COPY_SOURCE && inputResource->cmdList != nullptr)
-            {
-                ResourceBarrier(inputResource->cmdList, resourceParam.pResource, taggedState,
-                                D3D12_RESOURCE_STATE_COPY_DEST);
-
-                resourceParam.incomingState = D3D12_RESOURCE_STATE_COPY_DEST;
-                movedToCopyDest = true;
-            }
-        }
-
-        int indexDiff = GetIndex() - fIndex;
-        if (indexDiff < 0)
-            indexDiff += BUFFER_COUNT;
-
-        auto result = XEFG_SWAPCHAIN_RESULT_SUCCESS;
-
-        // We will us UI color later with Render UI
-        if (type != FG_ResourceType::UIColor ||
-            (XeFGProxy::SetUiCompositionState() != nullptr || Config::Instance()->FGDrawUIOverFG.value_or_default()))
-        {
-            auto frameId = static_cast<uint32_t>(_frameCount - indexDiff);
-            result = XeFGProxy::D3D12TagFrameResource()(_swapChainContext, tagCmdList, frameId, &resourceParam);
-            LOG_DEBUG("D3D12TagFrameResource, frameId: {}, type: {} result: {} ({})", frameId,
-                      magic_enum::enum_name(type), magic_enum::enum_name(result), (int32_t) result);
-        }
-
-        // Potentially we don't need to restore but do it just to be safe
-        if (movedToCopyDest)
-        {
-            ResourceBarrier(inputResource->cmdList, resourceParam.pResource, D3D12_RESOURCE_STATE_COPY_DEST,
-                            taggedState);
-        }
-
-        if (result != XEFG_SWAPCHAIN_RESULT_SUCCESS)
-        {
-            State::Instance().fgChanged = true;
-            UpdateTarget();
-            Deactivate();
-
+        if (!TagResource(type, fIndex))
             return false;
-        }
 
         SetResourceReady(type, fIndex);
     }

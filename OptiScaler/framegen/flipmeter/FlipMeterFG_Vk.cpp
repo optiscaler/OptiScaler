@@ -4,6 +4,7 @@
 #include <Config.h>
 #include <State.h>
 
+#include <framegen/CameraProjection.h>
 #include <framegen/nvngx/Nvngx_FG.h>
 #include <hooks/Vulkan_Hooks.h>
 #include <low_latency/input/input_common.h>
@@ -175,11 +176,10 @@ void FlipMeterFG_Vk::ApplyConfig(bool enable)
     config.mode = enable ? Mode() : AmdExtFlipMeterMode_Off;
     config.generatedFrames = enable ? std::max(_generatedPerFrame, 1u) : 0;
 
-    // As FSR sets them
     if (enable)
     {
-        if (_features.supportedModes & AmdExtFlipMeterCaps_FlipTimer)
-            config.flags |= AmdExtFlipMeterConfig_AllowFlipTimer;
+        if (_features.supportedModes & AmdExtFlipMeterCaps_HwFlipQueue)
+            config.flags |= AmdExtFlipMeterConfig_AllowHwFlipQueue;
 
         if (_features.supportedModes & AmdExtFlipMeterCaps_Bit5)
             config.flags |= AmdExtFlipMeterConfig_Bit1;
@@ -206,6 +206,7 @@ void FlipMeterFG_Vk::ApplyConfig(bool enable)
 
     _configResult = result;
     _configStatus = config.status;
+    _pacerType = config.pacerType;
     _metering = result == VK_SUCCESS && enable;
     _markResult = VK_SUCCESS;
     _discontinuity = true;
@@ -401,7 +402,8 @@ bool FlipMeterFG_Vk::CreateSwapchain(VkDevice device, const VkSwapchainCreateInf
 
     // One with the game, one with the presenter and a spare
     // ponytail: no mutable format, a game making sRGB views of a UNORM swapchain needs it mirrored here
-    _proxies.resize(std::max(pCreateInfo->minImageCount, 2u) + 1);
+    const bool exactCount = static_cast<bool>(state.gameQuirks & GameQuirk::ExactSwapchainImageCount);
+    _proxies.resize(std::max(pCreateInfo->minImageCount, 2u) + (exactCount ? 0 : 1));
 
     bool proxiesCreated = true;
 
@@ -578,12 +580,12 @@ VkResult FlipMeterFG_Vk::QueuePresent(VkQueue queue, const VkPresentInfoKHR* pPr
 
     bool generated = false;
 
-    if (IsActive() && !IsPaused())
+    if (IsGenerating())
     {
         OwnedLockGuard lock(Mutex, 2);
 
         // Game stopped sending new frames, menus and such
-        if ((_fgFramePresentId - _lastFGFramePresentId) > 3 && !_waitingNewFrameData)
+        if ((_fgFramePresentId - _lastFGFramePresentId) > 3)
         {
             LOG_DEBUG("Pausing FG");
             Deactivate();
@@ -727,8 +729,14 @@ void FlipMeterFG_Vk::SetFrameParameters(int fIndex, const VkFGResource& depth, c
     UINT rectHeight = 0;
     UINT rectLeft = 0;
     UINT rectTop = 0;
-    GetInterpolationRect(rectWidth, rectHeight, fIndex);
-    GetInterpolationPos(rectLeft, rectTop, fIndex);
+    // The upscaler's output size isn't the frame's rect: games can upscale each view of a split screen on its own, and
+    // the replacements may leave everything outside the rect unwritten. Without a rect the whole backbuffer is used.
+    const bool upscalerInput = State::Instance().activeFgInput == FGInput::Upscaler;
+    if (!upscalerInput)
+    {
+        GetInterpolationRect(rectWidth, rectHeight, fIndex);
+        GetInterpolationPos(rectLeft, rectTop, fIndex);
+    }
 
     if (rectWidth == 0 || rectHeight == 0 || rectLeft + rectWidth > _swapchainExtent.width ||
         rectTop + rectHeight > _swapchainExtent.height)
@@ -744,6 +752,19 @@ void FlipMeterFG_Vk::SetFrameParameters(int fIndex, const VkFGResource& depth, c
     SetNgxResource(_ngxDepth, depth);
     SetNgxResource(_ngxVelocity, velocity);
 
+    // OptiFG uses the whole backbuffer. Check both the used area and the image extent advertised to NGX.
+    if (upscalerInput && hudless != nullptr)
+    {
+        const auto imageWidth = hudless->imageWidth != 0 ? hudless->imageWidth : hudless->width;
+        const auto imageHeight = hudless->imageHeight != 0 ? hudless->imageHeight : hudless->height;
+        if ((hudless->width != 0 && hudless->width < rectWidth) ||
+            (hudless->height != 0 && hudless->height < rectHeight) || imageWidth < rectWidth ||
+            imageHeight < rectHeight)
+        {
+            hudless = nullptr;
+        }
+    }
+
     if (hudless != nullptr)
         SetNgxResource(_ngxHudless, *hudless);
 
@@ -758,7 +779,10 @@ void FlipMeterFG_Vk::SetFrameParameters(int fIndex, const VkFGResource& depth, c
     SetSubrect(_parameters, "DLSSG.OutputInterpolated", rectLeft, rectTop, (UINT) rectWidth, rectHeight);
     SetSubrect(_parameters, "DLSSG.Depth", 0, 0, depth.width, depth.height);
     SetSubrect(_parameters, "DLSSG.MVecs", 0, 0, velocity.width, velocity.height);
-    SetSubrect(_parameters, "DLSSG.HUDLess", rectLeft, rectTop, (UINT) rectWidth, rectHeight);
+    if (upscalerInput && hudless == nullptr)
+        SetSubrect(_parameters, "DLSSG.HUDLess", 0, 0, 0, 0);
+    else
+        SetSubrect(_parameters, "DLSSG.HUDLess", rectLeft, rectTop, (UINT) rectWidth, rectHeight);
     SetSubrect(_parameters, "DLSSG.UI", 0, 0, 0, 0);
 
     // DLSSG wants near < far, the upscaler input has them swapped for inverted depth like FFX wants
@@ -774,15 +798,16 @@ void FlipMeterFG_Vk::SetFrameParameters(int fIndex, const VkFGResource& depth, c
     memset(_cameraViewToClip, 0, sizeof(_cameraViewToClip));
     memset(_clipToCameraView, 0, sizeof(_clipToCameraView));
 
-    // XMMatrixPerspectiveFovRH fails on invalid values, the replacements fall back to near, far and FOV without it
-    if (cameraNear > 0.0f && std::isfinite(cameraFar) && !XMScalarNearEqual(vFov, 0.0f, 0.00001f) &&
+    // Can't be built from invalid values, the replacements fall back to near, far and FOV without it
+    if (cameraNear > 0.0f && std::isfinite(cameraNear) && !XMScalarNearEqual(vFov, 0.0f, 0.00001f) &&
         !XMScalarNearEqual(aspectRatio, 0.0f, 0.00001f))
     {
         const float matrixFar = XMScalarNearEqual(cameraNear, cameraFar, 0.00001f) ? cameraFar + 1.0f : cameraFar;
 
         // A reverse-Z projection for inverted depth, replacements read near and far back out of it
-        const auto viewToClip = XMMatrixPerspectiveFovRH(vFov, aspectRatio, IsInvertedDepth() ? matrixFar : cameraNear,
-                                                         IsInvertedDepth() ? cameraNear : matrixFar);
+        const auto viewToClip =
+            CameraProjection::Perspective(vFov, aspectRatio, IsInvertedDepth() ? matrixFar : cameraNear,
+                                          IsInvertedDepth() ? cameraNear : matrixFar, true);
 
         XMStoreFloat4x4((XMFLOAT4X4*) _cameraViewToClip, viewToClip);
         XMStoreFloat4x4((XMFLOAT4X4*) _clipToCameraView, XMMatrixInverse(nullptr, viewToClip));
@@ -939,7 +964,8 @@ bool FlipMeterFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo, QueuedFrame&
 
     ImageBarrier(cmdBuffer, _backbufferCopy.image, copyFormat, presented.layout, BackbufferLayout);
 
-    const auto inputLayout = Nvngx_FG::vkInputLayout();
+    // The provider the feature runs on, a pending switch moves it with the first evaluate below
+    const auto inputLayout = Nvngx_FG::vkInputLayout(_handle);
     _parameters.Set(Nvngx_FG::InputLayoutParameter, (unsigned int) inputLayout);
 
     for (auto input : inputs)
@@ -1184,10 +1210,12 @@ VkResult FlipMeterFG_Vk::PresentQueued(const QueuedFrame& frame)
         if (i > 0)
             targetQpc += frame.step;
 
-        // The frame index mode holds one flip at a time, from the flip before it: the first present goes out at its
-        // time and the others after the flip before them, half a step early.
+        // The driver's timer holds one flip at a time: the first present goes out at its time and the others after the
+        // flip before them, half a step early. Presents the driver doesn't take for pacing all go out at their time.
+        const bool held = i > 0 && frame.metered && _markResult == VK_SUCCESS;
+
         if (frame.generated > 0)
-            WaitUntil(i == 0 ? targetQpc : targetQpc - frame.step / 2);
+            WaitUntil(held ? targetQpc - frame.step / 2 : targetQpc);
 
         VkMarkFrameGenInfoAMD info { VK_STRUCTURE_TYPE_MARK_FRAME_GEN_INFO_AMD };
         info.presentId = frame.presentId;
@@ -1338,6 +1366,12 @@ bool FlipMeterFG_Vk::ReleaseSwapchain(HWND hwnd)
 {
     ReleaseSwapchainResources();
     return true;
+}
+
+void FlipMeterFG_Vk::OnDeviceDestroyed()
+{
+    Shutdown();
+    IFGFeature_Vk::OnDeviceDestroyed();
 }
 
 bool FlipMeterFG_Vk::Shutdown()

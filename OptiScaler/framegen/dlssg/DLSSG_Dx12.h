@@ -19,6 +19,9 @@ class DLSSG_Dx12 : public virtual IFGFeature_Dx12, public DLSSG_Common
 
     bool Dispatch();
 
+    // Makes a bidirectional field in the motion vectors' units out of an FFX one, before Dispatch tags it
+    void ConvertDistortion(int fIndex);
+
   protected:
     void ReleaseObjects() override final;
     void CreateObjects(ID3D12Device* InDevice) override final;
@@ -55,11 +58,9 @@ class DLSSG_Dx12 : public virtual IFGFeature_Dx12, public DLSSG_Common
         if (StreamlineProxy::Module() == nullptr)
             StreamlineProxy::LoadStreamline();
 
-        if (StreamlineProxy::Module() != nullptr && !StreamlineProxy::IsD3D12Inited() &&
-            State::Instance().currentD3D12Device != nullptr)
-        {
-            StreamlineProxy::InitWithD3D12(State::Instance().currentD3D12Device);
-        }
+        // The device is set with the swapchain's command queue (CreateSwapchainInternal)
+        if (StreamlineProxy::Module() != nullptr)
+            StreamlineProxy::PrepareD3D12();
     }
 
     ~DLSSG_Dx12();

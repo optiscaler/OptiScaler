@@ -21,7 +21,6 @@
 #include <inputs/FSR3_Dx12.h>
 #include <inputs/NVNGX_DLSS.h>
 #include <inputs/FfxApi_Dx12.h>
-#include <inputs/FfxApiExe_Dx12.h>
 #include <inputs/XeSS_Dx12.h>
 
 #include <detours/detours.h>
@@ -325,13 +324,6 @@ static std::shared_ptr<const RootSigLayout> GetRootSigLayout(ID3D12RootSignature
     std::shared_lock<std::shared_mutex> lock(s_rootSigLayoutsMutex);
     auto it = s_rootSigLayouts.find(rootSignature);
     return (it != s_rootSigLayouts.end()) ? it->second : nullptr;
-}
-
-// Kept for external users
-UINT GetRootParameterCount(ID3D12RootSignature* pRootSignature)
-{
-    auto layout = GetRootSigLayout(pRootSignature);
-    return layout ? static_cast<UINT>(layout->params.size()) : 0;
 }
 
 static std::shared_ptr<const RootSigLayout> BuildRootSigLayout(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* desc)
@@ -1371,7 +1363,6 @@ static void CALLBACK D3D12DebugCallback(D3D12_MESSAGE_CATEGORY Category, D3D12_M
 #endif
 
 static void HookToDevice(ID3D12Device* InDevice);
-static void UnhookDevice();
 static void HookD3D12DeviceRelease(ID3D12Device* device);
 static PFN_Release OriginalD3D12DeviceRelease(IUnknown* device);
 
@@ -1485,9 +1476,6 @@ static HRESULT hkD3D12CreateDevice(IUnknown* pAdapter, D3D_FEATURE_LEVEL Minimum
                 _intelD3D12Device->Release();
         }
 
-        // if (Config::Instance()->UESpoofIntelAtomics64.value_or_default())
-        //     UnhookDevice();
-
         if (State::Instance().gameQuirks & GameQuirk::CreateSLOnThe2ndDevice)
         {
             static void* lastDevice = nullptr;
@@ -1500,7 +1488,7 @@ static HRESULT hkD3D12CreateDevice(IUnknown* pAdapter, D3D_FEATURE_LEVEL Minimum
                 reflexConst.useMarkersToOptimize = false;
 
                 ScopedOptiScalerReflex optiScalerCall {};
-                auto result = StreamlineProxy::ReflexSetOptions()(reflexConst);
+                auto result = StreamlineProxy::Call(StreamlineProxy::ReflexSetOptions(), reflexConst);
                 LOG_TRACE("ReflexSetOptions");
             }
 
@@ -1737,7 +1725,6 @@ static ULONG D3D12DeviceRelease(IUnknown* device, PFN_Release original)
         FSR3Dx12DeviceDestroyed(device);
         NVNGXDx12DeviceDestroyed(device);
         FfxApiDx12DeviceDestroyed(device);
-        FfxApiExeDx12DeviceDestroyed(device);
         XeSSDx12DeviceDestroyed(device);
     }
 
@@ -1803,33 +1790,6 @@ static PFN_Release OriginalD3D12DeviceRelease(IUnknown* device)
     }
 
     return nullptr;
-}
-
-static void UnhookD3D12DeviceRelease()
-{
-    std::scoped_lock lock(_d3d12DeviceReleaseMutex);
-
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    for (size_t i = 0; i < std::size(o_D3D12DeviceRelease); i++)
-    {
-        if (o_D3D12DeviceRelease[i] != nullptr)
-            DetourDetach(&(PVOID&) o_D3D12DeviceRelease[i], (PVOID) hkD3D12DeviceReleases[i]);
-    }
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to unhook ID3D12Device::Release, error: {:X}", detourResult);
-        return;
-    }
-
-    for (size_t i = 0; i < std::size(o_D3D12DeviceRelease); i++)
-    {
-        o_D3D12DeviceRelease[i] = nullptr;
-        _d3d12DeviceReleaseTargets[i] = nullptr;
-    }
 }
 
 VALIDATE_HOOK(hkCheckFeatureSupport, PFN_CheckFeatureSupport)
@@ -2546,60 +2506,15 @@ static void HookToDevice(ID3D12Device* InDevice)
                 }
             }
         }
-        else
+        // Its Streamline device follows the game's device creations (hkD3D12CreateDevice)
+        else if (State::Instance().gameQuirks & GameQuirk::CreateSLOnThe2ndDevice)
             StreamlineProxy::InitWithD3D12(InDevice);
+
+        // Only slInit here, this can be a device the game probes with. The swapchain's device is the one Streamline
+        // gets (DLSSG_Dx12).
+        else
+            StreamlineProxy::PrepareD3D12();
     }
-}
-
-static void UnhookDevice()
-{
-    LOG_FUNC();
-
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    if (o_CreateSampler != nullptr)
-        DetourDetach(&(PVOID&) o_CreateSampler, hkCreateSampler);
-
-    if (o_CreateSampler2 != nullptr)
-        DetourDetach(&(PVOID&) o_CreateSampler2, hkCreateSampler2);
-
-    if (o_CreateComputePipelineState != nullptr)
-        DetourDetach(&(PVOID&) o_CreateComputePipelineState, hkCreateComputePipelineState);
-
-    if (o_CreateRootSignature != nullptr)
-        DetourDetach(&(PVOID&) o_CreateRootSignature, hkCreateRootSignature);
-
-    if (o_CheckFeatureSupport != nullptr)
-        DetourDetach(&(PVOID&) o_CheckFeatureSupport, hkCheckFeatureSupport);
-
-    if (o_CreateCommittedResource != nullptr)
-        DetourDetach(&(PVOID&) o_CreateCommittedResource, hkCreateCommittedResource);
-
-    if (o_CreatePlacedResource != nullptr)
-        DetourDetach(&(PVOID&) o_CreatePlacedResource, hkCreatePlacedResource);
-
-    if (o_GetResourceAllocationInfo != nullptr)
-        DetourDetach(&(PVOID&) o_GetResourceAllocationInfo, hkGetResourceAllocationInfo);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to unhook ID3D12Device methods, error: {:X}", detourResult);
-    }
-    else
-    {
-        o_CreateSampler = nullptr;
-        o_CreateSampler2 = nullptr;
-        o_CreateComputePipelineState = nullptr;
-        o_CheckFeatureSupport = nullptr;
-        o_CreateCommittedResource = nullptr;
-        o_CreatePlacedResource = nullptr;
-        o_GetResourceAllocationInfo = nullptr;
-    }
-
-    UnhookD3D12DeviceRelease();
-    ResTrack_Dx12::ReleaseDeviceHooks();
 }
 
 void D3D12Hooks::Hook()
@@ -2642,54 +2557,6 @@ void D3D12Hooks::HookAgility(HMODULE module)
             o_D3D12GetInterface = nullptr;
         }
     }
-}
-
-void D3D12Hooks::Unhook()
-{
-    if (o_D3D12CreateDevice == nullptr)
-        return;
-
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    if (o_CreateSampler != nullptr)
-        DetourDetach(&(PVOID&) o_CreateSampler, hkCreateSampler);
-
-    if (o_CreateSampler2 != nullptr)
-        DetourDetach(&(PVOID&) o_CreateSampler2, hkCreateSampler2);
-
-    if (o_CreateComputePipelineState != nullptr)
-        DetourDetach(&(PVOID&) o_CreateComputePipelineState, hkCreateComputePipelineState);
-
-    if (o_CheckFeatureSupport != nullptr)
-        DetourDetach(&(PVOID&) o_CheckFeatureSupport, hkCheckFeatureSupport);
-
-    if (o_CreateCommittedResource != nullptr)
-        DetourDetach(&(PVOID&) o_CreateCommittedResource, hkCreateCommittedResource);
-
-    if (o_CreatePlacedResource != nullptr)
-        DetourDetach(&(PVOID&) o_CreatePlacedResource, hkCreatePlacedResource);
-
-    if (o_GetResourceAllocationInfo != nullptr)
-        DetourDetach(&(PVOID&) o_GetResourceAllocationInfo, hkGetResourceAllocationInfo);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to unhook ID3D12Device methods, error: {:X}", detourResult);
-    }
-    else
-    {
-        o_CreateSampler = nullptr;
-        o_CreateSampler2 = nullptr;
-        o_CreateComputePipelineState = nullptr;
-        o_CheckFeatureSupport = nullptr;
-        o_CreateCommittedResource = nullptr;
-        o_CreatePlacedResource = nullptr;
-        o_GetResourceAllocationInfo = nullptr;
-    }
-
-    UnhookD3D12DeviceRelease();
 }
 
 void D3D12Hooks::HookDevice(ID3D12Device* device) { HookToDevice(device); }

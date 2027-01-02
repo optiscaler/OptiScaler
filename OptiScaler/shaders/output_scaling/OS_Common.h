@@ -2,6 +2,8 @@
 
 #include "SysUtils.h"
 
+#include <Config.h>
+
 struct alignas(256) Constants
 {
     int32_t srcWidth;
@@ -10,509 +12,26 @@ struct alignas(256) Constants
     int32_t destHeight;
 };
 
-// Lanczos with luminance correction
-inline static std::string downsampleCodeKaiser2 = R"(
-#ifdef VK_MODE
-cbuffer Params : register(b0, space0)
-#else
-cbuffer Params : register(b0)
-#endif
+// Picks the shader to use, ratio is the size of the upscaled image divided by the display size.
+// The FSR1 shader can only upscale, for downscaling it does a single bilinear sample. That averages at most 2x2 texels,
+// so above a ratio of 2.0 it would skip some of them and look pixelated.
+inline static Scaler GetScalerForRatio(float ratio)
 {
-    int _SrcWidth;
-    int _SrcHeight;
-    int _DstWidth;
-    int _DstHeight;
-};
-
-#ifdef VK_MODE
-[[vk::binding(1, 0)]]
-#endif
-Texture2D<float4> InputTexture : register(t0);
-
-#ifdef VK_MODE
-[[vk::binding(2, 0)]]
-#endif
-RWTexture2D<float4> OutputTexture : register(u0);
-
-#ifdef VK_MODE
-[[vk::binding(3, 0)]]
-#endif
-SamplerState LinearClampSampler : register(s0);
-
-static int ClampInt(int v, int lo, int hi)
-{
-    return min(max(v, lo), hi);
+    const auto scaler = Config::Instance()->OutputScalingDownscaler.value_or_default();
+    return scaler == Scaler::FSR1 && ratio > 2.0f ? Scaler::Bicubic : scaler;
 }
-
-static float Sinc(float x)
-{
-    x *= 3.1415926535f;
-    if (abs(x) < 1e-5f)
-        return 1.0f;
-    return sin(x) / x;
-}
-
-// Modified Bessel function I0 approximation (good enough for Kaiser window).
-// Based on common Cephes-style polynomial approximations.
-static float I0(float x)
-{
-    float ax = abs(x);
-    if (ax < 3.75f)
-    {
-        float t = x / 3.75f;
-        float t2 = t * t;
-        return 1.0f
-            + t2 * (3.5156229f
-            + t2 * (3.0899424f
-            + t2 * (1.2067492f
-            + t2 * (0.2659732f
-            + t2 * (0.0360768f
-            + t2 * 0.0045813f)))));
-    }
-    else
-    {
-        float t = 3.75f / ax;
-        return (exp(ax) / sqrt(ax)) *
-            (0.39894228f
-            + t * (0.01328592f
-            + t * (0.00225319f
-            + t * (-0.00157565f
-            + t * (0.00916281f
-            + t * (-0.02057706f
-            + t * (0.02635537f
-            + t * (-0.01647633f
-            + t * 0.00392377f))))))));
-    }
-}
-
-static float KaiserWindow(float x, float a, float beta, float invI0Beta)
-{
-    float ax = abs(x);
-    if (ax >= a)
-        return 0.0f;
-
-    // t in [0..1]
-    float r = ax / a;
-    float t = sqrt(saturate(1.0f - r * r));
-
-    // w(x) = I0(beta * t) / I0(beta)
-    return I0(beta * t) * invI0Beta;
-}
-
-static float Kaiser(float x, float a, float beta, float invI0Beta)
-{
-    // h(x) = sinc(x) * w(x)
-    return Sinc(x) * KaiserWindow(x, a, beta, invI0Beta);
-}
-
-// Radius 2 => taps at {-1,0,1,2} (4 taps) like your Lanczos2 version.
-static const float A_KAISER = 2.0f;
-
-// Post-TAA friendly default. Expose as a constant/CB if you want.
-static const float BETA = 5.0f;
-
-[numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID)
-{
-    uint ox = id.x;
-    uint oy = id.y;
-    if (ox >= (uint)_DstWidth || oy >= (uint)_DstHeight)
-        return;
-
-    float2 dst = float2((float)ox + 0.5f, (float)oy + 0.5f);
-    float2 scale = float2((float)_SrcWidth / (float)_DstWidth,
-                          (float)_SrcHeight / (float)_DstHeight);
-
-    float2 srcPos = dst * scale - 0.5f;
-
-    float2 ip = floor(srcPos);
-    float2 f = srcPos - ip;
-
-    int2 base = (int2)ip - int2(1, 1);
-
-    // Precompute 1/I0(beta) once per pixel.
-    float invI0Beta = 1.0f / I0(BETA);
-
-    float wx[4];
-    float wy[4];
-    float sumWx = 0.0f;
-    float sumWy = 0.0f;
-
-    [unroll]
-    for (int i = 0; i < 4; ++i)
-    {
-        float dx = (float)i - 1.0f - f.x;
-        wx[i] = Kaiser(dx, A_KAISER, BETA, invI0Beta);
-        sumWx += wx[i];
-
-        float dy = (float)i - 1.0f - f.y;
-        wy[i] = Kaiser(dy, A_KAISER, BETA, invI0Beta);
-        sumWy += wy[i];
-    }
-
-    float invSumWx = (sumWx != 0.0f) ? (1.0f / sumWx) : 0.0f;
-    float invSumWy = (sumWy != 0.0f) ? (1.0f / sumWy) : 0.0f;
-
-    [unroll]
-    for (int i = 0; i < 4; ++i)
-    {
-        wx[i] *= invSumWx;
-        wy[i] *= invSumWy;
-    }
-
-    float2 invSrc = 1.0f / float2((float)_SrcWidth, (float)_SrcHeight);
-
-    float3 acc = 0.0f;
-
-    // Keep your clamp; Kaiser rings less than Lanczos, but clamp is still useful post-TAA.
-    float3 mn = 1e30f;
-    float3 mx = -1e30f;
-
-    [unroll]
-    for (int j = 0; j < 4; ++j)
-    {
-        int y = ClampInt(base.y + j, 0, _SrcHeight - 1);
-        float wyj = wy[j];
-
-        [unroll]
-        for (int i = 0; i < 4; ++i)
-        {
-            int x = ClampInt(base.x + i, 0, _SrcWidth - 1);
-            float w = wx[i] * wyj;
-
-            float2 uv = (float2((float)x + 0.5f, (float)y + 0.5f)) * invSrc;
-            float3 s = InputTexture.SampleLevel(LinearClampSampler, uv, 0.0f).rgb;
-
-            mn = min(mn, s);
-            mx = max(mx, s);
-
-            acc += s * w;
-        }
-    }
-
-    float3 outRgb = clamp(acc, mn, mx);
-    OutputTexture[uint2(ox, oy)] = float4(outRgb, 1.0f);
-}
-)";
-
-inline static std::string downsampleCodeKaiser3 = R"(
-#ifdef VK_MODE
-cbuffer Params : register(b0, space0)
-#else
-cbuffer Params : register(b0)
-#endif
-{
-    int _SrcWidth;
-    int _SrcHeight;
-    int _DstWidth;
-    int _DstHeight;
-};
-
-#ifdef VK_MODE
-[[vk::binding(1, 0)]]
-#endif
-Texture2D<float4> InputTexture : register(t0);
-
-#ifdef VK_MODE
-[[vk::binding(2, 0)]]
-#endif
-RWTexture2D<float4> OutputTexture : register(u0);
-
-#ifdef VK_MODE
-[[vk::binding(3, 0)]]
-#endif
-SamplerState LinearClampSampler : register(s0);
-
-static int ClampInt(int v, int lo, int hi)
-{
-    return min(max(v, lo), hi);
-}
-
-static float Sinc(float x)
-{
-    x *= 3.1415926535f;
-    if (abs(x) < 1e-5f)
-        return 1.0f;
-    return sin(x) / x;
-}
-
-// Modified Bessel function I0 approximation.
-static float I0(float x)
-{
-    float ax = abs(x);
-    if (ax < 3.75f)
-    {
-        float t = x / 3.75f;
-        float t2 = t * t;
-        return 1.0f
-            + t2 * (3.5156229f
-            + t2 * (3.0899424f
-            + t2 * (1.2067492f
-            + t2 * (0.2659732f
-            + t2 * (0.0360768f
-            + t2 * 0.0045813f)))));
-    }
-    else
-    {
-        float t = 3.75f / ax;
-        return (exp(ax) / sqrt(ax)) *
-            (0.39894228f
-            + t * (0.01328592f
-            + t * (0.00225319f
-            + t * (-0.00157565f
-            + t * (0.00916281f
-            + t * (-0.02057706f
-            + t * (0.02635537f
-            + t * (-0.01647633f
-            + t * 0.00392377f))))))));
-    }
-}
-
-static float KaiserWindow(float x, float a, float beta, float invI0Beta)
-{
-    float ax = abs(x);
-    if (ax >= a)
-        return 0.0f;
-
-    float r = ax / a;
-    float t = sqrt(saturate(1.0f - r * r));
-    return I0(beta * t) * invI0Beta;
-}
-
-static float Kaiser(float x, float a, float beta, float invI0Beta)
-{
-    return Sinc(x) * KaiserWindow(x, a, beta, invI0Beta);
-}
-
-// Radius 3 => taps at {-2,-1,0,1,2,3} (6 taps) around ip
-static const float A_KAISER = 3.0f;
-
-// Good starting point for radius-3 Kaiser in post-TAA pipelines.
-static const float BETA = 6.0f;
-
-[numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID)
-{
-    uint ox = id.x;
-    uint oy = id.y;
-    if (ox >= (uint)_DstWidth || oy >= (uint)_DstHeight)
-        return;
-
-    float2 dst = float2((float)ox + 0.5f, (float)oy + 0.5f);
-    float2 scale = float2((float)_SrcWidth / (float)_DstWidth,
-                          (float)_SrcHeight / (float)_DstHeight);
-
-    float2 srcPos = dst * scale - 0.5f;
-
-    float2 ip = floor(srcPos);
-    float2 f = srcPos - ip;
-
-    // For radius 3, use taps centered around ip with offset -2..+3
-    int2 base = (int2)ip - int2(2, 2);
-
-    float invI0Beta = 1.0f / I0(BETA);
-
-    float wx[6];
-    float wy[6];
-    float sumWx = 0.0f;
-    float sumWy = 0.0f;
-
-    [unroll]
-    for (int i = 0; i < 6; ++i)
-    {
-        float dx = (float)i - 2.0f - f.x;
-        wx[i] = Kaiser(dx, A_KAISER, BETA, invI0Beta);
-        sumWx += wx[i];
-
-        float dy = (float)i - 2.0f - f.y;
-        wy[i] = Kaiser(dy, A_KAISER, BETA, invI0Beta);
-        sumWy += wy[i];
-    }
-
-    float invSumWx = (sumWx != 0.0f) ? (1.0f / sumWx) : 0.0f;
-    float invSumWy = (sumWy != 0.0f) ? (1.0f / sumWy) : 0.0f;
-
-    [unroll]
-    for (int i = 0; i < 6; ++i)
-    {
-        wx[i] *= invSumWx;
-        wy[i] *= invSumWy;
-    }
-
-    float2 invSrc = 1.0f / float2((float)_SrcWidth, (float)_SrcHeight);
-
-    float3 acc = 0.0f;
-
-    // Keep clamp; helps with any negative-lobe kernels.
-    float3 mn = 1e30f;
-    float3 mx = -1e30f;
-
-    [unroll]
-    for (int j = 0; j < 6; ++j)
-    {
-        int y = ClampInt(base.y + j, 0, _SrcHeight - 1);
-        float wyj = wy[j];
-
-        [unroll]
-        for (int i = 0; i < 6; ++i)
-        {
-            int x = ClampInt(base.x + i, 0, _SrcWidth - 1);
-            float w = wx[i] * wyj;
-
-            float2 uv = (float2((float)x + 0.5f, (float)y + 0.5f)) * invSrc;
-            float3 s = InputTexture.SampleLevel(LinearClampSampler, uv, 0.0f).rgb;
-
-            mn = min(mn, s);
-            mx = max(mx, s);
-
-            acc += s * w;
-        }
-    }
-
-    float3 outRgb = clamp(acc, mn, mx);
-    OutputTexture[uint2(ox, oy)] = float4(outRgb, 1.0f);
-}
-)";
-
-inline static std::string downsampleCodeLanczos2 = R"(
-#ifdef VK_MODE
-cbuffer Params : register(b0, space0)
-#else
-cbuffer Params : register(b0)
-#endif
-{
-    int _SrcWidth;
-    int _SrcHeight;
-    int _DstWidth;
-    int _DstHeight;
-    float2 _Scale;
-    float2 _InvScale;
-    float2 _SrcOffset;
-};
-
-#ifdef VK_MODE
-[[vk::binding(1, 0)]]
-#endif
-Texture2D<float4> InputTexture : register(t0);
-
-#ifdef VK_MODE
-[[vk::binding(2, 0)]]
-#endif
-RWTexture2D<float4> OutputTexture : register(u0);
-
-#ifdef VK_MODE
-[[vk::binding(3, 0)]]
-#endif
-SamplerState LinearClampSampler : register(s0);
-
-static int ClampInt(int v, int lo, int hi)
-{
-    return min(max(v, lo), hi);
-}
-
-static float Sinc(float x)
-{
-    x *= 3.1415926535f;
-    if (abs(x) < 1e-5f)
-        return 1.0f;
-    return sin(x) / x;
-}
-
-static float Lanczos(float x, float a)
-{
-    float ax = abs(x);
-    if (ax >= a)
-        return 0.0f;
-    return Sinc(x) * Sinc(x / a);
-}
-
-// Set a=2 for Lanczos2, a=3 for Lanczos3 (but then you need 6x6 or bigger).
-static const float A_LANCZOS = 2.0f;
-
-[numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID)
-{
-    uint ox = id.x;
-    uint oy = id.y;
-    if (ox >= (uint) _DstWidth || oy >= (uint) _DstHeight)
-        return;
-
-    float2 dst = float2((float) ox + 0.5f, (float) oy + 0.5f);
-    float2 scale = float2((float) _SrcWidth / (float) _DstWidth,
-                          (float) _SrcHeight / (float) _DstHeight);
-
-    float2 srcPos = dst * scale - 0.5f;
-
-    float2 ip = floor(srcPos);
-    float2 f = srcPos - ip;
-
-    // For radius 2, use taps at {-1,0,1,2} around ip
-    int2 base = (int2) ip - int2(1, 1);
-
-    float wx[4];
-    float wy[4];
-    float sumWx = 0.0f;
-    float sumWy = 0.0f;
-
-    [unroll]
-    for (int i = 0; i < 4; ++i)
-    {
-        float dx = (float) i - 1.0f - f.x;
-        wx[i] = Lanczos(dx, A_LANCZOS);
-        sumWx += wx[i];
-
-        float dy = (float) i - 1.0f - f.y;
-        wy[i] = Lanczos(dy, A_LANCZOS);
-        sumWy += wy[i];
-    }
-
-    float invSumWx = (sumWx != 0.0f) ? (1.0f / sumWx) : 0.0f;
-    float invSumWy = (sumWy != 0.0f) ? (1.0f / sumWy) : 0.0f;
-
-    [unroll]
-    for (int i = 0; i < 4; ++i)
-    {
-        wx[i] *= invSumWx;
-        wy[i] *= invSumWy;
-    }
-
-    float2 invSrc = 1.0f / float2((float) _SrcWidth, (float) _SrcHeight);
-
-    float3 acc = 0.0f;
-
-    // Clamp like you did for bicubic is recommended (Lanczos rings more)
-    float3 mn = 1e30;
-    float3 mx = -1e30;
-
-    [unroll]
-    for (int j = 0; j < 4; ++j)
-    {
-        int y = ClampInt(base.y + j, 0, _SrcHeight - 1);
-        float wyj = wy[j];
-
-        [unroll]
-        for (int i = 0; i < 4; ++i)
-        {
-            int x = ClampInt(base.x + i, 0, _SrcWidth - 1);
-            float w = wx[i] * wyj;
-
-            // Sample at exact texel centers via UV
-            float2 uv = (float2((float) x + 0.5f, (float) y + 0.5f)) * invSrc;
-            float3 s = InputTexture.SampleLevel(LinearClampSampler, uv, 0.0f).rgb;
-
-            mn = min(mn, s);
-            mx = max(mx, s);
-
-            acc += s * w;
-        }
-    }
-
-    float3 outRgb = clamp(acc, mn, mx);
-    OutputTexture[uint2(ox, oy)] = float4(outRgb, 1.0f);
-}
-)";
 
 inline static std::string downsampleCodeLanczos3 = R"(
+// Lanczos3 downscaler
+//
+// Every output pixel is a weighted average of the source texels around it. The kernel (the weight by distance)
+// is stretched by the downscale ratio, so that all texels under an output pixel count. If some were left out,
+// thin lines would break up and fine patterns would turn into moire.
+//
+// The image is filtered along X first, then along Y. Pixels of an 8x8 group need mostly the same weights and
+// the same rows filtered along X, so the group calculates them once and shares them.
+//
+// A tap is one source texel read by the kernel along one axis.
 #ifdef VK_MODE
 cbuffer Params : register(b0, space0)
 #else
@@ -540,123 +59,162 @@ RWTexture2D<float4> OutputTexture : register(u0);
 #endif
 SamplerState LinearClampSampler : register(s0);
 
-static int ClampInt(int v, int lo, int hi)
-{
-    return min(max(v, lo), hi);
-}
+#define GROUP_SIZE 8
+
+// The kernel ends at this distance from its center, before stretching
+#define RADIUS 3.0f
+
+// Multiplies the stretching of the kernel. 1.0 removes nearly all detail too fine for the output but looks soft,
+// lower values are sharper and let more moire through
+#define KERNEL_WIDTH 0.85f
+
+// How far the result can go past the darkest and the brightest tap, as a fraction of their values
+#define OVERSHOOT 0.25f
+
+// Highest ratio the kernel is stretched for, same as the limit of the OutputScaling Multiplier setting
+#define MAX_SCALE 3.0f
+
+// Array sizes. Taps need at least 2 * RADIUS * MAX_SCALE, rows (GROUP_SIZE - 1) * MAX_SCALE + MAX_TAPS
+#define MAX_TAPS 20
+#define MAX_ROWS 48
+
+#define AXIS_X 0
+#define AXIS_Y 1
+
+// For the 8 columns (AXIS_X) and then the 8 rows (AXIS_Y) of the group: the texel index of the first tap and
+// the weights of all taps
+groupshared int g_FirstTap[2 * GROUP_SIZE];
+groupshared float g_Weight[2 * GROUP_SIZE * MAX_TAPS];
+
+// Source rows already filtered along X, one color for each column of the group
+groupshared float3 g_Color[MAX_ROWS * GROUP_SIZE];
 
 static float Sinc(float x)
 {
     x *= 3.1415926535f;
     if (abs(x) < 1e-5f)
-    {
         return 1.0f;
-    }
     return sin(x) / x;
 }
 
-static float Lanczos(float x, float a)
+// Sinc is the ideal lowpass filter but never ends, multiplying by a wider sinc fades it out at RADIUS
+static float Kernel(float x)
 {
-    float ax = abs(x);
-    if (ax >= a)
-    {
+    if (abs(x) >= RADIUS)
         return 0.0f;
-    }
-    return Sinc(x) * Sinc(x / a);
+
+    return Sinc(x) * Sinc(x / RADIUS);
 }
 
-// Lanczos3: a = 3, radius 3 => 6 taps per axis
-static const float A_LANCZOS = 3.0f;
-static const int   TAP_COUNT = 6;
-static const int   RADIUS    = 3;
-
-[numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID)
+// The kernel has negative weights, which make edges overshoot. A little of that looks sharp, but next to bright
+// HDR pixels it would be big enough to leave dark halos. The limit scales with the values of the taps and not with
+// the difference between them, that way a dark pixel stays dark no matter how bright its neighbour is.
+static float3 LimitRinging(float3 color, float3 mn, float3 mx)
 {
-    uint ox = id.x;
-    uint oy = id.y;
-    if (ox >= (uint)_DstWidth || oy >= (uint)_DstHeight)
+    return clamp(color, mn - abs(mn) * OVERSHOOT, mx + abs(mx) * OVERSHOOT);
+}
+
+[numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID,
+            uint threadIndex : SV_GroupIndex)
+{
+    float2 scale = float2((float) _SrcWidth / (float) _DstWidth, (float) _SrcHeight / (float) _DstHeight);
+    float2 kernelScale = clamp(scale * KERNEL_WIDTH, 1.0f, MAX_SCALE);
+    uint2 tapCount = min((uint2) ceil(2.0f * RADIUS * kernelScale), MAX_TAPS);
+    int2 srcLast = int2(_SrcWidth, _SrcHeight) - 1;
+    uint i;
+
+    // The work of each step is split between the 64 threads of the group, every thread takes each 64th item
+
+    // Step 1: weights. The array has room for the highest ratio, unused taps are outside of the kernel and get 0
+    for (i = threadIndex; i < 2 * GROUP_SIZE * MAX_TAPS; i += GROUP_SIZE * GROUP_SIZE)
     {
-        return;
+        uint tap = i % MAX_TAPS;
+        uint slot = i / MAX_TAPS;
+        uint axis = slot / GROUP_SIZE;
+
+        // Center of the output pixel in source texels, where whole numbers are texel centers
+        float srcPos = ((float) (groupId[axis] * GROUP_SIZE + slot % GROUP_SIZE) + 0.5f) * scale[axis] - 0.5f;
+        int firstTap = (int) ceil(srcPos - RADIUS * kernelScale[axis]);
+
+        g_Weight[i] = Kernel(((float) (firstTap + (int) tap) - srcPos) / kernelScale[axis]);
+
+        if (tap == 0)
+            g_FirstTap[slot] = firstTap;
     }
 
-    float2 dst = float2((float)ox + 0.5f, (float)oy + 0.5f);
-    float2 scale = float2((float)_SrcWidth / (float)_DstWidth,
-                          (float)_SrcHeight / (float)_DstHeight);
+    GroupMemoryBarrierWithGroupSync();
 
-    float2 srcPos = dst * scale - 0.5f;
+    // Step 2: filter along X all source rows needed by the group. Past the borders the edge texels are repeated
+    int firstRow = g_FirstTap[AXIS_Y * GROUP_SIZE];
+    int lastRow = g_FirstTap[AXIS_Y * GROUP_SIZE + GROUP_SIZE - 1] + (int) tapCount.y - 1;
+    uint rowCount = min((uint) (lastRow - firstRow + 1), MAX_ROWS);
 
-    float2 ip = floor(srcPos);
-    float2 f  = srcPos - ip;
-
-    // For radius 3, use taps at {-2,-1,0,1,2,3} around ip
-    int2 base = (int2)ip - int2(RADIUS - 1, RADIUS - 1); // ip - 2
-
-    float wx[TAP_COUNT];
-    float wy[TAP_COUNT];
-    float sumWx = 0.0f;
-    float sumWy = 0.0f;
-
-    [unroll]
-    for (int i = 0; i < TAP_COUNT; ++i)
+    for (i = threadIndex; i < rowCount * GROUP_SIZE; i += GROUP_SIZE * GROUP_SIZE)
     {
-        float dx = (float)i - (float)(RADIUS - 1) - f.x; // i - 2 - f.x
-        wx[i] = Lanczos(dx, A_LANCZOS);
-        sumWx += wx[i];
+        uint column = i % GROUP_SIZE;
+        int y = clamp(firstRow + (int) (i / GROUP_SIZE), 0, srcLast.y);
 
-        float dy = (float)i - (float)(RADIUS - 1) - f.y; // i - 2 - f.y
-        wy[i] = Lanczos(dy, A_LANCZOS);
-        sumWy += wy[i];
-    }
+        float3 color = 0.0f;
+        float3 mn = 1e30f;
+        float3 mx = -1e30f;
+        float weightSum = 0.0f;
 
-    float invSumWx = (sumWx != 0.0f) ? (1.0f / sumWx) : 0.0f;
-    float invSumWy = (sumWy != 0.0f) ? (1.0f / sumWy) : 0.0f;
-
-    [unroll]
-    for (int i = 0; i < TAP_COUNT; ++i)
-    {
-        wx[i] *= invSumWx;
-        wy[i] *= invSumWy;
-    }
-
-    float2 invSrc = 1.0f / float2((float)_SrcWidth, (float)_SrcHeight);
-
-    float3 acc = 0.0f;
-
-    // Min/max clamp (Lanczos rings more than bicubic)
-    float3 mn = 1e30;
-    float3 mx = -1e30;
-
-    [unroll]
-    for (int j = 0; j < TAP_COUNT; ++j)
-    {
-        int y = ClampInt(base.y + j, 0, _SrcHeight - 1);
-        float wyj = wy[j];
-
-        [unroll]
-        for (int i = 0; i < TAP_COUNT; ++i)
+        for (uint tap = 0; tap < tapCount.x; ++tap)
         {
-            int x = ClampInt(base.x + i, 0, _SrcWidth - 1);
-            float w = wx[i] * wyj;
+            int x = clamp(g_FirstTap[AXIS_X * GROUP_SIZE + column] + (int) tap, 0, srcLast.x);
+            float3 s = InputTexture.Load(int3(x, y, 0)).rgb;
+            float w = g_Weight[(AXIS_X * GROUP_SIZE + column) * MAX_TAPS + tap];
 
-            // Sample at exact texel centers via UV
-            float2 uv = (float2((float)x + 0.5f, (float)y + 0.5f)) * invSrc;
-            float3 s = InputTexture.SampleLevel(LinearClampSampler, uv, 0.0f).rgb;
-
+            color += s * w;
+            weightSum += w;
             mn = min(mn, s);
             mx = max(mx, s);
-
-            acc += s * w;
         }
+
+        g_Color[i] = LimitRinging(color / weightSum, mn, mx);
     }
 
-    float3 outRgb = clamp(acc, mn, mx);
-    OutputTexture[uint2(ox, oy)] = float4(outRgb, 1.0f);
+    GroupMemoryBarrierWithGroupSync();
+
+    if (id.x >= (uint) _DstWidth || id.y >= (uint) _DstHeight)
+        return;
+
+    // Step 3: filter those rows along Y
+    uint rowOffset = (uint) (g_FirstTap[AXIS_Y * GROUP_SIZE + threadId.y] - firstRow);
+
+    float3 color = 0.0f;
+    float3 mn = 1e30f;
+    float3 mx = -1e30f;
+    float weightSum = 0.0f;
+
+    for (uint tap = 0; tap < tapCount.y; ++tap)
+    {
+        float3 s = g_Color[min(rowOffset + tap, MAX_ROWS - 1) * GROUP_SIZE + threadId.x];
+        float w = g_Weight[(AXIS_Y * GROUP_SIZE + threadId.y) * MAX_TAPS + tap];
+
+        color += s * w;
+        weightSum += w;
+        mn = min(mn, s);
+        mx = max(mx, s);
+    }
+
+    OutputTexture[id.xy] = float4(LimitRinging(color / weightSum, mn, mx), 1.0f);
 }
 )";
 
-// Catmull-rom with luminance correction
+// Used for Scaler::Bicubic, Catmull-Rom is one of the bicubic filters
 inline static std::string downsampleCodeCatmull = R"(
+// Catmull-Rom downscaler
+//
+// Every output pixel is a weighted average of the source texels around it. The kernel (the weight by distance)
+// is stretched by the downscale ratio, so that all texels under an output pixel count. If some were left out,
+// thin lines would break up and fine patterns would turn into moire.
+//
+// The image is filtered along X first, then along Y. Pixels of an 8x8 group need mostly the same weights and
+// the same rows filtered along X, so the group calculates them once and shares them.
+//
+// A tap is one source texel read by the kernel along one axis.
 #ifdef VK_MODE
 cbuffer Params : register(b0, space0)
 #else
@@ -684,226 +242,146 @@ RWTexture2D<float4> OutputTexture : register(u0);
 #endif
 SamplerState LinearClampSampler : register(s0);
 
-// Catmull–Rom = Keys bicubic with A = -0.5
-static const float A = -0.45f;
+#define GROUP_SIZE 8
 
-static float CubicKeys(float x)
+// The kernel ends at this distance from its center, before stretching
+#define RADIUS 2.0f
+
+// Highest ratio the kernel is stretched for, same as the limit of the OutputScaling Multiplier setting
+#define MAX_SCALE 3.0f
+
+// Array sizes. Taps need at least 2 * RADIUS * MAX_SCALE, rows (GROUP_SIZE - 1) * MAX_SCALE + MAX_TAPS
+#define MAX_TAPS 14
+#define MAX_ROWS 40
+
+#define AXIS_X 0
+#define AXIS_Y 1
+
+// For the 8 columns (AXIS_X) and then the 8 rows (AXIS_Y) of the group: the texel index of the first tap and
+// the weights of all taps
+groupshared int g_FirstTap[2 * GROUP_SIZE];
+groupshared float g_Weight[2 * GROUP_SIZE * MAX_TAPS];
+
+// Source rows already filtered along X, one color for each column of the group
+groupshared float3 g_Color[MAX_ROWS * GROUP_SIZE];
+
+// Catmull-Rom spline, also known as the Keys bicubic with A = -0.5
+static float Kernel(float x)
 {
     x = abs(x);
-    float x2 = x * x;
-    float x3 = x2 * x;
 
     if (x < 1.0f)
-    {
-        return (A + 2.0f) * x3 - (A + 3.0f) * x2 + 1.0f;
-    }
-    else if (x < 2.0f)
-    {
-        return A * x3 - 5.0f * A * x2 + 8.0f * A * x - 4.0f * A;
-    }
+        return (1.5f * x - 2.5f) * x * x + 1.0f;
+
+    if (x < 2.0f)
+        return ((-0.5f * x + 2.5f) * x - 4.0f) * x + 2.0f;
+
     return 0.0f;
 }
 
-// Convert 4 cubic taps into 2 bilinear taps on an axis.
-static void BicubicAxis(float t, out float w01, out float w23, out float o01, out float o23)
+[numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID,
+            uint threadIndex : SV_GroupIndex)
 {
-    float w0 = CubicKeys(1.0f + t);
-    float w1 = CubicKeys(t);
-    float w2 = CubicKeys(1.0f - t);
-    float w3 = CubicKeys(2.0f - t);
+    float2 scale = float2((float) _SrcWidth / (float) _DstWidth, (float) _SrcHeight / (float) _DstHeight);
+    float2 kernelScale = clamp(scale, 1.0f, MAX_SCALE);
+    uint2 tapCount = min((uint2) ceil(2.0f * RADIUS * kernelScale), MAX_TAPS);
+    int2 srcLast = int2(_SrcWidth, _SrcHeight) - 1;
+    uint i;
 
-    w01 = w0 + w1;
-    w23 = w2 + w3;
+    // The work of each step is split between the 64 threads of the group, every thread takes each 64th item
 
-    float invW01 = (w01 != 0.0f) ? (1.0f / w01) : 0.0f;
-    float invW23 = (w23 != 0.0f) ? (1.0f / w23) : 0.0f;
+    // Step 1: weights. The array has room for the highest ratio, unused taps are outside of the kernel and get 0
+    for (i = threadIndex; i < 2 * GROUP_SIZE * MAX_TAPS; i += GROUP_SIZE * GROUP_SIZE)
+    {
+        uint tap = i % MAX_TAPS;
+        uint slot = i / MAX_TAPS;
+        uint axis = slot / GROUP_SIZE;
 
-    o01 = (-1.0f) + (w1 * invW01);
-    o23 = ( 1.0f) + (w3 * invW23);
-}
+        // Center of the output pixel in source texels, where whole numbers are texel centers
+        float srcPos = ((float) (groupId[axis] * GROUP_SIZE + slot % GROUP_SIZE) + 0.5f) * scale[axis] - 0.5f;
+        int firstTap = (int) ceil(srcPos - RADIUS * kernelScale[axis]);
 
-[numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID)
-{
-    uint ox = id.x;
-    uint oy = id.y;
-    if (ox >= (uint)_DstWidth || oy >= (uint)_DstHeight)
+        g_Weight[i] = Kernel(((float) (firstTap + (int) tap) - srcPos) / kernelScale[axis]);
+
+        if (tap == 0)
+            g_FirstTap[slot] = firstTap;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    // Step 2: filter along X all source rows needed by the group. Past the borders the edge texels are repeated
+    int firstRow = g_FirstTap[AXIS_Y * GROUP_SIZE];
+    int lastRow = g_FirstTap[AXIS_Y * GROUP_SIZE + GROUP_SIZE - 1] + (int) tapCount.y - 1;
+    uint rowCount = min((uint) (lastRow - firstRow + 1), MAX_ROWS);
+
+    for (i = threadIndex; i < rowCount * GROUP_SIZE; i += GROUP_SIZE * GROUP_SIZE)
+    {
+        uint column = i % GROUP_SIZE;
+        int y = clamp(firstRow + (int) (i / GROUP_SIZE), 0, srcLast.y);
+
+        float3 color = 0.0f;
+        float3 mn = 1e30f;
+        float3 mx = -1e30f;
+        float weightSum = 0.0f;
+
+        for (uint tap = 0; tap < tapCount.x; ++tap)
+        {
+            int x = clamp(g_FirstTap[AXIS_X * GROUP_SIZE + column] + (int) tap, 0, srcLast.x);
+            float3 s = InputTexture.Load(int3(x, y, 0)).rgb;
+            float w = g_Weight[(AXIS_X * GROUP_SIZE + column) * MAX_TAPS + tap];
+
+            color += s * w;
+            weightSum += w;
+            mn = min(mn, s);
+            mx = max(mx, s);
+        }
+
+        // The kernel has negative weights, next to bright HDR pixels they can push the result below zero.
+        // Keeping it between the darkest and the brightest tap prevents dark halos there.
+        g_Color[i] = clamp(color / weightSum, mn, mx);
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (id.x >= (uint) _DstWidth || id.y >= (uint) _DstHeight)
         return;
 
-    float2 dst = float2((float)ox + 0.5f, (float)oy + 0.5f);
-    float2 scale = float2((float)_SrcWidth / (float)_DstWidth,
-                          (float)_SrcHeight / (float)_DstHeight);
+    // Step 3: filter those rows along Y
+    uint rowOffset = (uint) (g_FirstTap[AXIS_Y * GROUP_SIZE + threadId.y] - firstRow);
 
-    float2 srcPos = dst * scale - 0.5f;
+    float3 color = 0.0f;
+    float3 mn = 1e30f;
+    float3 mx = -1e30f;
+    float weightSum = 0.0f;
 
-    float2 ip = floor(srcPos);
-    float2 f  = srcPos - ip;
-
-    float2 base = ip - 1.0f;
-
-    float wx01, wx23, ox01, ox23;
-    float wy01, wy23, oy01, oy23;
-    BicubicAxis(f.x, wx01, wx23, ox01, ox23);
-    BicubicAxis(f.y, wy01, wy23, oy01, oy23);
-
-    float2 invSrc = 1.0f / float2((float)_SrcWidth, (float)_SrcHeight);
-
-    float2 uv00 = (base + float2(ox01, oy01) + 0.5f) * invSrc;
-    float2 uv10 = (base + float2(ox23, oy01) + 0.5f) * invSrc;
-    float2 uv01 = (base + float2(ox01, oy23) + 0.5f) * invSrc;
-    float2 uv11 = (base + float2(ox23, oy23) + 0.5f) * invSrc;
-
-    float3 s00 = InputTexture.SampleLevel(LinearClampSampler, uv00, 0.0f).rgb;
-    float3 s10 = InputTexture.SampleLevel(LinearClampSampler, uv10, 0.0f).rgb;
-    float3 s01 = InputTexture.SampleLevel(LinearClampSampler, uv01, 0.0f).rgb;
-    float3 s11 = InputTexture.SampleLevel(LinearClampSampler, uv11, 0.0f).rgb;
-
-    float3 outRgb =
-        (s00 * wx01 + s10 * wx23) * wy01 +
-        (s01 * wx01 + s11 * wx23) * wy23;
-
-    // Cheap clamp (recommended for HDR stability)
-    float3 mn = min(min(s00, s10), min(s01, s11));
-    float3 mx = max(max(s00, s10), max(s01, s11));
-    outRgb = clamp(outRgb, mn, mx);
-
-    OutputTexture[uint2(ox, oy)] = float4(outRgb, 1.0f);
-}
-)";
-
-// Bicubic
-inline static std::string downsampleCodeBC = R"(
-#ifdef VK_MODE
-cbuffer Params : register(b0, space0)
-#else
-cbuffer Params : register(b0)
-#endif
-{
-    int _SrcWidth;
-    int _SrcHeight;
-    int _DstWidth;
-    int _DstHeight;
-};
-
-#ifdef VK_MODE
-[[vk::binding(1, 0)]]
-#endif
-Texture2D<float4> InputTexture : register(t0);
-
-#ifdef VK_MODE
-[[vk::binding(2, 0)]]
-#endif
-RWTexture2D<float4> OutputTexture : register(u0);
-
-#ifdef VK_MODE
-[[vk::binding(3, 0)]]
-#endif
-SamplerState LinearClampSampler : register(s0);
-
-// Keys bicubic parameter:
-//  -0.5 = Catmull-Rom (sharper)
-//  -0.75 = smoother (more Mitchell-ish feel, less ringing)
-// You can tune this constant. No extra cbuffer needed.
-static const float A = -0.6f;
-
-// Keys cubic weight for distance x in [0,2)
-static float CubicKeys(float x)
-{
-    x = abs(x);
-    float x2 = x * x;
-    float x3 = x2 * x;
-
-    if (x < 1.0f)
+    for (uint tap = 0; tap < tapCount.y; ++tap)
     {
-        return (A + 2.0f) * x3 - (A + 3.0f) * x2 + 1.0f;
+        float3 s = g_Color[min(rowOffset + tap, MAX_ROWS - 1) * GROUP_SIZE + threadId.x];
+        float w = g_Weight[(AXIS_Y * GROUP_SIZE + threadId.y) * MAX_TAPS + tap];
+
+        color += s * w;
+        weightSum += w;
+        mn = min(mn, s);
+        mx = max(mx, s);
     }
-    else if (x < 2.0f)
-    {
-        return A * x3 - 5.0f * A * x2 + 8.0f * A * x - 4.0f * A;
-    }
-    return 0.0f;
-}
 
-// Compute two bilinear sample positions and their combined weights from 4 cubic taps.
-// This is the standard “4 taps via 2 bilinear taps per axis” trick.
-static void BicubicAxis(float t, out float w01, out float w23, out float o01, out float o23)
-{
-    // t is fractional part in [0,1)
-    float w0 = CubicKeys(1.0f + t);
-    float w1 = CubicKeys(t);
-    float w2 = CubicKeys(1.0f - t);
-    float w3 = CubicKeys(2.0f - t);
-
-    w01 = w0 + w1;
-    w23 = w2 + w3;
-
-    // Avoid division by zero; in practice w01/w23 should be >0 for these kernels.
-    float invW01 = (w01 != 0.0f) ? (1.0f / w01) : 0.0f;
-    float invW23 = (w23 != 0.0f) ? (1.0f / w23) : 0.0f;
-
-    // Offsets relative to the “base” texel index (floor(pos) - 1)
-    // These produce the correct mix of the two texels in each bilinear pair.
-    o01 = (-1.0f) + (w1 * invW01); // between base+0 and base+1
-    o23 = ( 1.0f) + (w3 * invW23); // between base+2 and base+3
-}
-
-[numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID)
-{
-    uint ox = id.x;
-    uint oy = id.y;
-    if (ox >= (uint)_DstWidth || oy >= (uint)_DstHeight)
-        return;
-
-    // Map destination pixel center to source pixel space (center-aligned)
-    float2 dst = float2((float)ox + 0.5f, (float)oy + 0.5f);
-    float2 scale = float2((float)_SrcWidth / (float)_DstWidth,
-                          (float)_SrcHeight / (float)_DstHeight);
-
-    // Source position in texel space, with texel centers at i+0.5
-    float2 srcPos = dst * scale - 0.5f;
-
-    float2 ip = floor(srcPos);
-    float2 f  = srcPos - ip;
-
-    // Bicubic uses 4 taps: base = ip - 1
-    float2 base = ip - 1.0f;
-
-    float wx01, wx23, ox01, ox23;
-    float wy01, wy23, oy01, oy23;
-    BicubicAxis(f.x, wx01, wx23, ox01, ox23);
-    BicubicAxis(f.y, wy01, wy23, oy01, oy23);
-
-    // Convert texel-space sample positions to UV (normalized)
-    float2 invSrc = 1.0f / float2((float)_SrcWidth, (float)_SrcHeight);
-
-    float2 uv00 = (base + float2(ox01, oy01) + 0.5f) * invSrc;
-    float2 uv10 = (base + float2(ox23, oy01) + 0.5f) * invSrc;
-    float2 uv01 = (base + float2(ox01, oy23) + 0.5f) * invSrc;
-    float2 uv11 = (base + float2(ox23, oy23) + 0.5f) * invSrc;
-
-    // 4 bilinear samples (each bilinear internally mixes a 2x2 quad)
-    float3 s00 = InputTexture.SampleLevel(LinearClampSampler, uv00, 0.0f).rgb;
-    float3 s10 = InputTexture.SampleLevel(LinearClampSampler, uv10, 0.0f).rgb;
-    float3 s01 = InputTexture.SampleLevel(LinearClampSampler, uv01, 0.0f).rgb;
-    float3 s11 = InputTexture.SampleLevel(LinearClampSampler, uv11, 0.0f).rgb;
-
-    // Combine separably
-    float3 outRgb =
-        (s00 * wx01 + s10 * wx23) * wy01 +
-        (s01 * wx01 + s11 * wx23) * wy23;
-
-    // Cheap clamp (helps prevent HDR undershoot-looking pinholes)
-    float3 mn = min(min(s00, s10), min(s01, s11));
-    float3 mx = max(max(s00, s10), max(s01, s11));
-    outRgb = clamp(outRgb, mn, mx);
-
-    OutputTexture[uint2(ox, oy)] = float4(outRgb, 1.0f);
+    OutputTexture[id.xy] = float4(clamp(color / weightSum, mn, mx), 1.0f);
 }
 )";
 
 // Magic kernel
 inline static std::string downsampleCodeMAGIC = R"(
+// MAGIC downscaler
+//
+// Every output pixel is a weighted average of the source texels around it. The kernel (the weight by distance)
+// is stretched by the downscale ratio, so that all texels under an output pixel count. If some were left out,
+// thin lines would break up and fine patterns would turn into moire.
+//
+// The image is filtered along X first, then along Y. Pixels of an 8x8 group need mostly the same weights and
+// the same rows filtered along X, so the group calculates them once and shares them.
+//
+// A tap is one source texel read by the kernel along one axis.
 #ifdef VK_MODE
 cbuffer Params : register(b0, space0)
 #else
@@ -926,200 +404,126 @@ Texture2D<float4> InputTexture : register(t0);
 #endif
 RWTexture2D<float4> OutputTexture : register(u0);
 
-static int ClampInt(int v, int lo, int hi)
-{
-    return min(max(v, lo), hi);
-}
+#ifdef VK_MODE
+[[vk::binding(3, 0)]]
+#endif
+SamplerState LinearClampSampler : register(s0);
 
-static float MagicKernel(float x)
-{
-    float ax = abs(x);
-    if (ax >= 1.5f)
-        return 0.0f;
+#define GROUP_SIZE 8
 
-    if (x <= -0.5f)
-    {
-        float t = x + 1.5f;
-        return 0.5f * t * t;
-    }
-    else if (x < 0.5f)
-    {
+// The kernel ends at this distance from its center, before stretching
+#define RADIUS 1.5f
+
+// Highest ratio the kernel is stretched for, same as the limit of the OutputScaling Multiplier setting
+#define MAX_SCALE 3.0f
+
+// Array sizes. Taps need at least 2 * RADIUS * MAX_SCALE, rows (GROUP_SIZE - 1) * MAX_SCALE + MAX_TAPS
+#define MAX_TAPS 11
+#define MAX_ROWS 40
+
+#define AXIS_X 0
+#define AXIS_Y 1
+
+// For the 8 columns (AXIS_X) and then the 8 rows (AXIS_Y) of the group: the texel index of the first tap and
+// the weights of all taps
+groupshared int g_FirstTap[2 * GROUP_SIZE];
+groupshared float g_Weight[2 * GROUP_SIZE * MAX_TAPS];
+
+// Source rows already filtered along X, one color for each column of the group
+groupshared float3 g_Color[MAX_ROWS * GROUP_SIZE];
+
+// Quadratic B-spline. It has no negative weights, so edges get no halos and the result needs no clamping
+static float Kernel(float x)
+{
+    x = abs(x);
+
+    if (x < 0.5f)
         return 0.75f - x * x;
-    }
-    else
-    {
-        float t = x - 1.5f;
-        return 0.5f * t * t;
-    }
+
+    if (x < RADIUS)
+        return 0.5f * (x - RADIUS) * (x - RADIUS);
+
+    return 0.0f;
 }
 
-static const float R = 1.5f;
-
-#define TILE_SIZE 32
-#define MAX_TAPS  12
-
-// De-interleaved R/G/B — no wasted .w, no bank conflicts on consecutive lx reads
-groupshared float lds_R[TILE_SIZE][TILE_SIZE];
-groupshared float lds_G[TILE_SIZE][TILE_SIZE];
-groupshared float lds_B[TILE_SIZE][TILE_SIZE];
-
-[numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID,
-            uint3 groupID : SV_GroupID,
-            uint3 tid : SV_GroupThreadID)
+[numthreads(GROUP_SIZE, GROUP_SIZE, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID,
+            uint threadIndex : SV_GroupIndex)
 {
-    // k < 1 for downsample: k = DstDim / SrcDim = 1 / _Scale
-    float2 k = float2(
-        (float) _DstWidth / (float) _SrcWidth,
-        (float) _DstHeight / (float) _SrcHeight);
+    float2 scale = float2((float) _SrcWidth / (float) _DstWidth, (float) _SrcHeight / (float) _DstHeight);
+    float2 kernelScale = clamp(scale, 1.0f, MAX_SCALE);
+    uint2 tapCount = min((uint2) ceil(2.0f * RADIUS * kernelScale), MAX_TAPS);
+    int2 srcLast = int2(_SrcWidth, _SrcHeight) - 1;
+    uint i;
 
-    // ----------------------------
-    // 1) Compute the source tile footprint for the *whole* 8x8 output block.
-    // Output pixels covered by this group: [base .. base+7] in each axis.
-    // We need the min lower bound from (base) and the max upper bound from (base+7).
-    // Condition: |k*(x+0.5) - (o+0.5)| < R
-    // Lower: x > ((o+0.5)-R)/k - 0.5
-    // Upper: x < ((o+0.5)+R)/k - 0.5
-    // ----------------------------
-    int2 outBase = int2(groupID.xy * 8);
+    // The work of each step is split between the 64 threads of the group, every thread takes each 64th item
 
-    float2 oMin = float2(outBase) + 0.5f;
-    float2 oMax = float2(outBase + int2(7, 7)) + 0.5f;
-
-    float2 gLowerF = (oMin - R) / k - 0.5f;
-    float2 gUpperF = (oMax + R) / k - 0.5f;
-
-    int2 g0 = (int2) ceil(gLowerF);
-    int2 g1 = (int2) floor(gUpperF);
-
-    // Desired tile extents in source space
-    int tileW = g1.x - g0.x + 1;
-    int tileH = g1.y - g0.y + 1;
-
-    // Clamp tile size to LDS capacity (should be <= 32 for k>=1/3; if not, we truncate)
-    tileW = ClampInt(tileW, 1, TILE_SIZE);
-    tileH = ClampInt(tileH, 1, TILE_SIZE);
-
-    // Choose tile start so that it stays in-bounds and still covers as much of [g0..g1] as possible.
-    // If g0 is negative, start at 0. If g1 exceeds src-1, shift start left/up.
-    int2 tileStart;
-    tileStart.x = g0.x;
-    tileStart.y = g0.y;
-
-    // Ensure tileStart so that [tileStart .. tileStart+tileW-1] within [0..Src-1]
-    tileStart.x = ClampInt(tileStart.x, 0, max(_SrcWidth - tileW, 0));
-    tileStart.y = ClampInt(tileStart.y, 0, max(_SrcHeight - tileH, 0));
-
-    // ----------------------------
-    // 2) Cooperative LDS load — de-interleaved into separate R/G/B planes
-    // ----------------------------
-    uint lane = tid.y * 8u + tid.x;
-    uint total = (uint) (tileW * tileH);
-
-    for (uint idx = lane; idx < total; idx += 64u)
+    // Step 1: weights. The array has room for the highest ratio, unused taps are outside of the kernel and get 0
+    for (i = threadIndex; i < 2 * GROUP_SIZE * MAX_TAPS; i += GROUP_SIZE * GROUP_SIZE)
     {
-        int lx = (int) (idx % (uint) tileW);
-        int ly = (int) (idx / (uint) tileW);
+        uint tap = i % MAX_TAPS;
+        uint slot = i / MAX_TAPS;
+        uint axis = slot / GROUP_SIZE;
 
-        int2 srcPos;
-        srcPos.x = ClampInt(tileStart.x + lx, 0, _SrcWidth - 1);
-        srcPos.y = ClampInt(tileStart.y + ly, 0, _SrcHeight - 1);
+        // Center of the output pixel in source texels, where whole numbers are texel centers
+        float srcPos = ((float) (groupId[axis] * GROUP_SIZE + slot % GROUP_SIZE) + 0.5f) * scale[axis] - 0.5f;
+        int firstTap = (int) ceil(srcPos - RADIUS * kernelScale[axis]);
 
-        float3 rgb = InputTexture.Load(int3(srcPos, 0)).rgb;
-        lds_R[ly][lx] = rgb.r;
-        lds_G[ly][lx] = rgb.g;
-        lds_B[ly][lx] = rgb.b;
+        g_Weight[i] = Kernel(((float) (firstTap + (int) tap) - srcPos) / kernelScale[axis]);
+
+        if (tap == 0)
+            g_FirstTap[slot] = firstTap;
     }
 
     GroupMemoryBarrierWithGroupSync();
 
-    // ----------------------------
-    // 3) Per-thread pixel work
-    // ----------------------------
+    // Step 2: filter along X all source rows needed by the group. Past the borders the edge texels are repeated
+    int firstRow = g_FirstTap[AXIS_Y * GROUP_SIZE];
+    int lastRow = g_FirstTap[AXIS_Y * GROUP_SIZE + GROUP_SIZE - 1] + (int) tapCount.y - 1;
+    uint rowCount = min((uint) (lastRow - firstRow + 1), MAX_ROWS);
+
+    for (i = threadIndex; i < rowCount * GROUP_SIZE; i += GROUP_SIZE * GROUP_SIZE)
+    {
+        uint column = i % GROUP_SIZE;
+        int y = clamp(firstRow + (int) (i / GROUP_SIZE), 0, srcLast.y);
+
+        float3 color = 0.0f;
+        float weightSum = 0.0f;
+
+        for (uint tap = 0; tap < tapCount.x; ++tap)
+        {
+            int x = clamp(g_FirstTap[AXIS_X * GROUP_SIZE + column] + (int) tap, 0, srcLast.x);
+            float3 s = InputTexture.Load(int3(x, y, 0)).rgb;
+            float w = g_Weight[(AXIS_X * GROUP_SIZE + column) * MAX_TAPS + tap];
+
+            color += s * w;
+            weightSum += w;
+        }
+
+        g_Color[i] = color / weightSum;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
     if (id.x >= (uint) _DstWidth || id.y >= (uint) _DstHeight)
         return;
 
-    float2 o = float2(id.xy) + 0.5f;
+    // Step 3: filter those rows along Y
+    uint rowOffset = (uint) (g_FirstTap[AXIS_Y * GROUP_SIZE + threadId.y] - firstRow);
 
-    // Compute per-pixel bounds
-    float2 lowerF = (o - R) / k - 0.5f;
-    float2 upperF = (o + R) / k - 0.5f;
+    float3 color = 0.0f;
+    float weightSum = 0.0f;
 
-    int2 x0y0 = (int2) ceil(lowerF);
-    int2 x1y1 = (int2) floor(upperF);
-
-    // Clamp to source bounds
-    x0y0.x = ClampInt(x0y0.x, 0, _SrcWidth - 1);
-    x1y1.x = ClampInt(x1y1.x, 0, _SrcWidth - 1);
-    x0y0.y = ClampInt(x0y0.y, 0, _SrcHeight - 1);
-    x1y1.y = ClampInt(x1y1.y, 0, _SrcHeight - 1);
-
-    int nx = ClampInt(x1y1.x - x0y0.x + 1, 1, MAX_TAPS);
-    int ny = ClampInt(x1y1.y - x0y0.y + 1, 1, MAX_TAPS);
-
-    // Pre-bias: kernel argument for tap i is k*(x0+i+0.5) - o
-    // = k*(x0+0.5) - o  +  k*i
-    // Store base and step separately to replace MADs in the inner loop.
-    float uBase = k.x * ((float) x0y0.x + 0.5f) - o.x;
-    float vBase = k.y * ((float) x0y0.y + 0.5f) - o.y;
-
-    float wx[MAX_TAPS];
-    float wy[MAX_TAPS];
-    float sumWx = 0.0f;
-    float sumWy = 0.0f;
-
-    [unroll]
-    for (int i = 0; i < MAX_TAPS; ++i)
+    for (uint tap = 0; tap < tapCount.y; ++tap)
     {
-        [flatten]
-        if (i < nx)
-        {
-            float w = MagicKernel(uBase + k.x * (float) i);
-            wx[i] = w;
-            sumWx += w;
-        }
-        else
-            wx[i] = 0.0f;
+        float3 s = g_Color[min(rowOffset + tap, MAX_ROWS - 1) * GROUP_SIZE + threadId.x];
+        float w = g_Weight[(AXIS_Y * GROUP_SIZE + threadId.y) * MAX_TAPS + tap];
 
-        [flatten]
-        if (i < ny)
-        {
-            float w = MagicKernel(vBase + k.y * (float) i);
-            wy[i] = w;
-            sumWy += w;
-        }
-        else
-            wy[i] = 0.0f;
+        color += s * w;
+        weightSum += w;
     }
 
-    float invSumWx = (sumWx > 0.0f) ? (1.0f / sumWx) : 0.0f;
-    float invSumWy = (sumWy > 0.0f) ? (1.0f / sumWy) : 0.0f;
-
-    int baseLX = ClampInt(x0y0.x - tileStart.x, 0, tileW - nx);
-    int baseLY = ClampInt(x0y0.y - tileStart.y, 0, tileH - ny);
-
-    float3 acc = 0.0f;
-
-    [loop]
-    for (int j = 0; j < ny; ++j)
-    {
-        float wyj = wy[j] * invSumWy;
-        int ly = baseLY + j;
-
-        [unroll]
-        for (int i = 0; i < MAX_TAPS; ++i)
-        {
-            [flatten]
-            if (i < nx)
-            {
-                int lx = baseLX + i;
-                float3 rgb = float3(lds_R[ly][lx], lds_G[ly][lx], lds_B[ly][lx]);
-                acc += rgb * ((wx[i] * invSumWx) * wyj);
-            }
-        }
-    }
-
-    OutputTexture[id.xy] = float4(acc, 1.0f);
+    OutputTexture[id.xy] = float4(color / weightSum, 1.0f);
 }
 )";
 
@@ -1246,11 +650,12 @@ void CSMain(uint3 DTid : SV_DispatchThreadID, uint3 GTid : SV_GroupThreadID, uin
 	// Number of samples needed from the source buffer to generate the output tile dimensions.
     const uint2 SampleSpace = ceil(float2(TILE_DIM_X, TILE_DIM_Y) * kRcpScale + 3.0);
 	
-	// Pre-Load source pixels
+	// Pre-Load source pixels. The kernel reaches past the borders, where loads return 0 and would darken the
+	// edges, so the edge pixels are repeated there.
     int2 UpperLeft = floor((Gid.xy * uint2(TILE_DIM_X, TILE_DIM_Y) + 0.5) * kRcpScale - 1.5);
 
     for (uint i = GI; i < TOTAL_SAMPLES; i += GROUP_COUNT)
-        StoreLDS(i, Source[UpperLeft + int2(i % SAMPLES_X, i / SAMPLES_Y)]);
+        StoreLDS(i, Source[clamp(UpperLeft + int2(i % SAMPLES_X, i / SAMPLES_Y), int2(0, 0), int2(_SrcWidth, _SrcHeight) - 1)]);
 
     GroupMemoryBarrierWithGroupSync();
 

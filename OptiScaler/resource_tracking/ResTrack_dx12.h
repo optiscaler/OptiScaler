@@ -642,7 +642,6 @@ class ResTrack_Dx12
     static CommandListBindingState* FindBindingState(ID3D12GraphicsCommandList* commandList);
     static void ResetBindingState(ID3D12GraphicsCommandList* commandList);
     static void RemoveBindingState(ID3D12GraphicsCommandList* commandList);
-    static void ClearBindingStates();
     static void __stdcall CommandListDestroyed(void* data);
     static std::shared_ptr<RootSignatureInfo> FindRootSignatureInfo(ID3D12RootSignature* rootSignature);
     static void __stdcall RootSignatureDestroyed(void* data);
@@ -714,7 +713,6 @@ class ResTrack_Dx12
 
     static SIZE_T GetGPUHandle(ID3D12Device* This, SIZE_T cpuHandle, D3D12_DESCRIPTOR_HEAP_TYPE type);
     static SIZE_T GetCPUHandle(ID3D12Device* This, SIZE_T gpuHandle, D3D12_DESCRIPTOR_HEAP_TYPE type);
-
     static std::shared_ptr<HeapInfo> GetHeapByCpuHandleCBV(SIZE_T cpuHandle);
     static std::shared_ptr<HeapInfo> GetHeapByCpuHandleRTV(SIZE_T cpuHandle);
     static std::shared_ptr<HeapInfo> GetHeapByCpuHandleSRV(SIZE_T cpuHandle);
@@ -743,8 +741,6 @@ class ResTrack_Dx12
     static void OnSetComputeRootSignature(ID3D12GraphicsCommandList* commandList, ID3D12RootSignature* rootSignature);
 
     static void HookDevice(ID3D12Device* device);
-    static void ReleaseHooks();
-    static void ReleaseDeviceHooks();
     static void ClearPossibleHudless();
     static bool TrackResourceRelease(ID3D12Resource* resource);
 };

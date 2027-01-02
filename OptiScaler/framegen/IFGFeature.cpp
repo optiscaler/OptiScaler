@@ -2,7 +2,10 @@
 #include "IFGFeature.h"
 #include <Config.h>
 #include <low_latency/input/input_common.h>
+#include <low_latency/input/camera_scan.h>
+#include <low_latency/input/ue_camera.h>
 #include <shaders/reproject/Reproject.h>
+#include <shaders/reproject/CameraLatch.h>
 
 int IFGFeature::GetIndex() { return (_frameCount % BUFFER_COUNT); }
 
@@ -135,17 +138,20 @@ UINT64 IFGFeature::NextDispatchFrame()
 
     auto frame = _lastDispatchedFrame + 1; // By default render next one
 
-    auto diff = _frameCount - _lastDispatchedFrame;
-    if (diff > Config::Instance()->FGAllowedFrameAhead.value_or_default())
+    auto hasInputs = [this](int index)
     {
-        auto index = GetIndex();
+        return HasResource(FG_ResourceType::Depth, index) || HasResource(FG_ResourceType::Velocity, index) ||
+               HasResource(FG_ResourceType::UIColor, index) || HasResource(FG_ResourceType::HudlessColor, index);
+    };
 
-        if (HasResource(FG_ResourceType::Depth, index) || HasResource(FG_ResourceType::Velocity, index) ||
-            HasResource(FG_ResourceType::UIColor, index) || HasResource(FG_ResourceType::HudlessColor, index))
-        {
-            frame = _frameCount; // Set dispatch frame as latest one
-        }
-    }
+    // Nothing was tagged for the older frame: inputs placed through this function (Streamline with frameId 0)
+    // would otherwise keep landing one frame behind the present
+    if (frame < _frameCount && !hasInputs(frame % BUFFER_COUNT))
+        return _frameCount;
+
+    auto diff = _frameCount - _lastDispatchedFrame;
+    if (diff > Config::Instance()->FGAllowedFrameAhead.value_or_default() && hasInputs(GetIndex()))
+        frame = _frameCount; // Set dispatch frame as latest one
 
     return frame;
 }
@@ -178,19 +184,6 @@ bool IFGFeature::IsInfiniteDepth() { return _constants.flags[FG_Flags::InfiniteD
 
 void IFGFeature::SetFrameCount(UINT64 frameId)
 {
-    // Only change frame count, if it's lower than current one
-    // Or higher than allowed frame ahead
-    // if (frameId < _frameCount || (frameId - _frameCount) >
-    // Config::Instance()->FGAllowedFrameAhead.value_or_default())
-    //{
-    //    LOG_DEBUG("Old: {}, New: {}", _frameCount, frameId);
-    //    _frameCount = frameId;
-    //}
-    // else if (frameId != _frameCount)
-    //{
-    //    LOG_TRACE("Prevented setting frame count! Old: {}, New: {}", _frameCount, frameId);
-    //}
-
     // XeFG needs increasing frame ids, so it's only moved forward until its context is destroyed
     if (frameId < _frameCount && State::Instance().activeFgOutput == FGOutput::XeFG && !_allowLowerFrameId)
     {
@@ -236,7 +229,7 @@ void IFGFeature::SetCameraValues(float nearValue, float farValue, float vFov, fl
 }
 
 void IFGFeature::SetCameraData(float cameraPosition[3], float cameraUp[3], float cameraRight[3], float cameraForward[3],
-                               int index)
+                               int index, bool live)
 {
     if (index < 0)
         index = GetIndex();
@@ -245,6 +238,43 @@ void IFGFeature::SetCameraData(float cameraPosition[3], float cameraUp[3], float
     std::memcpy(_cameraUp[index], cameraUp, 3 * sizeof(float));
     std::memcpy(_cameraRight[index], cameraRight, 3 * sizeof(float));
     std::memcpy(_cameraForward[index], cameraForward, 3 * sizeof(float));
+
+    _cameraSeq[index] =
+        PublishRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, live, _cameraWarpPosition[index]);
+}
+
+uint32_t IFGFeature::PublishRenderedCamera(const float cameraPosition[3], const float cameraUp[3],
+                                           const float cameraRight[3], const float cameraForward[3], bool live,
+                                           float* warpPosition)
+{
+    auto& latch = CameraLatch::getInstance();
+
+    // While Unreal's game thread camera is the publisher, the frame only gets the number of its matched sample
+    uint32_t seq = 0;
+    float position[3];
+    std::memcpy(position, cameraPosition, sizeof(position));
+
+    if (!UeCamera::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq, position))
+    {
+        // The same while a camera found in the game's memory is the publisher; it also learns from every rendered
+        // camera. It publishes in the space of the render-time positions
+        if (CameraScan::OnRenderedCamera(cameraPosition, cameraUp, cameraRight, cameraForward, seq))
+        {
+            std::memcpy(position, cameraPosition, sizeof(position));
+        }
+        else
+        {
+            // Reaches the GPU right away, a frame that is presented later can be warped to it
+            seq = latch.publish(position, cameraRight, cameraUp, cameraForward, live);
+        }
+    }
+
+    latch.rememberRendered(cameraPosition, cameraForward, position, seq);
+
+    if (warpPosition != nullptr)
+        std::memcpy(warpPosition, position, sizeof(position));
+
+    return seq;
 }
 
 void IFGFeature::SetFrameTimeDelta(double delta, int index)
@@ -306,6 +336,21 @@ void IFGFeature::GetInterpolationPos(UINT& left, UINT& top, int index)
         top = 0;
 }
 
+void IFGFeature::ClearInterpolationPos(int index)
+{
+    if (index < 0)
+        index = GetIndex();
+
+    _interpolationLeft[index].reset();
+    _interpolationTop[index].reset();
+}
+
+bool IFGFeature::InputHasSubrects()
+{
+    const auto input = State::Instance().activeFgInput;
+    return input == FGInput::DLSSG || input == FGInput::XeFG;
+}
+
 void IFGFeature::ResetCounters() { _targetFrame = _frameCount; }
 
 void IFGFeature::UpdateTarget()
@@ -345,6 +390,8 @@ bool IFGFeature::GetDMFGSupport() const { return _supportsDMFG; }
 
 void IFGFeature::FilloutReprojectionData(FilloutData& data, int fIndex)
 {
+    UeCamera::OnReprojectionFrame();
+
     auto& input = InputCollection::getInstance();
     auto previousIndex = (fIndex + BUFFER_COUNT - 1) % BUFFER_COUNT;
 
@@ -363,18 +410,28 @@ void IFGFeature::FilloutReprojectionData(FilloutData& data, int fIndex)
     std::memcpy(data.cameraRight, _cameraRight[fIndex], 3 * sizeof(float));
     std::memcpy(data.cameraForward, _cameraForward[fIndex], 3 * sizeof(float));
     std::memcpy(data.cameraPrevForward, _cameraForward[previousIndex], 3 * sizeof(float));
-    std::memcpy(data.cameraPosition, _cameraPosition[fIndex], 3 * sizeof(float));
+    std::memcpy(data.cameraPosition, _cameraWarpPosition[fIndex], 3 * sizeof(float));
     data.cameraNear = _cameraNear[fIndex];
     data.cameraFar = _cameraFar[fIndex];
+
+    // The far plane next to an infinite depth is only a placeholder
+    if (IsInfiniteDepth())
+    {
+        data.cameraNear = std::min(_cameraNear[fIndex], _cameraFar[fIndex]);
+        data.cameraFar = std::numeric_limits<float>::infinity();
+    }
 
     data.hasPrevCamera = _frameCount > 1;
     std::memcpy(data.cameraPrevUp, _cameraUp[previousIndex], 3 * sizeof(float));
     std::memcpy(data.cameraPrevRight, _cameraRight[previousIndex], 3 * sizeof(float));
-    std::memcpy(data.cameraPrevPosition, _cameraPosition[previousIndex], 3 * sizeof(float));
+    std::memcpy(data.cameraPrevPosition, _cameraWarpPosition[previousIndex], 3 * sizeof(float));
 
     data.frameId = _frameCount;
     data.reset = _reset[fIndex] != 0;
 
     data.mvScaleX = _mvScaleX[fIndex];
     data.mvScaleY = _mvScaleY[fIndex];
+
+    data.renderedCameraSeq = _cameraSeq[fIndex];
+    data.newestCameraSeq = CameraLatch::getInstance().newestSeq();
 }

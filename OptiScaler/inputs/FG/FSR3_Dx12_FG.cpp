@@ -1370,14 +1370,6 @@ void FSR3FG::SetUpscalerInputs(ID3D12GraphicsCommandList* InCmdList, NVSDK_NGX_P
     if (!State::Instance().isShuttingDown && fg->IsActive() && Config::Instance()->IsFGEnabled() && !fg->IsPaused() &&
         State::Instance().currentSwapchain != nullptr)
     {
-        //// Wait for present
-        // if (fg->Mutex.getOwner() == 2)
-        //{
-        //     LOG_TRACE("Waiting for present!");
-        //     fg->Mutex.lock(4);
-        //     fg->Mutex.unlockThis(4);
-        // }
-
         bool allocatorReset = false;
         frameIndex = fg->GetIndex();
 

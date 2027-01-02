@@ -44,6 +44,11 @@ class D3d12Proxy
         if (_dll == nullptr)
             return;
 
+        // Its functions are kept and hooked. Without a device it can be unloaded and come back at another address
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR) _dll,
+                           &pinned);
+
         _D3D12CreateDevice = (PFN_D3D12CreateDevice) KernelBaseProxy::GetProcAddress_()(_dll, "D3D12CreateDevice");
         _D3D12SerializeRootSignature =
             (PFN_D3D12SerializeRootSignature) KernelBaseProxy::GetProcAddress_()(_dll, "D3D12SerializeRootSignature");

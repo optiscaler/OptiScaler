@@ -120,6 +120,8 @@ static bool CreateDLSSContext(Fsr3::FfxFsr3UpscalerContext* handle,
     State::Instance().dynamicResolution = (initParams->flags & Fsr3::FFX_FSR3UPSCALER_ENABLE_DYNAMIC_RESOLUTION) != 0;
 
     params->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, initFlags);
+    params->Set(OptiKeys::FSR_DepthInfinite,
+                (initParams->flags & Fsr3::FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE) != 0 ? 1 : 0);
 
     params->Set(NVSDK_NGX_Parameter_Width, pExecParams->renderSize.width);
     params->Set(NVSDK_NGX_Parameter_Height, pExecParams->renderSize.height);
@@ -808,17 +810,6 @@ void HookFSR3ExeInputs()
         LOG_DEBUG("ffxFsr3UpscalerGetUpscaleRatioFromQualityMode_Pattern_Dx12: {:X}",
                   (size_t) o_ffxFsr3UpscalerGetUpscaleRatioFromQualityMode_Pattern_Dx12);
     }
-
-    // if (o_ffxFSR3GetInterfaceDX12 == nullptr)
-    //{
-    //     o_ffxFSR3GetInterfaceDX12 = (PFN_ffxFSR3GetInterfaceDX12)DetourFindFunction(exeModule,
-    //     "ffxGetInterfaceDX12");
-
-    //    if (o_ffxFSR3GetInterfaceDX12 != nullptr)
-    //        DetourAttach(&(PVOID&)o_ffxFSR3GetInterfaceDX12, hk_ffxFsr3GetInterfaceDX12);
-
-    //    LOG_DEBUG("ffxGetInterfaceDX12: {:X}", (size_t)o_ffxFSR3GetInterfaceDX12);
-    //}
 
     auto detourResult = DetourTransactionCommit();
     if (detourResult != NO_ERROR)

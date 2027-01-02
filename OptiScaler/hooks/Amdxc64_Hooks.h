@@ -124,7 +124,6 @@ class Amdxc64Hooks
 
     inline static AmdExtD3DDevice8* amdExtD3DDevice8 = nullptr;
     inline static AmdExtD3DShaderIntrinsics* amdExtD3DShaderIntrinsics = nullptr;
-    inline static AmdExtD3DShaderIntrinsics* o_amdExtD3DShaderIntrinsics = nullptr;
     inline static AmdExtFfxApi* amdExtFfxApi = nullptr;
     inline static AmdExtAntiLagApi* amdExtAntiLagApi = nullptr;
 
@@ -142,8 +141,9 @@ class Amdxc64Hooks
     // Re-sends the last config FSR requested, with DisableFlipMetering applied
     static void ApplyFlipMeterOverride();
 
-    // The flip meter of a swapchain, from the amdxc64 of the device's driver, the same way FSR makes it
-    static HRESULT CreateFlipMeter(ID3D12Device* device, IUnknown* swapChain, IAmdExtFlipMeter** flipMeter);
+    // The flip meter of a swapchain, from the amdxc64 of the device's driver or from vkd3d-proton
+    static HRESULT CreateFlipMeter(ID3D12Device* device, IUnknown* swapChain, IAmdExtFlipMeter** flipMeter,
+                                   bool* ofVkd3dProton = nullptr);
 
   private:
     // Recursive in case the driver releases the interface from within its own calls

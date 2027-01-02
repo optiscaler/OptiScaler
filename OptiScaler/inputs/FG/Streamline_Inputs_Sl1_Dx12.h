@@ -21,7 +21,6 @@ class Sl1_Inputs_Dx12
         uint32_t id = 0;
     };
 
-    bool infiniteDepth = false;
     bool hasLastConstants = false;
     sl1::Constants lastConstants {};
 

@@ -580,6 +580,9 @@ struct VulkanDeviceFeatureState::Impl
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR computeShaderDerivatives {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR
     };
+    VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT shaderImageAtomicInt64 {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT
+    };
     VkPhysicalDeviceShaderIntegerDotProductFeatures integerDotProduct {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES
     };
@@ -602,11 +605,12 @@ struct VulkanDeviceFeatureState::Impl
 
     void CopyOwnedFeatureChain()
     {
-        pCreateInfo->pNext = CopyFeatureChain(
-            pCreateInfo->pNext, features2, vulkan12Features, vulkan13Features, shaderFloat16Int8, storage8Bit,
-            descriptorIndexing, bufferDeviceAddress, vulkanMemoryModel, synchronization2, subgroupSizeControl,
-            timelineSemaphore, descriptorBuffer, shaderFloat8, cooperativeMatrix, cooperativeMatrix2,
-            cooperativeMatrixMaintenance1, computeShaderDerivatives, integerDotProduct, fifoLatestReady, antiLag);
+        pCreateInfo->pNext =
+            CopyFeatureChain(pCreateInfo->pNext, features2, vulkan12Features, vulkan13Features, shaderFloat16Int8,
+                             storage8Bit, descriptorIndexing, bufferDeviceAddress, vulkanMemoryModel, synchronization2,
+                             subgroupSizeControl, timelineSemaphore, descriptorBuffer, shaderFloat8, cooperativeMatrix,
+                             cooperativeMatrix2, cooperativeMatrixMaintenance1, computeShaderDerivatives,
+                             shaderImageAtomicInt64, integerDotProduct, fifoLatestReady, antiLag);
     }
 
     bool CanUpgradeExtBufferDeviceAddress(VkPhysicalDevice physicalDevice)
@@ -915,6 +919,10 @@ struct VulkanDeviceFeatureState::Impl
                                 &VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR::computeDerivativeGroupQuads,
                                 &VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR::computeDerivativeGroupLinear);
 
+        if (HasExtension(pCreateInfo, VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME))
+            EnableFeatureStruct(pCreateInfo, getFeatures2, physicalDevice, modifiedFeatures, shaderImageAtomicInt64,
+                                &VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT::shaderImageInt64Atomics);
+
         if (HasExtension(pCreateInfo, VK_NV_LOW_LATENCY_2_EXTENSION_NAME))
             EnableTimelineSemaphores(physicalDevice);
 
@@ -959,20 +967,28 @@ VkResult VulkanSpoofing::hkvkCreateDevice(VkPhysicalDevice physicalDevice, VkDev
                                           const VkAllocationCallbacks* pAllocator, VkDevice* pDevice,
                                           VulkanDeviceFeatureState* featureState, uint32_t requestedApiVersion)
 {
-    if (State::Instance().creatingD3DDevice)
-    {
-        LOG_INFO("Skipping because DXVK/VKD3D is creating a D3D device");
+    const bool hasSwapchain = HasExtension(pCreateInfo, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
-        // DXVK/VKD3D also see the spoofed extensions, enabling them fails with VK_ERROR_EXTENSION_NOT_PRESENT
+    if (State::Instance().creatingD3DDevice || State::Instance().vulkanSkipHooks || !hasSwapchain)
+    {
+        if (State::Instance().creatingD3DDevice)
+            LOG_INFO("Skipping because DXVK/VKD3D is creating a D3D device");
+        else
+            LOG_DEBUG("Skipping device extension injection (vulkanSkipHooks={}, hasSwapchain={})",
+                      State::Instance().vulkanSkipHooks, hasSwapchain);
+
+        // Non-swapchain/DXVK/VKD3D callers may still see spoofed extensions, enabling them fails with
+        // VK_ERROR_EXTENSION_NOT_PRESENT
         if (Config::Instance()->VulkanExtensionSpoofing.value_or_default() &&
-            o_vkEnumerateDeviceExtensionProperties != nullptr)
+            o_vkEnumerateDeviceExtensionProperties != nullptr && pCreateInfo->enabledExtensionCount > 0 &&
+            pCreateInfo->ppEnabledExtensionNames != nullptr)
         {
             uint32_t count = 0;
             o_vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, nullptr);
             std::vector<VkExtensionProperties> supported(count);
             o_vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, supported.data());
 
-            static std::vector<const char*> filteredExtensions;
+            thread_local std::vector<const char*> filteredExtensions;
             filteredExtensions.clear();
 
             for (uint32_t i = 0; i < pCreateInfo->enabledExtensionCount; i++)
@@ -989,8 +1005,11 @@ VkResult VulkanSpoofing::hkvkCreateDevice(VkPhysicalDevice physicalDevice, VkDev
                 filteredExtensions.push_back(extName);
             }
 
-            pCreateInfo->enabledExtensionCount = static_cast<uint32_t>(filteredExtensions.size());
-            pCreateInfo->ppEnabledExtensionNames = filteredExtensions.data();
+            if (filteredExtensions.size() != pCreateInfo->enabledExtensionCount)
+            {
+                pCreateInfo->enabledExtensionCount = static_cast<uint32_t>(filteredExtensions.size());
+                pCreateInfo->ppEnabledExtensionNames = filteredExtensions.data();
+            }
         }
 
         return VK_SUCCESS;
@@ -1233,7 +1252,7 @@ VkResult VulkanSpoofing::hkvkCreateDevice(VkPhysicalDevice physicalDevice, VkDev
         static constexpr const char* ffxFeatureExtensions[] = {
             VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME,          VK_EXT_SHADER_FLOAT8_EXTENSION_NAME,
             VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,         VK_NV_COOPERATIVE_MATRIX_2_EXTENSION_NAME,
-            VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME,
+            VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME, VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME,
         };
 
         for (const auto* extension : ffxFeatureExtensions)

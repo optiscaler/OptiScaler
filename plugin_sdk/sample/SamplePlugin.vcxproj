@@ -77,5 +77,10 @@
   <ItemGroup>
     <ClCompile Include="SamplePlugin.cpp" />
   </ItemGroup>
+  <ItemGroup>
+    <CopyFileToFolders Include="SamplePlugin.vulkan_requirements.ini">
+      <DestinationFolders>$(OutDir)</DestinationFolders>
+    </CopyFileToFolders>
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

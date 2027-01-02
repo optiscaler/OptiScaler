@@ -39,7 +39,7 @@ UpscalerInputs::CameraValues UpscalerInputs::GetCameraValues(const NVSDK_NGX_Par
             values.cameraVFov = GetRadiansFromDeg(60);
     }
 
-    if (!useFsrInputs)
+    if (useFsrInputs)
         parameters.Get(OptiKeys::FSR_ViewSpaceToMetersFactor, &values.meterFactor);
 
     State::Instance().lastFsrCameraNear = values.cameraNear;

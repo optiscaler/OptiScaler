@@ -78,6 +78,53 @@ if (OPTI_API_HAS(api, RegisterProvider))
 - `OptiProvider_FfxFg` and `OptiProvider_FfxFgVk` are picked as the FSR FG Provider. They create the frame generation swapchain context as well, so the plugin runs its own swapchain.
 - `OptiProvider_Dlssd` runs the game's ray reconstruction, it's picked as the RR upscaler (`RRUpscaler=<name>`).
 - Vulkan FFX providers take the FFX SDK 2.x backend type, `FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_V2`.
+- Extensions and features they need from the game's Vulkan device go into a [file next to the plugin](#asi-plugins).
+
+## Vulkan features for providers
+
+The game creates its Vulkan device long before a custom dll is loaded. What the dll needs from that device goes into a file next to it, `custom/<name>/<kind>/vulkan_requirements.ini`. The dll is never loaded to find out. This works for every kind that runs on Vulkan natively: `ffx_vk`, `ffx_fg_vk`, and `dlss`, `dlssg` and `dlssd` when the dll has the Vulkan NGX exports. NativeScaler reads the same files.
+
+D3D12 dlls that use vkd3d-proton's Vulkan device on Linux can have the file too, see [below](#d3d12-dlls-on-vkd3d-proton). ASI plugins have [their own](#asi-plugins).
+
+```ini
+[Base]
+ApiVersion=1.3
+DeviceExtensions=VK_EXT_descriptor_buffer
+Features=VkPhysicalDeviceSynchronization2Features::synchronization2
+Features=VkPhysicalDeviceDescriptorBufferFeaturesEXT::descriptorBuffer
+
+[FP8 model]
+DeviceExtensions=VK_KHR_cooperative_matrix, VK_EXT_shader_float8
+Features=VkPhysicalDeviceCooperativeMatrixFeaturesKHR::cooperativeMatrix, VkPhysicalDeviceShaderFloat8FeaturesEXT::shaderFloat8
+```
+
+- Each section is a set, and the device gets all of a set or nothing of it. `[Base]` is what the dll can't run without: when it isn't there, neither are the others, and OptiScaler doesn't use the dll on that device. The names of the other sections are up to you.
+- Keys: `ApiVersion`, `InstanceExtensions`, `DeviceExtensions` and `Features`. Lists are separated by commas, and a key can be there several times. Something unknown or misspelled turns its set off.
+- The log says which sets are on, and what is missing for the others.
+- List every extension you use functions of, also those that are part of a newer Vulkan version by now, and the extensions they depend on.
+- Features have the names from the Vulkan headers. Old names of a struct and `VkPhysicalDeviceVulkan12Features` and its siblings work too. A few features are only in those: `drawIndirectCount`, `samplerMirrorClampToEdge`, `samplerFilterMinmax`, `descriptorIndexing`, `shaderOutputLayer`, `shaderOutputViewportIndex` and `pushDescriptor` may be enabled as their extension instead, and `subgroupBroadcastDynamicId` only works in some games.
+- Sets of the selected dlls go before others that exclude them. If the driver refuses the device, it is created with only the selected ones, then with none.
+- Without the file, a dll gets what OptiScaler enables for its own upscalers.
+- Vulkan can't tell what a device was created with. A dll that exports `OptiPluginInit` can ask with `IsVulkanSetEnabled` which of its sets are on, to choose between models for example.
+- There is no way to ask for more queues.
+
+### ASI plugins
+
+A plugin that registers providers has one file for all of them next to it, named after the plugin: `plugins/MyPlugin.vulkan_requirements.ini` for `MyPlugin.asi`, and also for `MyPlugin-loadlate.asi`.
+
+- It's read without loading the plugin, so it also works when the plugin is loaded after the game created its device. It needs `LoadAsiPlugins=true` and the `.asi` to be there.
+- `[Base]` is what every provider of the plugin needs. When it's off in a Vulkan game, OptiScaler doesn't use any of them. Put what only one of them needs in another set, and ask for it with `IsVulkanSetEnabled`.
+- The sets go to the devices of Vulkan games and to vkd3d-proton's, OptiScaler can't know which kinds the plugin will register.
+
+### D3D12 dlls on vkd3d-proton
+
+Under Wine a D3D12 dll can get the Vulkan device behind the game's `ID3D12Device` with `ID3D12DXVKInteropDevice`. vkd3d-proton only enables what it needs itself, the rest comes from the same `vulkan_requirements.ini`. This works for `ffx`, `ffx_fg`, and `dlss`, `dlssg` and `dlssd` when the dll has the D3D12 NGX exports, and for ASI plugins.
+
+- `GetDeviceExtensions` and `GetDeviceFeatures` report what was added, so the dll checks there what it can use.
+- OptiScaler uses the dll even when `[Base]` is off, it may have another way to run on D3D12.
+- `InstanceExtensions` and `ApiVersion` can't change vkd3d-proton's instance. A set that needs more than it has is off.
+- A dll with D3D12 and Vulkan exports has one file for both.
+- The file does nothing with other D3D12 drivers, like on Windows.
 
 ## Sample
 
@@ -90,7 +137,7 @@ To build it:
 3. Select the `Release` configuration and the `x64` platform in the toolbar.
 4. Build → Build Solution.
 
-The plugin is written to `sample/bin/Release/SamplePlugin.asi`. Copy it to the `plugins` folder next to OptiScaler and set `LoadAsiPlugins=true` in `OptiScaler.ini`.
+The plugin is written to `sample/bin/Release/SamplePlugin.asi`, with its `SamplePlugin.vulkan_requirements.ini`. Copy both to the `plugins` folder next to OptiScaler and set `LoadAsiPlugins=true` in `OptiScaler.ini`.
 
 ## License
 

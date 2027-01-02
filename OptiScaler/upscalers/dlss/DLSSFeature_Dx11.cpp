@@ -90,7 +90,7 @@ bool DLSSFeatureDx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Par
             break;
         }
 
-        ReadVersion(_custom != nullptr ? _custom->module.filePath : L"");
+        ReadVersion(_custom);
 
         initResult = true;
 

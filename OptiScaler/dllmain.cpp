@@ -44,6 +44,10 @@
 
 #include <nvapi/NvApiHooks.h>
 
+#include <low_latency/input/camera_scan.h>
+#include <low_latency/input/ue_camera.h>
+
+#include <shaders/reproject/CameraGate_Dx12.h>
 #include "spoofing/User32_Spoofing.h"
 
 #include <cwctype>
@@ -1133,13 +1137,18 @@ static void CheckWorkingMode()
 
     if (d3d12AgilityModule == nullptr && State::Instance().gameQuirks & GameQuirk::LoadD3D12Manually)
     {
-        auto path = Util::ExePath().parent_path() / L"D3D12" / L"D3D12Core.dll";
-        d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
-
-        if (d3d12AgilityModule == nullptr && Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+        // vkd3d-proton has its own d3d12core.dll next to the game or in system32. With Microsoft's in memory it would
+        // get that one by name and only find the one in system32 then.
+        if (!State::Instance().isRunningOnLinux)
         {
-            path = optiDllPath / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+            auto path = Util::ExePath().parent_path() / L"D3D12" / L"D3D12Core.dll";
             d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
+
+            if (d3d12AgilityModule == nullptr && Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+            {
+                path = optiDllPath / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+                d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
+            }
         }
 
         if (d3d12AgilityModule == nullptr)
@@ -1242,7 +1251,10 @@ static void CheckWorkingMode()
     {
         State::Instance().postCodes |= PostCode::SlPluginsAlreadyInMemory;
         LOG_WARN("sl.dlss_g.dll already in memory");
-        StreamlineHooks::hookDlssg(slDlssg);
+        std::unique_lock lockDlssg(StreamlineHooks::mutexHookDlssg, std::try_to_lock);
+        std::unique_lock lockLocalDlssg(StreamlineHooks::mutexHookLocalDlssg, std::try_to_lock);
+        if (lockDlssg.owns_lock() && lockLocalDlssg.owns_lock())
+            StreamlineHooks::hookDlssg(slDlssg);
     }
 
     HMODULE slReflex = nullptr;
@@ -1489,6 +1501,18 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
 
     if (quirks & GameQuirk::PadToMaxUpscaleSize)
         stringQuirks.push_back("Keep DLSS/XeSS at the max FFX upscale size");
+
+    if (quirks & GameQuirk::ExactSwapchainImageCount)
+        stringQuirks.push_back("Limit Vulkan swapchains to the image count the game asked for");
+
+    if (quirks & GameQuirk::NvngxSwapchainUpgrade)
+        stringQuirks.push_back("Create the game's swapchain through Streamline");
+
+    if (quirks & GameQuirk::ReleaseDlssMemoryWithFeature)
+        stringQuirks.push_back("Release DLSS memory before Streamline shuts down");
+
+    if (quirks & GameQuirk::XeLLSleepInRenderSubmit)
+        stringQuirks.push_back("Send XeLL's render submit start after the sleep");
 
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
@@ -1855,8 +1879,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
         // Ensure valid FG configuration
         if (State::Instance().activeFgOutput == FGOutput::NoFG && State::Instance().activeFgInput != FGInput::NoFG &&
-            State::Instance().activeFgInput != FGInput::NvngxFG &&
-            State::Instance().activeFgInput != FGInput::ForceXeLL)
+            State::Instance().activeFgInput != FGInput::NvngxFG)
         {
             spdlog::warn("FG Input {} without an FG Output, using none",
                          magic_enum::enum_name(State::Instance().activeFgInput));
@@ -2191,7 +2214,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
             HookFSR3ExeInputs();
         }
-        // HookFfxExeInputs();
 
         if (State::Instance().activeFgInput == FGInput::FSRFG30)
         {
@@ -2251,15 +2273,15 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
     case DLL_PROCESS_DETACH:
         State::Instance().isShuttingDown = true;
 
-        // Unhooking and cleaning stuff causing issues during shutdown.
-        // Disabled for now to check if it cause any issues
-        // UnhookApis();
-        // unhookStreamline();
-        // unhookGdi32();
-        // unhookWintrust();
-        // unhookCrypt32();
-        // unhookAdvapi32();
-        // DetachHooks();
+        // Not null: the process is exiting, not just unloading the DLL
+        if (lpReserved != nullptr)
+            CameraGate_Dx12::OnProcessExit();
+
+        // Its threads log, they end before the logger
+        UeCamera::Shutdown();
+        CameraScan::Shutdown();
+
+        // Hooks are left in place, removing them caused issues during shutdown
 
         if (skModule != nullptr)
             NtdllProxy::FreeLibrary_Ldr(skModule);

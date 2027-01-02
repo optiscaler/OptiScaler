@@ -9,6 +9,10 @@ namespace MenuOverlayDx
 {
 ID3D12GraphicsCommandList* MenuCommandList();
 void CleanupRenderTarget(bool clearQueue, HWND hWnd);
+
+// Frees ImGui for the Vulkan menu. Games that switch the API live can leave their DXGI swapchain without the cleanup
+void ReleaseRenderer();
+
 void Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags,
              const DXGI_PRESENT_PARAMETERS* pPresentParameters, IUnknown* pDevice, HWND hWnd, bool isUWP);
 void ApplyThemeStyle();

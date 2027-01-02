@@ -115,6 +115,7 @@ class IdentifyGpu
     static bool gameUsesVkd3dProton();
 
     static void updateD3d12Capabilities(D3d12Proxy::PFN_D3D12CreateDevice o_D3D12CreateDevice = nullptr);
+    static void ensureFsr4Support();
     static void updateInt8Support(bool sdkSupportsInt8, bool driverSupportsInt8);
 
     // D3DKMTQueryAdapterInfo on the adapter with that LUID, a failure status when it can't be opened

@@ -33,13 +33,17 @@ bool Nvngx_RRDllProxy::InitDx12(ID3D12Device* InDevice)
     SetFeatureInitParameters(&initParams, &fcInfo);
 
     NVSDK_NGX_Result result;
+    {
+        // A D3D12 custom DLSSD may create internal Vulkan instances/devices
+        ScopedSkipVulkanHooks skipVulkanHooks {};
 
-    if (ngx.D3D12_Init_Ext != nullptr)
-        result = ngx.D3D12_Init_Ext(state.NVNGX_ApplicationId, state.NVNGX_ApplicationDataPath.c_str(), InDevice,
-                                    state.NVNGX_Version, &initParams);
-    else
-        result = ngx.D3D12_Init(state.NVNGX_ApplicationId, state.NVNGX_ApplicationDataPath.c_str(), InDevice,
-                                state.NVNGX_Version);
+        if (ngx.D3D12_Init_Ext != nullptr)
+            result = ngx.D3D12_Init_Ext(state.NVNGX_ApplicationId, state.NVNGX_ApplicationDataPath.c_str(), InDevice,
+                                        state.NVNGX_Version, &initParams);
+        else
+            result = ngx.D3D12_Init(state.NVNGX_ApplicationId, state.NVNGX_ApplicationDataPath.c_str(), InDevice,
+                                    state.NVNGX_Version);
+    }
 
     LOG_INFO("Result: {:X}", (UINT) result);
 
@@ -87,6 +91,8 @@ void Nvngx_RRDllProxy::ShutdownDx12(ID3D12Device* InDevice)
         return;
 
     _dx12Inited = false;
+
+    ScopedSkipVulkanHooks skipVulkanHooks {};
 
     // Like NGX, the one without a device for the device-less shutdown
     if (ngx.D3D12_Shutdown1 != nullptr && (InDevice != nullptr || ngx.D3D12_Shutdown == nullptr))

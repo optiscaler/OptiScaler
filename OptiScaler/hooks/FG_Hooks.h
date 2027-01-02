@@ -2,6 +2,7 @@
 #include "SysUtils.h"
 #include <dxgi1_6.h>
 #include <d3d12.h>
+#include <wrl/client.h>
 
 #include "Hook_Utils.h"
 
@@ -30,6 +31,22 @@ class FGHooks
 
     // Releases a kept FG swapchain the game dropped, when a swapchain is created for another window or queue
     static void ReleaseUnusableFGSwapchain(HWND hwnd, IUnknown* pDevice);
+
+    // Releases the swapchain kept after the game's release, for a game that switches to Vulkan and won't reuse it
+    static void ReleaseKeptFGSwapchain();
+
+    // Force V-Sync's sync interval and tearing flag for a present. Not on dxvk/vkd3d-proton while V-Sync goes through
+    // their Vulkan swapchain's present mode
+    static void ApplyForcedVsync(IDXGISwapChain* pSwapChain, UINT& SyncInterval, UINT& Flags);
+
+    // Streamline's own DLSS-G present queue, when it differs from the game's
+    static bool IsDedicatedDLSSGPresentQueue(ID3D12CommandQueue* queue);
+
+    // Present queue of the current real FG swapchain, if one is active and tracked.
+    static Microsoft::WRL::ComPtr<ID3D12CommandQueue> GetFGPresentQueue();
+
+    // Clears the tracked FG present queue and its fence when the FG swapchain is torn down.
+    static void ClearFGPresentQueue();
 
   private:
     using PFN_Present = rewrite_signature<decltype(&IDXGISwapChain::Present)>::type;

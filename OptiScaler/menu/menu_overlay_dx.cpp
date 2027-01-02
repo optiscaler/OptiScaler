@@ -12,6 +12,7 @@
 #include <imgui/imgui_impl_win32.h>
 
 #include "menu_common.h"
+#include "menu_state_dx11.h"
 #include <shaders/menu_blur/MenuBlur_Dx11.h>
 #include <shaders/menu_blur/MenuBlur_Dx12.h>
 
@@ -343,7 +344,6 @@ static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
         if (ImGui::GetCurrentContext() && g_pd3dRenderTarget)
         {
             ImGui_ImplDX11_NewFrame();
-            ImGui_ImplWin32_NewFrame();
 
             ID3D11Texture2D* backBuffer = nullptr;
             pSwapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
@@ -374,8 +374,12 @@ static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
                 ID3D11DepthStencilView* gameDsv = nullptr;
                 g_pd3dDeviceContext->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, gameRtvs, &gameDsv);
 
-                g_pd3dDeviceContext->OMSetRenderTargets(1, &g_pd3dRenderTarget, NULL);
-                ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                {
+                    MenuState_Dx11 restoreState(g_pd3dDeviceContext);
+
+                    g_pd3dDeviceContext->OMSetRenderTargets(1, &g_pd3dRenderTarget, NULL);
+                    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                }
 
                 // Game can rely on its bindings, a bound back buffer also fails its ResizeBuffers.
                 // Only the slots it used, UAVs share the output slots
@@ -750,6 +754,23 @@ void MenuOverlayDx::CleanupRenderTarget(bool clearQueue, HWND hWnd)
         CleanupRenderTargetDx12(clearQueue);
 }
 
+void MenuOverlayDx::ReleaseRenderer()
+{
+    std::scoped_lock lock(_menuMutex);
+
+    if (IsRendererBackend("imgui_impl_dx11"))
+    {
+        LOG_DEBUG("Releasing the DX11 renderer");
+        ImGui_ImplDX11_Shutdown(false);
+        CleanupRenderTargetDx11(false);
+    }
+    else if (IsRendererBackend("imgui_impl_dx12"))
+    {
+        LOG_DEBUG("Releasing the DX12 renderer");
+        CleanupRenderTargetDx12(true);
+    }
+}
+
 void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT Flags,
                             const DXGI_PRESENT_PARAMETERS* pPresentParameters, IUnknown* pDevice, HWND hWnd, bool isUWP)
 {
@@ -826,6 +847,10 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
         _isInited = false;
     }
+
+    // Left from a Vulkan swapchain when the game switches the API, back buffers are drawn to with UNORM views here
+    if (std::exchange(State::Instance().menuTargetSrgb, false))
+        MenuOverlayBase::ApplyThemeStyle();
 
     // Init
     if (!_isInited)

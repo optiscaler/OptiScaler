@@ -90,19 +90,12 @@ void DLSSFeature::ProcessInitParams(NVSDK_NGX_Parameter* InParameters)
         _targetHeight = DisplayHeight();
     }
 
-    if (Config::Instance()->ExtendedLimits.value_or_default() && RenderWidth() > DisplayWidth())
+    if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
     {
-        LOG_DEBUG("Extended limits is active and render size is bigger than display size");
+        LOG_DEBUG("Render size is bigger than display size");
 
-        _targetWidth = RenderWidth();
-        _targetHeight = RenderHeight();
-
-        // enable output scaling to restore image
-        if (LowResMV())
-        {
-            Config::Instance()->OutputScalingMultiplier.set_volatile_value(1.0f);
-            Config::Instance()->OutputScalingEnabled.set_volatile_value(true);
-        }
+        _targetWidth = std::max(TargetWidth(), RenderWidth());
+        _targetHeight = std::max(TargetHeight(), RenderHeight());
     }
 
     InParameters->Set(NVSDK_NGX_Parameter_Width, RenderWidth());
@@ -269,16 +262,26 @@ void DLSSFeature::ProcessInitParams(NVSDK_NGX_Parameter* InParameters)
     LOG_FUNC_RESULT(0);
 }
 
-void DLSSFeature::ReadVersion(const std::wstring& customDll)
+void DLSSFeature::ReadVersion(const CustomNgxModule* custom)
 {
     LOG_FUNC();
 
-    if (!customDll.empty())
+    if (custom != nullptr)
     {
-        if (auto version = Util::GetFileVersionString(customDll); !version.empty())
-            _version.parse_version(version.c_str());
+        if (!custom->module.filePath.empty())
+        {
+            if (auto version = Util::GetFileVersionString(custom->module.filePath); !version.empty())
+                _version.parse_version(version.c_str());
+        }
 
-        LOG_INFO("Custom DLSS v{0}.{1}.{2} loaded.", _version.major, _version.minor, _version.patch);
+        if (_version == feature_version { 0, 0, 0 } && custom->module.GetSnippetVersion != nullptr)
+            _version = DecodeSnippetVersion(custom->module.GetSnippetVersion());
+
+        if (_version > feature_version { 0, 0, 0 })
+            LOG_INFO("Custom DLSS v{0}.{1}.{2} loaded.", _version.major, _version.minor, _version.patch);
+        else
+            LOG_WARN("Failed to get custom DLSS version from file resource or NVSDK_NGX_GetSnippetVersion!");
+
         return;
     }
 

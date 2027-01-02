@@ -2,7 +2,11 @@
 #include "Reprojection_Dx12.h"
 #include "swapchain/reprojectionSwapchain.h"
 
+#include <Util.h>
+
 #include <hudfix/Hudfix_Dx12.h>
+#include <shaders/reproject/CameraLatch.h>
+#include <low_latency/input/camera_scan.h>
 #include <hudfix/Hudfix_Dx11.h>
 #include <menu/menu_overlay_dx.h>
 
@@ -27,8 +31,10 @@ void Reprojection_Dx12::ReleaseObjects()
 
     ReleaseFences();
 
+    _cameraGate.reset();
     _renderUI.reset();
     _hudlessCompare.reset();
+    _reproject.reset();
     _mvFlip.reset();
     _depthFlip.reset();
 
@@ -37,6 +43,8 @@ void Reprojection_Dx12::ReleaseObjects()
 
 void Reprojection_Dx12::CreateObjects(ID3D12Device* InDevice)
 {
+    // The game's queue is the real one, it can't execute command lists of ReShade's device
+    InDevice = Util::WithoutReShade(InDevice);
     _device = InDevice;
 
     if (_uiCommandAllocator[0] != nullptr)
@@ -135,8 +143,12 @@ bool Reprojection_Dx12::ReleaseSwapchain(HWND hwnd)
     if (hwnd != _hwnd || _hwnd == NULL)
         return false;
 
+    CameraLatch::getInstance().cancelWaits();
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
     ReleaseObjects();
+
+    ForgetDevice();
+
     return true;
 }
 
@@ -145,7 +157,6 @@ void Reprojection_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgCons
     if (_device != nullptr)
         return;
 
-    _device = device;
     CreateObjects(device);
 }
 
@@ -158,11 +169,7 @@ void Reprojection_Dx12::Activate()
     }
 }
 
-void Reprojection_Dx12::Deactivate()
-{
-    if (_isActive)
-        _isActive = false;
-}
+void Reprojection_Dx12::Deactivate() { _isActive = false; }
 
 void Reprojection_Dx12::DestroyFGContext()
 {
@@ -172,6 +179,7 @@ void Reprojection_Dx12::DestroyFGContext()
 
 bool Reprojection_Dx12::Shutdown()
 {
+    CameraLatch::getInstance().cancelWaits();
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
     DestroyFGContext();
     return true;
@@ -198,6 +206,7 @@ void Reprojection_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgCons
     {
         Deactivate();
         ReleaseResourceCopies();
+        _cameraGate.reset();
         _reproject.reset();
     }
 
@@ -261,14 +270,6 @@ bool Reprojection_Dx12::Present()
         }
     }
 
-    // if (_reproject && _reproject->IsInit() && _gameCommandQueue)
-    //{
-    //     if (auto result = _reproject->ReadGpuTime(_gameCommandQueue))
-    //     {
-    //         LOG_DEBUG("Reprojection GPU time: {} ms", result.value());
-    //     }
-    // }
-
     if (IsActive() && !IsPaused())
     {
         auto hudless = GetResource(FG_ResourceType::HudlessColor, fIndex);
@@ -287,8 +288,25 @@ bool Reprojection_Dx12::Present()
 
                 ReprojectionParams params {};
 
+                // The GPU waits for the camera of the next frame, not this present
+                bool cameraHeld = false;
+
+                if (_reproject->WantsGameCamera())
+                {
+                    if (_cameraGate == nullptr)
+                        _cameraGate = std::make_unique<CameraGate_Dx12>(_device);
+
+                    cameraHeld =
+                        _cameraGate->Hold(_gameCommandQueue, _cameraSeq[fIndex], Reproject::CameraWaitConfigMs());
+                }
+
                 FilloutData data {};
                 FilloutReprojectionData(data, fIndex);
+
+                // The warp is set up for the camera the GPU waits for, without it the latch pass leaves the frame as
+                // it is
+                if (cameraHeld && !camerawait::Newer(data.newestCameraSeq, data.renderedCameraSeq))
+                    data.newestCameraSeq = camerawait::Next(data.renderedCameraSeq);
                 data.depthWidth = (uint32_t) depth->width;
                 data.depthHeight = (uint32_t) depth->height;
 
@@ -314,6 +332,7 @@ bool Reprojection_Dx12::Present()
                 }
 
                 _reproject->FilloutStruct(data, params);
+                CameraScan::OnReprojectionFrame(_reproject->WantsGameCamera(), _reproject->NewerCameraReliable());
                 _reproject->Dispatch((IDXGISwapChain3*) _swapChain, commandList, params, hudless->GetResource(),
                                      hudless->state, depth->GetResource(), depth->state, velocityResource,
                                      velocityState);
@@ -376,6 +395,9 @@ bool Reprojection_Dx12::SetResource(Dx12Resource* inputResource)
         if (IsActive() && inputResource->validity == FG_ResourceValidity::ValidNow)
             inputResource->validity = FG_ResourceValidity::ValidButMakeCopy;
     }
+
+    // Our copies are on the real device
+    inputResource->cmdList = Util::WithoutReShade(inputResource->cmdList);
 
     auto fResource = &_frameResources[fIndex][type];
     fResource->type = type;

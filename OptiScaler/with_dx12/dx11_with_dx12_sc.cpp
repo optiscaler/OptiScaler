@@ -10,11 +10,13 @@
 #include <wrapped/wrapped_factory.h>
 
 #include <hudfix/Hudfix_Dx11.h>
+#include <upscalers/UpscalerInstances.h>
 #include <resource_tracking/ResTrack_dx11.h>
 
 #include <Util.h>
 #include <Config.h>
 #include <misc/IdentifyGpu.h>
+#include <misc/DeferredRelease.h>
 
 #include <d3d11.h>
 #include <d3d11_4.h>
@@ -358,11 +360,18 @@ ULONG STDMETHODCALLTYPE Dx11wDx12SC::Release()
 
         State::Instance().swapchainInteropApi = SwapchainInteropApi::None;
 
+        // XeFG destroys its swapchain context only when no reference to its swapchain is left
+        // (XEFG_SWAPCHAIN_RESULT_ERROR_POINTER_STILL_IN_USE otherwise), so the copies into its backbuffers
+        // finish and our reference goes before the FG releases its swapchain context
+        _WaitForCopyQueueIdle();
+        SafeRelease(_fgSwapChain);
+
         auto fg = State::Instance().currentFG;
         if (fg != nullptr && fg->Mutex.getOwner() != 1 && fg->SwapchainContext() != nullptr)
         {
             fg->Deactivate();
             fg->ReleaseSwapchain(_handle);
+            FGHooks::ClearFGPresentQueue();
         }
 
         ResTrack_Dx11::OnDeviceReleased(_dx11Device);
@@ -461,6 +470,11 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
     const bool fgHookedPresenter =
         State::Instance().currentFGSwapchain == _fgSwapChain && !FGHooks::IsDx12InteropPresentSC(_fgSwapChain);
 
+    // Has to be on the game's thread, FG's present thread can't use the immediate context.
+    // Native D3D12 upscalers can also run on an interop swapchain, they aren't read with the context
+    if (_dx11Context != nullptr)
+        UpscalerInstances::ReadGpuTimes(nullptr, _dx11Context);
+
     // The game-facing DX11 swapchain is never presented in this wrapper.
     // For a plain external DX12 presenter, draw Opti's overlay here.
     // For a real FG swapchain, FGHooks::FGPresent/LocalPresent owns overlay/present-side work;
@@ -487,6 +501,10 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
     }
 
     auto result = _fgSwapChain->Present(SyncInterval, ValidPresentFlags(_fgSwapChain, SyncInterval, Flags));
+
+    // FG presents through a wrapped swapchain, which does this. A plain external DX12 presenter isn't wrapped
+    if (!fgHookedPresenter)
+        DeferredRelease::Process();
 
     if (dx11HudfixPresent)
         Hudfix_Dx11::PresentEnd();

@@ -7,6 +7,7 @@
 #include <proxies/KernelBase_Proxy.h>
 
 #include <wrapped/wrapped_swapchain.h>
+#include <with_dx12/dx11_with_dx12_sc.h>
 
 #include <resource_tracking/ResTrack_dx11.h>
 
@@ -19,6 +20,7 @@
 #include <d3d11_4.h>
 #include <d3d11on12.h>
 #include <dxgi1_6.h>
+#include <wrl/client.h>
 
 #include "FG_Hooks.h"
 #include "Hook_Utils.h"
@@ -173,19 +175,40 @@ static HRESULT hkD3D11On12CreateDevice(IUnknown* pDevice, UINT Flags, const D3D_
     if (ppCommandQueues && NumQueues > 0)
         copyCommandQueues.assign(ppCommandQueues, ppCommandQueues + NumQueues);
 
+    // RTSS has to render on the queue that presents the swapchain. With FG in Dx11wDx12 games,
+    // State::currentCommandQueue can be the outer interop queue while the FG library presents on
+    // fgPresentQueue. Prefer the active FG present queue when it belongs to pDevice, falling back
+    // to State::currentCommandQueue otherwise.
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> fgPresentQueue;
+
     // Assuming RTSS is creating a D3D11on12 device, not sure why but sometimes RTSS tries to create
     // it's D3D11on12 device with old CommandQueue which results crash
-    // I am changing it's CommandQueue with current swapchain's command queue
-    if (State::Instance().currentCommandQueue != nullptr && !copyCommandQueues.empty() &&
-        copyCommandQueues[0] != State::Instance().currentCommandQueue &&
-        GetModuleHandle(L"RTSSHooks64.dll") != nullptr && pDevice == State::Instance().currentD3D12Device)
+    // Changing its CommandQueue with the queue that presents the current swapchain
+    if (!copyCommandQueues.empty() && GetModuleHandle(L"RTSSHooks64.dll") != nullptr &&
+        pDevice == State::Instance().currentD3D12Device)
     {
-        LOG_INFO("Replaced RTSS CommandQueue with correct one {0:X} -> {1:X}", (UINT64) *ppCommandQueues,
-                 (UINT64) State::Instance().currentCommandQueue);
+        ID3D12CommandQueue* rtssQueue = State::Instance().currentCommandQueue;
 
-        copyCommandQueues[0] = State::Instance().currentCommandQueue;
+        if (auto candidate = FGHooks::GetFGPresentQueue(); candidate != nullptr)
+        {
+            Microsoft::WRL::ComPtr<ID3D12Device> queueDevice;
+            if (candidate->GetDevice(IID_PPV_ARGS(&queueDevice)) == S_OK &&
+                queueDevice.Get() == State::Instance().currentD3D12Device)
+            {
+                fgPresentQueue = std::move(candidate);
+                rtssQueue = fgPresentQueue.Get();
+            }
+        }
 
-        rtss = true;
+        if (rtssQueue != nullptr && copyCommandQueues[0] != rtssQueue)
+        {
+            LOG_INFO("Replaced RTSS CommandQueue with correct one {0:X} -> {1:X}", (UINT64) *ppCommandQueues,
+                     (UINT64) rtssQueue);
+
+            copyCommandQueues[0] = rtssQueue;
+
+            rtss = true;
+        }
     }
 
     HRESULT result = E_FAIL;
@@ -478,9 +501,10 @@ static HRESULT hkD3D11CreateDeviceAndSwapChain(IDXGIAdapter* pAdapter, D3D_DRIVE
     }
 
     // Factory hooks wrap it already, they don't make other windows' swapchains current
-    WrappedIDXGISwapChain4* wrapped = nullptr;
+    IUnknown* wrapped = nullptr;
     if (SUCCEEDED(result) && ppSwapChain != nullptr && *ppSwapChain != nullptr &&
-        (*ppSwapChain)->QueryInterface(IID_PPV_ARGS(&wrapped)) == S_OK)
+        ((*ppSwapChain)->QueryInterface(__uuidof(WrappedIDXGISwapChain4), (void**) &wrapped) == S_OK ||
+         (*ppSwapChain)->QueryInterface(__uuidof(Dx11wDx12SC), (void**) &wrapped) == S_OK))
     {
         LOG_DEBUG("Swapchain is wrapped by the factory hooks");
         wrapped->Release();
@@ -589,53 +613,6 @@ void D3D11Hooks::Hook(HMODULE dx11Module)
             o_D3D11CreateDevice = nullptr;
             o_D3D11On12CreateDevice = nullptr;
             o_D3D11CreateDeviceAndSwapChain = nullptr;
-        }
-    }
-}
-
-void D3D11Hooks::Unhook()
-{
-    std::scoped_lock lock(_d3d11DeviceReleaseMutex);
-
-    ResTrack_Dx11::ReleaseHooks();
-
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    if (o_D3D11CreateDevice != nullptr)
-        DetourDetach(&(PVOID&) o_D3D11CreateDevice, hkD3D11CreateDevice);
-
-    for (size_t i = 0; i < std::size(o_D3D11DeviceRelease); i++)
-    {
-        if (o_D3D11DeviceRelease[i] != nullptr)
-            DetourDetach(&(PVOID&) o_D3D11DeviceRelease[i], (PVOID) hkD3D11DeviceReleases[i]);
-    }
-
-    if (o_D3D11On12CreateDevice != nullptr)
-        DetourDetach(&(PVOID&) o_D3D11On12CreateDevice, hkD3D11On12CreateDevice);
-
-    if (o_D3D11CreateDeviceAndSwapChain != nullptr)
-        DetourDetach(&(PVOID&) o_D3D11CreateDeviceAndSwapChain, hkD3D11CreateDeviceAndSwapChain);
-
-    if (o_CreateSamplerState != nullptr)
-        DetourDetach(&(PVOID&) o_CreateSamplerState, hkCreateSamplerState);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to unhook ID3D11Device: {:X}", detourResult);
-    }
-    else
-    {
-        o_D3D11CreateDevice = nullptr;
-        o_CreateSamplerState = nullptr;
-        o_D3D11On12CreateDevice = nullptr;
-        o_D3D11CreateDeviceAndSwapChain = nullptr;
-
-        for (size_t i = 0; i < std::size(o_D3D11DeviceRelease); i++)
-        {
-            o_D3D11DeviceRelease[i] = nullptr;
-            _d3d11DeviceReleaseTargets[i] = nullptr;
         }
     }
 }

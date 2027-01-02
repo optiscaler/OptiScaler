@@ -78,9 +78,12 @@ bool DLSSDFeatureDx12::InitDLSSD(ID3D12GraphicsCommandList* InCommandList, NVSDK
         NVSDK_NGX_Result nvResult;
         {
             ScopedSkipHeapCapture skipHeapCapture {};
+            std::optional<ScopedSkipVulkanHooks> skipVulkanHooks;
+            if (_custom != nullptr)
+                skipVulkanHooks.emplace();
 
-            nvResult =
-                CreateFeature()(InCommandList, NVSDK_NGX_Feature_RayReconstruction, InParameters, &_p_dlssdHandle);
+            nvResult = CreateFeature()(_custom != nullptr ? InCommandList : NVNGXProxy::NgxCommandList(InCommandList),
+                                       NVSDK_NGX_Feature_RayReconstruction, InParameters, &_p_dlssdHandle);
         }
 
         if (nvResult != NVSDK_NGX_Result_Success)
@@ -120,7 +123,14 @@ bool DLSSDFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList
     {
         ProcessEvaluateParams(InParameters);
 
-        nvResult = EvaluateFeature()(InCommandList, _p_dlssdHandle, InParameters, NULL);
+        {
+            std::optional<ScopedSkipVulkanHooks> skipVulkanHooks;
+            if (_custom != nullptr)
+                skipVulkanHooks.emplace();
+
+            nvResult = EvaluateFeature()(_custom != nullptr ? InCommandList : NVNGXProxy::NgxCommandList(InCommandList),
+                                         _p_dlssdHandle, InParameters, NULL);
+        }
 
         if (nvResult != NVSDK_NGX_Result_Success)
         {
@@ -171,5 +181,11 @@ DLSSDFeatureDx12::~DLSSDFeatureDx12()
         return;
 
     if (ReleaseFeature() != nullptr && _p_dlssdHandle != nullptr)
+    {
+        std::optional<ScopedSkipVulkanHooks> skipVulkanHooks;
+        if (_custom != nullptr)
+            skipVulkanHooks.emplace();
+
         ReleaseFeature()(_p_dlssdHandle);
+    }
 }

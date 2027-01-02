@@ -4,19 +4,27 @@
 #include "lfx2_device.h"
 
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 
-// LatencyFleX 2 as an output, OptiScaler's port of it (Lfx2Device) for D3D12, and D3D11 on DXVK. It takes the game's
-// Reflex calls, so the game doesn't need an Nvidia GPU spoofed for it. LatencyFleX 2 times the frames on the GPU and
-// reports them like the driver's Reflex does. It also counts the presents of each game frame, so the FPS limit is for
-// the presented frames with any frame generation.
+// LatencyFleX 2 as an output, OptiScaler's port of it (Lfx2Device) for D3D12, D3D11 on DXVK and Vulkan. It takes the
+// game's Reflex calls, so the game doesn't need an Nvidia GPU spoofed for it. LatencyFleX 2 times the frames on the GPU
+// and reports them like the driver's Reflex does. It also counts the presents of each game frame, so the FPS limit is
+// for the presented frames with any frame generation.
 class LatencyFlex2 : public LowLatencyTech
 {
+    API api; // The device's, a VkDevice comes in as the IUnknown*
     std::shared_ptr<Lfx2Device> lfx2;
     SleepMode sleep_mode {};
     bool sleep_mode_known = false;
     bool applied_enabled = false;
+
+    // Games that don't enable Reflex themselves (Force State on) send markers but no sleep calls, without one the
+    // simulation start sleeps
+    static constexpr uint64_t call_spot_switch_threshold = 20;
+    std::atomic_uint64_t simulation_framecount = 0;
+    std::atomic_uint64_t last_sleep_framecount = 0;
 
     // LatencyFleX 2's frame ids go up by one with each new game frame id. Games reuse or reset theirs, the reports map
     // them back.
@@ -30,10 +38,11 @@ class LatencyFlex2 : public LowLatencyTech
     uint64_t game_frame_id(uint64_t lfx2_frame_id);
 
     void apply_sleep_mode();
+    void lfx2_sleep();
     void send_marker(uint64_t frame_id, MarkerType type);
 
   public:
-    LatencyFlex2() : LowLatencyTech() {}
+    explicit LatencyFlex2(API api) : LowLatencyTech(), api(api) {}
 
     // A queue the game's frame generation set apart (NvAPI_D3D12_NotifyOutOfBandCommandQueue), its work is left out
     // of the frame's GPU time

@@ -184,17 +184,10 @@ bool XeSSFeature::InitXeSS(ID3D12Device* device, const NVSDK_NGX_Parameter* InPa
             _targetHeight = DisplayHeight();
         }
 
-        if (Config::Instance()->ExtendedLimits.value_or(false) && RenderWidth() > DisplayWidth())
+        if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
         {
-            _targetWidth = RenderWidth();
-            _targetHeight = RenderHeight();
-
-            // enable output scaling to restore image
-            if (LowResMV())
-            {
-                Config::Instance()->OutputScalingMultiplier = 1.0f;
-                Config::Instance()->OutputScalingEnabled = true;
-            }
+            _targetWidth = std::max(TargetWidth(), RenderWidth());
+            _targetHeight = std::max(TargetHeight(), RenderHeight());
         }
 
         xessParams.outputResolution.x = TargetWidth();

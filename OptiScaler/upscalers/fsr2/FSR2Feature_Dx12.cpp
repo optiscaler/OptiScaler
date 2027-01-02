@@ -305,6 +305,11 @@ bool FSR2FeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
             params.frameTimeDelta = (float) GetDeltaTime();
     }
 
+    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
+        InParameters->Get(OptiKeys::FSR_ViewSpaceToMetersFactor, &params.viewSpaceToMetersFactor) !=
+            NVSDK_NGX_Result_Success)
+        params.viewSpaceToMetersFactor = 0.0f;
+
     if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Pre_Exposure, &params.preExposure) != NVSDK_NGX_Result_Success)
         params.preExposure = 1.0f;
 
@@ -358,6 +363,9 @@ bool FSR2FeatureDx12::InitFSR2(const NVSDK_NGX_Parameter* InParameters)
         if (DepthInverted())
             _contextDesc.flags |= FFX_FSR2_ENABLE_DEPTH_INVERTED;
 
+        if (DepthInfinite())
+            _contextDesc.flags |= FFX_FSR2_ENABLE_DEPTH_INFINITE;
+
         if (AutoExposure())
             _contextDesc.flags |= FFX_FSR2_ENABLE_AUTO_EXPOSURE;
 
@@ -395,25 +403,22 @@ bool FSR2FeatureDx12::InitFSR2(const NVSDK_NGX_Parameter* InParameters)
             _targetHeight = DisplayHeight();
         }
 
-        // extended limits changes how resolution
-        if (Config::Instance()->ExtendedLimits.value_or_default() && RenderWidth() > DisplayWidth())
+        // Handle supersampling/downscaling when render resolution exceeds display resolution
+        if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
         {
             _contextDesc.maxRenderSize.width = RenderWidth();
             _contextDesc.maxRenderSize.height = RenderHeight();
-
-            Config::Instance()->OutputScalingMultiplier.set_volatile_value(1.0f);
 
             // if output scaling active let it to handle downsampling
             if (Config::Instance()->OutputScalingEnabled.value_or_default() &&
                 (LowResMV() || RenderWidth() == DisplayWidth()))
             {
-
-                _contextDesc.displaySize.width = _contextDesc.maxRenderSize.width;
-                _contextDesc.displaySize.height = _contextDesc.maxRenderSize.height;
-
                 // update target res
-                _targetWidth = _contextDesc.maxRenderSize.width;
-                _targetHeight = _contextDesc.maxRenderSize.height;
+                _targetWidth = std::max(TargetWidth(), _contextDesc.maxRenderSize.width);
+                _targetHeight = std::max(TargetHeight(), _contextDesc.maxRenderSize.height);
+
+                _contextDesc.displaySize.width = _targetWidth;
+                _contextDesc.displaySize.height = _targetHeight;
             }
             else
             {
