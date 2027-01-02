@@ -2203,8 +2203,11 @@ static HRESULT hkCreateRootSignature(ID3D12Device* device, UINT nodeMask, const 
     ID3DBlob* errorBlob = nullptr;
     result = S_OK;
 
-    // Reserialize
-    result = o_D3D12SerializeVersionedRootSignature(&descCopy, &newBlob, &errorBlob);
+    // Reserialize. The original is only set by Hook(), which doesn't run for devices hooked through HookDevice()
+    auto serialize = o_D3D12SerializeVersionedRootSignature != nullptr
+                         ? o_D3D12SerializeVersionedRootSignature
+                         : D3d12Proxy::D3D12SerializeVersionedRootSignature_();
+    result = serialize(&descCopy, &newBlob, &errorBlob);
 
     if (SUCCEEDED(result))
     {

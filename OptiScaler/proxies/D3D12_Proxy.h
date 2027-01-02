@@ -79,11 +79,12 @@ class D3d12Proxy
     }
     static PFN_D3D12SerializeVersionedRootSignature D3D12SerializeVersionedRootSignature_()
     {
-        return _D3D12SerializeVersionedRootSignature;
+        return LookupIfNull(_D3D12SerializeVersionedRootSignature, "D3D12SerializeVersionedRootSignature");
     }
     static PFN_D3D12CreateVersionedRootSignatureDeserializer D3D12CreateVersionedRootSignatureDeserializer_()
     {
-        return _D3D12CreateVersionedRootSignatureDeserializer;
+        return LookupIfNull(_D3D12CreateVersionedRootSignatureDeserializer,
+                            "D3D12CreateVersionedRootSignatureDeserializer");
     }
     static PFN_D3D12GetDebugInterface D3D12GetDebugInterface_() { return _D3D12GetDebugInterface; }
     static PFN_D3D12EnableExperimentalFeatures D3D12EnableExperimentalFeatures_()
@@ -313,6 +314,18 @@ class D3d12Proxy
     inline static PFN_D3D12GetDebugInterface _D3D12GetDebugInterface = nullptr;
     inline static PFN_D3D12EnableExperimentalFeatures _D3D12EnableExperimentalFeatures = nullptr;
     inline static PFN_D3D12GetInterface _D3D12GetInterface = nullptr;
+
+    // Init() doesn't run when a device gets hooked through D3D12Hooks::HookDevice(), d3d12.dll is loaded by then
+    template <typename T> static T LookupIfNull(T& function, const char* name)
+    {
+        if (function == nullptr)
+        {
+            if (auto d3d12 = KernelBaseProxy::GetModuleHandleW_()(L"d3d12.dll"))
+                function = (T) KernelBaseProxy::GetProcAddress_()(d3d12, name);
+        }
+
+        return function;
+    }
 
     inline static HMODULE HookModule()
     {
