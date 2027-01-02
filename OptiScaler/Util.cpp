@@ -1131,6 +1131,28 @@ void Util::GetDeviceRemovedReason(ID3D12Device* pDevice)
     }
 }
 
+bool Util::IsDeviceRemoved(ID3D12Device* pDevice)
+{
+    static std::atomic_bool logged = false;
+
+    if (pDevice == nullptr)
+        return false;
+
+    if (SUCCEEDED(pDevice->GetDeviceRemovedReason()))
+    {
+        logged = false;
+        return false;
+    }
+
+    if (!logged.exchange(true))
+    {
+        LOG_ERROR("The D3D12 device is removed, skipping OptiScaler's present work and evaluations on it");
+        GetDeviceRemovedReason(pDevice);
+    }
+
+    return true;
+}
+
 void Util::LoadProxyLibrary(const std::wstring& name, const std::wstring& optiPath, const std::wstring& overridePath,
                             HMODULE* memoryModule, HMODULE* loadedModule)
 {

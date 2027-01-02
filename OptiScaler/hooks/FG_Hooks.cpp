@@ -1680,7 +1680,8 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
     auto& state = State::Instance();
     auto config = Config::Instance();
 
-    if (state.isShuttingDown)
+    // Only the present itself is left to do on a removed device too, it tells the game
+    if (state.isShuttingDown || Util::IsDeviceRemoved(state.currentD3D12Device))
     {
         StreamlineProxy::ScopedOwnCall ownCall(IsOwnDLSSGSwapchain(This));
         if (pPresentParameters == nullptr)
@@ -1852,8 +1853,8 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
     }
     else
     {
-        if (result == DXGI_ERROR_DEVICE_REMOVED && state.currentD3D12Device != nullptr)
-            Util::GetDeviceRemovedReason(state.currentD3D12Device);
+        if (result == DXGI_ERROR_DEVICE_REMOVED)
+            Util::IsDeviceRemoved(state.currentD3D12Device);
     }
 
     const bool marksOwnFrame =
