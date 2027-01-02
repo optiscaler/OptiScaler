@@ -44,6 +44,19 @@ static inline bool isFloat(const std::string& str, float& value)
 
 Config::Config()
 {
+    constexpr auto configPathEnv = L"OPTISCALER_CONFIG_PATH";
+    if (const DWORD size = GetEnvironmentVariableW(configPathEnv, nullptr, 0))
+    {
+        std::wstring path(size, L'\0');
+        const DWORD length = GetEnvironmentVariableW(configPathEnv, path.data(), size);
+        if (length && length < size)
+        {
+            absoluteFileName = path.c_str();
+            if (absoluteFileName.is_absolute() && Reload(absoluteFileName))
+                return;
+        }
+    }
+
     absoluteFileName = Util::DllPath().parent_path() / fileName;
     Reload(absoluteFileName);
 }

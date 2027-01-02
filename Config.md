@@ -3,6 +3,17 @@ This document will try to explain the `OptiScaler.ini` and in-game menu (shortcu
 
 ![in-game menu](images/menu043.png)
 
+### Configuration file
+
+By default, OptiScaler reads and saves `OptiScaler.ini` next to its DLL.
+To use a separate configuration for a game, set `OPTISCALER_CONFIG_PATH` to the full Windows path of an existing INI file before launching the game.
+
+```bat
+set "OPTISCALER_CONFIG_PATH=C:\Games\Profiles\My Game.ini"
+```
+
+The in-game menu saves changes to the selected file. If the path is relative or the file cannot be loaded, OptiScaler uses the default location.
+
 ### Upscalers
 OptiScaler supports DirectX 11, DirectX 12 and Vulkan APIs with multiple upscaler backends. You can select which upscaler to use in the `[Upscalers]` section of the `OptiScaler.ini` file.
 
