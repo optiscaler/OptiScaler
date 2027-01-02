@@ -1238,6 +1238,9 @@ void FSRFG_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgConstants)
         return;
     }
 
+    // The swapchain and game queue are on the real device, FFX and our command lists have to match
+    device = Util::WithoutReShade(device);
+
     CreateObjects(device);
 
     _constants = fgConstants;
@@ -1696,6 +1699,9 @@ bool FSRFG_Dx12::SetResource(Dx12Resource* inputResource)
         return false;
     }
 
+    // Our shaders and copies are on the real device
+    inputResource->cmdList = Util::WithoutReShade(inputResource->cmdList);
+
     _frameResources[fIndex][type] = {};
     auto fResource = &_frameResources[fIndex][type];
     fResource->type = type;
@@ -1776,6 +1782,8 @@ void FSRFG_Dx12::SetCommandQueue(FG_ResourceType type, ID3D12CommandQueue* queue
 
 void FSRFG_Dx12::CreateObjects(ID3D12Device* InDevice)
 {
+    // The game's queue is the real one, it can't execute command lists of ReShade's device
+    InDevice = Util::WithoutReShade(InDevice);
     _device = InDevice;
 
     if (_fgCommandAllocator[0] != nullptr)

@@ -1,6 +1,8 @@
 #include "pch.h"
 #include "XeFG_Dx12.h"
 
+#include <Util.h>
+
 #include <framegen/CameraProjection.h>
 #include <hudfix/Hudfix_Dx11.h>
 #include <hudfix/Hudfix_Dx12.h>
@@ -50,6 +52,8 @@ int XeFG_Dx12::QueryMaxInterpolationCount(ID3D12Device* device)
     ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
 #endif // !DONT_USE_XMX
 
+    device = Util::WithoutReShade(device);
+
     xefg_swapchain_handle_t context = nullptr;
     auto result = XeFGProxy::D3D12CreateContext()(device, &context);
 
@@ -88,6 +92,8 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
 #ifndef DONT_USE_XMX
     ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
 #endif // !DONT_USE_XMX
+
+    device = Util::WithoutReShade(device);
 
     do
     {
@@ -550,7 +556,6 @@ void XeFG_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgConstants)
         return;
     }
 
-    _device = device;
     CreateObjects(device);
 
     if (_fgContext == nullptr && _swapChainContext != nullptr)
@@ -1128,6 +1133,8 @@ void XeFG_Dx12::ReleaseObjects()
 
 void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
 {
+    // The game's queue is the real one, it can't execute command lists of ReShade's device
+    InDevice = Util::WithoutReShade(InDevice);
     _device = InDevice;
 
     if (_uiCommandAllocator[0] != nullptr)
@@ -1571,6 +1578,9 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
         LOG_ERROR("{}, validity == ValidNow but cmdList is nullptr!", magic_enum::enum_name(type));
         return false;
     }
+
+    // XeFG and our shaders are on the real device
+    inputResource->cmdList = Util::WithoutReShade(inputResource->cmdList);
 
     auto fResource = &_frameResources[fIndex][type];
     fResource->type = type;

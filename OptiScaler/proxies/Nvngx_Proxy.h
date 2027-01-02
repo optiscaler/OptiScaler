@@ -1035,7 +1035,10 @@ class NVNGXProxy
     static ID3D12Device* NgxDevice(ID3D12Device* device)
     {
         if (!_dx12Inited)
-            _dx12WithoutReShade = State::Instance().activeFgOutput == FGOutput::DLSSG;
+        {
+            const auto fgOutput = State::Instance().activeFgOutput;
+            _dx12WithoutReShade = fgOutput == FGOutput::DLSSG || fgOutput == FGOutput::FlipMeter;
+        }
 
         return _dx12WithoutReShade ? Util::WithoutReShade(device) : device;
     }

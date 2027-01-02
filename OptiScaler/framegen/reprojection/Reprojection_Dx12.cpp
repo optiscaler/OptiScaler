@@ -2,6 +2,8 @@
 #include "Reprojection_Dx12.h"
 #include "swapchain/reprojectionSwapchain.h"
 
+#include <Util.h>
+
 #include <hudfix/Hudfix_Dx12.h>
 #include <shaders/reproject/CameraLatch.h>
 #include <low_latency/input/camera_scan.h>
@@ -41,6 +43,8 @@ void Reprojection_Dx12::ReleaseObjects()
 
 void Reprojection_Dx12::CreateObjects(ID3D12Device* InDevice)
 {
+    // The game's queue is the real one, it can't execute command lists of ReShade's device
+    InDevice = Util::WithoutReShade(InDevice);
     _device = InDevice;
 
     if (_uiCommandAllocator[0] != nullptr)
@@ -153,7 +157,6 @@ void Reprojection_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgCons
     if (_device != nullptr)
         return;
 
-    _device = device;
     CreateObjects(device);
 }
 
@@ -392,6 +395,9 @@ bool Reprojection_Dx12::SetResource(Dx12Resource* inputResource)
         if (IsActive() && inputResource->validity == FG_ResourceValidity::ValidNow)
             inputResource->validity = FG_ResourceValidity::ValidButMakeCopy;
     }
+
+    // Our copies are on the real device
+    inputResource->cmdList = Util::WithoutReShade(inputResource->cmdList);
 
     auto fResource = &_frameResources[fIndex][type];
     fResource->type = type;

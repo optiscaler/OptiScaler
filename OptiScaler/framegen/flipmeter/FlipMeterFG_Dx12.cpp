@@ -2,6 +2,8 @@
 #include "FlipMeterFG_Dx12.h"
 #include "FlipMeterSwapChain.h"
 
+#include <Util.h>
+
 #include <framegen/CameraProjection.h>
 #include <framegen/nvngx/Nvngx_FG.h>
 #include <framegen/nvngx/NvngxReprojection_Dx12.h>
@@ -61,6 +63,8 @@ void FlipMeterFG_Dx12::ReleaseObjects()
 
 void FlipMeterFG_Dx12::CreateObjects(ID3D12Device* InDevice)
 {
+    // The game's queue is the real one, it can't execute command lists of ReShade's device
+    InDevice = Util::WithoutReShade(InDevice);
     _device = InDevice;
 
     if (_uiCommandAllocator[0] != nullptr)
@@ -1387,6 +1391,9 @@ bool FlipMeterFG_Dx12::SetResource(Dx12Resource* inputResource)
         LOG_ERROR("{}, validity == ValidNow but cmdList is nullptr!", magic_enum::enum_name(type));
         return false;
     }
+
+    // Our shaders and copies are on the real device
+    inputResource->cmdList = Util::WithoutReShade(inputResource->cmdList);
 
     _frameResources[fIndex][type] = {};
     auto fResource = &_frameResources[fIndex][type];
