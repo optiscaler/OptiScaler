@@ -1,3 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 *.sh eol=lf
+# Preserve CMD CRLF and shell LF in the hybrid fetcher.
+/Streamlined_fetcher_windows.bat -text
