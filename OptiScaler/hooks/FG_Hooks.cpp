@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "FG_Hooks.h"
 #include <Config.h>
+#include <optill/OptiLL.h>
 
 #include <framegen/ffx/FSRFG_Dx12.h>
 #include <framegen/xefg/XeFG_Dx12.h>
@@ -1116,7 +1117,11 @@ HRESULT FGHooks::hkSetFullscreenState(IDXGISwapChain* This, BOOL Fullscreen, IDX
 HANDLE FGHooks::hkGetFrameLatencyWaitableObject(IDXGISwapChain2* This)
 {
     if (State::Instance().activeFgOutput != FGOutput::XeFG)
-        return o_FGSCGetFrameLatencyWaitableObject(This);
+    {
+        auto handle = o_FGSCGetFrameLatencyWaitableObject(This);
+        OptiLL::SetFrameLatencyWaitable(handle);
+        return handle;
+    }
 
     if (_semaphore == nullptr)
     {
@@ -1134,6 +1139,7 @@ HANDLE FGHooks::hkGetFrameLatencyWaitableObject(IDXGISwapChain2* This)
         return nullptr;
     }
 
+    OptiLL::SetFrameLatencyWaitable(duplicatedHandle);
     return duplicatedHandle;
 }
 
@@ -1665,6 +1671,7 @@ HRESULT FGHooks::hkFGPresent1(IDXGISwapChain1* This, UINT SyncInterval, UINT Fla
 HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
                            const DXGI_PRESENT_PARAMETERS* pPresentParameters)
 {
+    OptiLL::PresentScope latencyGamePresent(Flags, OptiLL::PresentSource::FG);
     _lastPresentFlags = Flags;
 
     if (_borderlessPending)
@@ -1740,6 +1747,8 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
         mutexUsed = true;
         LOG_TRACE("Accuired FG->Mutex: {}", fg->Mutex.getOwner());
     }
+
+    OptiLL::SetFGActive(fg != nullptr && fg->IsActive() && !fg->IsPaused());
 
     // FG can become active after the check above, its Present then would race with EvaluateState
     const bool fgFeatureActive =
@@ -1825,6 +1834,7 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
     const auto presentStart = Util::MillisecondsNow();
     {
         StreamlineProxy::ScopedOwnCall ownCall(IsOwnDLSSGSwapchain(This));
+        OptiLL::SwapchainPresentScope latencyPresent(OptiLL::PresentSource::FG, willPresent);
         if (pPresentParameters == nullptr)
             result = o_FGSCPresent(This, SyncInterval, Flags);
         else

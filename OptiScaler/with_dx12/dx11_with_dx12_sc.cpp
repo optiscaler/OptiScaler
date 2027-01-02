@@ -8,6 +8,7 @@
 #include <hooks/DxgiFactory_Hooks.h>
 #include <low_latency/low_latency_tech/lfx2_device.h>
 #include <menu/menu_overlay_dx.h>
+#include <optill/OptiLL.h>
 #include <wrapped/wrapped_factory.h>
 
 #include <hudfix/Hudfix_Dx11.h>
@@ -362,6 +363,8 @@ ULONG STDMETHODCALLTYPE Dx11wDx12SC::Release()
             State::Instance().currentD3D11Device = nullptr;
 
         State::Instance().swapchainInteropApi = SwapchainInteropApi::None;
+        // The game's own API again, the DX12 one was the FG swapchain's
+        State::Instance().swapchainApi = DX11;
 
         // XeFG destroys its swapchain context only when no reference to its swapchain is left
         // (XEFG_SWAPCHAIN_RESULT_ERROR_POINTER_STILL_IN_USE otherwise), so the copies into its backbuffers
@@ -497,11 +500,21 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
     // The hidden DX11 swapchain isn't presented, its Present can block for several frames even with DO_NOT_WAIT and
     // crashes with overlays on Linux. The game keeps drawing to buffer 0 and _WaitDx11ThenDx12 flushes its work.
 
-    // FGHooks and the wrapped swapchain count the FG swapchain's presents, the plain DX12 one has neither
-    if (!fgHookedPresenter)
-        Lfx2Device::interop_present();
+    HRESULT result;
+    {
+        // FGHooks and the wrapped swapchain count the FG swapchain's presents, the plain DX12 one has neither
+        std::optional<OptiLL::PresentScope> latencyGamePresent;
+        std::optional<OptiLL::SwapchainPresentScope> latencyPresent;
 
-    auto result = _fgSwapChain->Present(SyncInterval, ValidPresentFlags(_fgSwapChain, SyncInterval, Flags));
+        if (!fgHookedPresenter)
+        {
+            latencyGamePresent.emplace(Flags, OptiLL::PresentSource::Local);
+            latencyPresent.emplace(OptiLL::PresentSource::Local, true);
+            Lfx2Device::interop_present();
+        }
+
+        result = _fgSwapChain->Present(SyncInterval, ValidPresentFlags(_fgSwapChain, SyncInterval, Flags));
+    }
 
     // FG presents through a wrapped swapchain, which does this. A plain external DX12 presenter isn't wrapped
     if (!fgHookedPresenter)
@@ -782,10 +795,15 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::GetMaximumFrameLatency(UINT* pMaxLatency)
 
 HANDLE STDMETHODCALLTYPE Dx11wDx12SC::GetFrameLatencyWaitableObject(void)
 {
-    if (_fgSwapChain != nullptr)
-        return _fgSwapChain->GetFrameLatencyWaitableObject();
+    HANDLE handle = nullptr;
 
-    return _real2 != nullptr ? _real2->GetFrameLatencyWaitableObject() : nullptr;
+    if (_fgSwapChain != nullptr)
+        handle = _fgSwapChain->GetFrameLatencyWaitableObject();
+    else if (_real2 != nullptr)
+        handle = _real2->GetFrameLatencyWaitableObject();
+
+    OptiLL::SetFrameLatencyWaitable(handle);
+    return handle;
 }
 
 HRESULT STDMETHODCALLTYPE Dx11wDx12SC::SetMatrixTransform(const DXGI_MATRIX_3X2_F* pMatrix)

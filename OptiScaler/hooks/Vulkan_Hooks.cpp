@@ -21,6 +21,7 @@
 
 #include <misc/FrameLimit.h>
 #include <misc/DeferredRelease.h>
+#include <optill/OptiLL.h>
 #include "Reflex_Hooks.h"
 #include "ExactSwapchain_Vk.h"
 
@@ -1659,7 +1660,19 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     const bool fgPresent = !dxgiBacked && fg != nullptr && localPresentInfo.swapchainCount == 1 &&
                            fg->OwnsSwapchain(localPresentInfo.pSwapchains[0]);
 
-    MenuCommon::FGOutputPresents(fgPresent && fg->IsActive() && !fg->IsPaused());
+    const bool fgActive = fgPresent && fg->IsActive() && !fg->IsPaused();
+    MenuCommon::FGOutputPresents(fgActive);
+
+    // The game's present, also with FG. The FG output's own ones and dxvk/vkd3d-proton's don't count, those go through
+    // the DXGI swapchain.
+    const auto latencySource = fgActive ? OptiLL::PresentSource::FG : OptiLL::PresentSource::Local;
+    std::optional<OptiLL::PresentScope> latencyGamePresent;
+
+    if (!dxgiBacked)
+    {
+        OptiLL::SetFGActive(fgActive);
+        latencyGamePresent.emplace(0, latencySource);
+    }
 
     if (fgPresent)
     {
@@ -1740,6 +1753,12 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
         }
     }
 
+    // Its present marker comes before LatencyFleX 2 ends the frame
+    std::optional<OptiLL::SwapchainPresentScope> latencyPresent;
+
+    if (!dxgiBacked)
+        latencyPresent.emplace(latencySource, true);
+
     // The frame's GPU work ends here, before the FG output's. dxvk/vkd3d-proton's frames are LatencyFleX 2's D3D ones.
     if (!dxgiBacked)
         Lfx2Device::vk_game_present(queue);
@@ -1761,6 +1780,8 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
 
         result = o_QueuePresentKHR(queue, &localPresentInfo);
     }
+
+    latencyPresent.reset();
 
     // dxvk/vkd3d-proton's are counted by the DXGI swapchain
     if (!dxgiBacked)

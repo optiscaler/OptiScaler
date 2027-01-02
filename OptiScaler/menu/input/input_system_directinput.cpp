@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "input_system_internal.h"
+#include <optill/OptiLLHooks.h>
+#include <intrin.h>
 
 #include <hooks/Kernel_Hooks.h>
 
@@ -1073,6 +1075,7 @@ HRESULT WINAPI hkDirectInputCreateDevice(void* directInput, REFGUID guid, void**
 
 template <std::size_t Slot> HRESULT WINAPI hkDirectInputGetDeviceState(void* device, DWORD dataSize, LPVOID data)
 {
+    OptiLLHooks::OnInputApi(OptiLLHooks::InputApi::DirectInputState, _ReturnAddress());
     TrackUntrackedDirectInputDevice(device);
 
     DirectInputGetDeviceState_t original = nullptr;
@@ -1157,6 +1160,7 @@ template <std::size_t Slot>
 HRESULT WINAPI hkDirectInputGetDeviceData(void* device, DWORD objectDataSize, LPDIDEVICEOBJECTDATA data, LPDWORD inOut,
                                           DWORD flags)
 {
+    OptiLLHooks::OnInputApi(OptiLLHooks::InputApi::DirectInputData, _ReturnAddress());
     TrackUntrackedDirectInputDevice(device);
 
     DirectInputGetDeviceData_t original = nullptr;

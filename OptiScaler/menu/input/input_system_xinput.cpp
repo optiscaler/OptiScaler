@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "input_system_internal.h"
+#include <optill/OptiLLHooks.h>
 
 #include <algorithm>
 #include <intrin.h>
@@ -367,11 +368,13 @@ void DrainXInputKeystrokesLocked()
 
 template <std::size_t Module> DWORD WINAPI hkXInputGetState(DWORD userIndex, XINPUT_STATE* state)
 {
+    OptiLLHooks::OnInputApi(OptiLLHooks::InputApi::XInput, _ReturnAddress());
     return CallXInputGetState(XInputModules[Module].GetState, userIndex, state, _ReturnAddress());
 }
 
 template <std::size_t Module> DWORD WINAPI hkXInputGetStateEx(DWORD userIndex, XINPUT_STATE* state)
 {
+    OptiLLHooks::OnInputApi(OptiLLHooks::InputApi::XInput, _ReturnAddress());
     return CallXInputGetState(XInputModules[Module].GetStateEx, userIndex, state, _ReturnAddress());
 }
 

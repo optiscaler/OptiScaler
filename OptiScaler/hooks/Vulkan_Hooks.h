@@ -1,12 +1,14 @@
 #pragma once
 #include "SysUtils.h"
 
+#include <shared_mutex>
 #include <utility>
 #include <vector>
 
 class VulkanHooks
 {
     inline static std::atomic<VkSwapchainKHR> lowLatencySwapchain = VK_NULL_HANDLE;
+    inline static std::shared_mutex lowLatencySwapchainMutex;
 
   public:
     static PFN_vkCreateSemaphore o_vkCreateSemaphore;
@@ -26,8 +28,15 @@ class VulkanHooks
     // The swapchain with VK_NV_low_latency2's low latency mode, for the Reflex output
     static VkSwapchainKHR LowLatencySwapchain() { return lowLatencySwapchain; }
     static void SetLowLatencySwapchain(VkSwapchainKHR swapchain);
+    // Held while the driver works with it, the game can destroy it from another thread
+    static std::shared_lock<std::shared_mutex> HoldLowLatencySwapchain()
+    {
+        return std::shared_lock(lowLatencySwapchainMutex);
+    }
+    // Before it's destroyed
     static void ForgetLowLatencySwapchain(VkSwapchainKHR swapchain)
     {
+        std::scoped_lock lock(lowLatencySwapchainMutex);
         lowLatencySwapchain.compare_exchange_strong(swapchain, VK_NULL_HANDLE);
     }
 

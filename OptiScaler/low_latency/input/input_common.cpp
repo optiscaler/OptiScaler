@@ -20,6 +20,7 @@
 #include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 #include <nvapi/fakenvapi.h>
 #include <nvapi/NvApiHooks.h>
+#include <optill/OptiLL.h>
 
 #include <deque>
 
@@ -54,6 +55,13 @@ static bool marker_supported(InputMarkerMode mode, MarkerType type)
     default:
         return true;
     }
+}
+
+flag_set<LowLatencyInput> InputCommon::get_avaliable_inputs()
+{
+    auto inputs = avaliableInputs;
+    inputs.set(LowLatencyInput::OptiLowLatency, OptiLL::Supported());
+    return inputs;
 }
 
 // private
@@ -151,6 +159,13 @@ bool InputCommon::init_tech(IUnknown* pDevice, API api, LowLatencyMode desiredMo
     }
 
     return false;
+}
+
+bool InputCommon::force_disabled()
+{
+    auto force = activeOutput == LowLatencyMode::Reflex ? RealReflexForceState()
+                                                        : Config::Instance()->FN_ForceReflex.value_or_default();
+    return force == ForceReflex::ForceDisable;
 }
 
 LowLatencyMode InputCommon::default_output(API api)
@@ -374,7 +389,8 @@ LowLatencyInput InputCommon::default_input()
 
 const char* InputCommon::incompatibility(LowLatencyInput input, LowLatencyMode output)
 {
-    // Reflex and XeLL send everything, with frame ids. OptiScaler sends its sleep and present markers, with ids.
+    // Reflex, XeLL and OptiLL send everything, with frame ids. OptiScaler sends its sleep and present markers,
+    // with ids.
     if (input != LowLatencyInput::AntiLag2 && input != LowLatencyInput::UeLowLatency &&
         input != LowLatencyInput::OptiScaler)
     {
@@ -457,8 +473,9 @@ bool InputCommon::update_low_latency_tech(IUnknown* pDevice, API api, std::optio
     if (desiredInput == LowLatencyInput::None)
         desiredInput = LowLatencyInput::Auto;
 
-    // The selection stays, the input is used once the game starts using it
-    if (!avaliableInputs[desiredInput] && desiredInput != LowLatencyInput::Auto)
+    // The selection stays, the input is used once the game starts using it. OptiLL is only used when
+    // selected, the default never picks it.
+    if (!get_avaliable_inputs()[desiredInput] && desiredInput != LowLatencyInput::Auto)
     {
         static std::atomic<LowLatencyInput> unavailable = LowLatencyInput::_;
 
@@ -1777,6 +1794,19 @@ xell_context_handle_t InputCommon::acquire_xefg_xell(IUnknown* pDevice)
     xefg_started_output = output;
 
     return (xell_context_handle_t) own->get_tech_context();
+}
+
+bool InputCommon::vk_output_stopped_by_fg()
+{
+    if (output_api != API::Vulkan)
+        return false;
+
+    if (activeOutput == LowLatencyMode::AntiLagVk)
+        return AntiLagVk::generating_frames();
+
+    auto fg = State::Instance().currentVkFG;
+    auto reflex = reflex_vk_output();
+    return reflex != nullptr && !reflex->has_swapchain() && fg != nullptr && fg->HasSwapchain();
 }
 
 void InputCommon::vk_device_destroyed(void* device)

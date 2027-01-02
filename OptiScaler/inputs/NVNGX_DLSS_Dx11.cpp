@@ -19,6 +19,7 @@
 #include <ankerl/unordered_dense.h>
 #include <imgui/ImGuiNotify.hpp>
 #include <misc/IdentifyGpu.h>
+#include <optill/OptiLL.h>
 
 static ID3D11Device* D3D11Device = nullptr;
 static std::atomic<bool> _d3d11DeviceDestroyed { false };
@@ -802,6 +803,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_EvaluateFeature(ID3D11DeviceConte
                                             state.swapchainInteropApi == SwapchainInteropApi::Dx11wDx12;
     if (suppressDx11HudfixTracking)
         Hudfix_Dx11::SetSkipStatus(true);
+
+    OptiLL::OnUpscale();
 
     auto upscaleResult = deviceContext->Evaluate(InDevCtx, InParameters);
     activeContext->lastEvalFrame = state.frameCount;

@@ -823,6 +823,10 @@ FramePtr ReflexContext::set_marker(uint64_t frame_id, uint32_t marker)
             return nullptr;
 
         frame = it->second.frame;
+
+        // Frames end in order, an older one still without its last markers would hold up the later ones
+        if (marker == MARKER_RENDERSUBMIT_END)
+            frames.erase(frames.begin(), it);
     }
 
     if (auto it = frames.find(frame_id); it != frames.end() && --it->second.markers_left == 0)

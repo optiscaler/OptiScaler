@@ -53,11 +53,12 @@ bool ReflexVk::init(IUnknown* pDevice)
 void ReflexVk::deinit()
 {
     // Leave the swapchain without low latency for the next output
-    if (auto current = swapchain(); current != VK_NULL_HANDLE && applied_swapchain == current)
+    if (auto hold = VulkanHooks::HoldLowLatencySwapchain();
+        applied_swapchain != VK_NULL_HANDLE && applied_swapchain == swapchain())
     {
         VkLatencySleepModeInfoNV info {};
         info.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV;
-        VulkanHooks::o_vkSetLatencySleepModeNV(device, current, &info);
+        VulkanHooks::o_vkSetLatencySleepModeNV(device, applied_swapchain, &info);
     }
 
     if (semaphore != VK_NULL_HANDLE)
@@ -120,12 +121,15 @@ void ReflexVk::set_sleep_mode(SleepMode* sleep_mode)
     this->sleep_mode = *sleep_mode;
     sleep_mode_known = true;
 
+    auto hold = VulkanHooks::HoldLowLatencySwapchain();
+
     if (auto current = swapchain(); current != VK_NULL_HANDLE)
         apply_sleep_mode(current);
 }
 
 void ReflexVk::sleep(std::optional<uint32_t> frame_id)
 {
+    auto hold = VulkanHooks::HoldLowLatencySwapchain();
     auto current = swapchain();
 
     if (current == VK_NULL_HANDLE)
@@ -147,6 +151,9 @@ void ReflexVk::sleep(std::optional<uint32_t> frame_id)
     if (VulkanHooks::o_vkLatencySleepNV(device, current, &info) != VK_SUCCESS)
         return;
 
+    // Not for the wait, destroying the swapchain would wait for it too
+    hold.unlock();
+
     VkSemaphoreWaitInfo waitInfo {};
     waitInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
     waitInfo.semaphoreCount = 1;
@@ -160,6 +167,7 @@ void ReflexVk::sleep(std::optional<uint32_t> frame_id)
 
 void ReflexVk::set_marker(IUnknown* pDevice, const MarkerParams& marker_params)
 {
+    auto hold = VulkanHooks::HoldLowLatencySwapchain();
     auto current = swapchain();
     auto marker = ToVkLatencyMarker(marker_params.marker_type);
 
@@ -182,6 +190,7 @@ void ReflexVk::set_async_marker(IUnknown* pCommandQueue, const MarkerParams& mar
 
 VkResult ReflexVk::get_latency(VkGetLatencyMarkerInfoNV* latency_info)
 {
+    auto hold = VulkanHooks::HoldLowLatencySwapchain();
     auto current = swapchain();
 
     if (current == VK_NULL_HANDLE || VulkanHooks::o_vkGetLatencyTimingsNV == nullptr)

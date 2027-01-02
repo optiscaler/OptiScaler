@@ -63,6 +63,8 @@
 #include <plugins/PluginApi.h>
 #include <hooks/Vulkan_Hooks.h>
 #include <low_latency/input/input_xell.h>
+#include <optill/Calibration.h>
+#include <optill/OptiLL.h>
 
 enum class UiTargetMode
 {
@@ -3852,6 +3854,9 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             }
 
             ImGui::PopStyleVar();
+
+            if (rowShown[OverlayRow_LowLatency] && OptiLL::IsSelected() && !InputCommon::forced_input().has_value())
+                ImGui::Text("OptiLL: %s", OptiLL::StatusText().c_str());
 
             if (gOverlayFont != nullptr)
                 ImGui::PopFont();
@@ -7959,6 +7964,7 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
         { LowLatencyInput::XeLL, "XeLL" },
         { LowLatencyInput::UeLowLatency, "UeLowLatency" },
         { LowLatencyInput::OptiScaler, "OptiScaler" },
+        { LowLatencyInput::OptiLowLatency, "OptiLowLatency" },
     };
 
     // In the order they are shown, not the enum's: its values are saved in the ini
@@ -8009,6 +8015,12 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
             option.disabled = !avalibleInputs[type];
             option.tooltip = option.disabled ? "The game doesn't send it" : "";
         }
+
+        auto& optiLLOption = lowLatencyInput[(uint32_t) LowLatencyInput::OptiLowLatency];
+        optiLLOption.disabled = !avalibleInputs[LowLatencyInput::OptiLowLatency];
+        optiLLOption.tooltip = optiLLOption.disabled
+                                   ? "Not available with reprojection FG"
+                                   : "For games without low latency, finds where the game reads its input";
 
         auto defaultInput = InputCommon::default_input();
         lowLatencyInput[(uint32_t) LowLatencyInput::None].set_hidden(true);
@@ -8137,6 +8149,31 @@ void MenuCommon::RenderLowLatencySettings(RenderMenuContext& ctx)
         ImGui::PushStyleColor(ImGuiCol_Text, StatusWarn());
         ImGui::TextWrapped("Incompatible: %s", reason);
         ImGui::PopStyleColor();
+    }
+
+    if (config->LowLatencyInput.value_or_default() == LowLatencyInput::OptiLowLatency &&
+        !InputCommon::forced_input().has_value())
+    {
+        ImGui::TextWrapped("OptiLowLatency: %s", OptiLL::StatusText().c_str());
+
+        static std::vector<MenuOption<uint32_t>> presentLags = {
+            { 0, "Auto" }, { 1, "1" }, { 2, "2" }, { 3, "3" }, { 4, "4" }
+        };
+
+        presentLags[0].label =
+            Calibration::LagOverride() == 0 ? std::format("Auto ({})", Calibration::SelectedLag()) : "Auto";
+
+        ImGui::SetNextItemWidth(150.0f * ctx.menuResScale);
+        PopulateCombo("Present lag", config->OptiLLPresentLag, presentLags);
+        ShowTooltip("How many Presents after its input a frame is shown\n"
+                    "Change it if the low latency timings in the FPS overlay look wrong");
+
+        ImGui::SameLine(0.0f, 16.0f * ctx.menuResScale);
+
+        if (ImGui::Button("Recalibrate"))
+            OptiLL::Recalibrate();
+
+        ShowTooltip("Looks for the game's input again after the menu is closed");
     }
 
     if (activeOutput == LowLatencyMode::LatencyFlex1)
@@ -12408,6 +12445,12 @@ bool MenuCommon::RenderMenu()
     UpdateRenderTiming(ctx);
     UpdateMenuInputMode(ctx);
     HandleMenuShortcuts(ctx);
+    OptiLL::SetMenuOpen(_isVisible);
+
+    // Native Vulkan's present sets it
+    if (ctx.state.swapchainApi != API::Vulkan)
+        OptiLL::SetFGActive(ctx.state.currentFG != nullptr && ctx.state.currentFG->IsActive() &&
+                            !ctx.state.currentFG->IsPaused());
 
     // 2) Prepare one-shot notifications and start a new ImGui frame only when needed.
     UpdateVersionAndStartupNotifications(ctx);

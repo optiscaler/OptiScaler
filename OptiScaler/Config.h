@@ -241,6 +241,7 @@ enum class LowLatencyInput : uint32_t
     XeLL,
     UeLowLatency,
     OptiScaler, // OptiScaler's own Streamline (DLSSG output) when the game has no low latency of its own
+    OptiLowLatency,
     _
 };
 
@@ -906,6 +907,12 @@ class Config
     CustomOptional<LowLatencyInput> LowLatencyInput { LowLatencyInput::Auto };
     CustomOptional<LowLatencyMode> LowLatencyOutput { LowLatencyMode::Auto };
 
+    // OptiLowLatency, the found input boundary is saved by Calibration
+    CustomOptional<uint32_t> OptiLLPresentLag { 0 }; // 0 is the measured one
+    CustomOptional<bool> OptiLLSleepHooks { true };
+    CustomOptional<bool> OptiLLSignalHooks { true };
+    CustomOptional<bool> OptiLLThreadNames { true };
+
     // Inputs
     CustomOptional<bool> EnableDlssInputs { true };
     CustomOptional<bool> EnableXeSSInputs { true };
@@ -942,6 +949,7 @@ class Config
     bool LoadFromPath(const wchar_t* InPath);
     bool SaveIni();
     bool SaveXeFG();
+    bool SaveOptiLLBoundary(const std::string& boundary, const std::string& lag);
 
     // Keys that aren't OptiScaler options (plugin settings), kept in the ini as they are
     std::optional<std::string> GetRawValue(const char* section, const char* key);

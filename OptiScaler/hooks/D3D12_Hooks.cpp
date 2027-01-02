@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "D3D12_Hooks.h"
+#include <optill/OptiLL.h>
 #include "Sampler_Overrides.h"
 
 #include <Util.h>
@@ -628,6 +629,9 @@ static void hkSetDescriptorHeaps(ID3D12GraphicsCommandList* commandList, UINT Nu
 VALIDATE_HOOK(hkSetComputeRootSignature, PFN_SetComputeRootSignature)
 static void hkSetComputeRootSignature(ID3D12GraphicsCommandList* commandList, ID3D12RootSignature* pRootSignature)
 {
+    if (t_suppressRecording == 0 && !t_upscalerActive)
+        OptiLL::OnCommandListOp(_ReturnAddress());
+
     RecordRootSignature<Pipeline::Compute>(commandList, pRootSignature);
     s_SetComputeRootSignature.o_earlyHook(commandList, pRootSignature);
 }
@@ -685,6 +689,9 @@ static void hkSetComputeRootUnorderedAccessView(ID3D12GraphicsCommandList* comma
 VALIDATE_HOOK(hkSetGraphicsRootSignature, PFN_SetGraphicsRootSignature)
 static void hkSetGraphicsRootSignature(ID3D12GraphicsCommandList* commandList, ID3D12RootSignature* pRootSignature)
 {
+    if (t_suppressRecording == 0 && !t_upscalerActive)
+        OptiLL::OnCommandListOp(_ReturnAddress());
+
     RecordRootSignature<Pipeline::Graphics>(commandList, pRootSignature);
     s_SetGraphicsRootSignature.o_earlyHook(commandList, pRootSignature);
 }

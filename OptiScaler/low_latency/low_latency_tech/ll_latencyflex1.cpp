@@ -140,6 +140,16 @@ void LatencyFlex1::set_sleep_mode(SleepMode* sleep_mode)
     // low_latency_boost
     // use_markers_to_optimize
 
+    // Frames timed before low latency was off would put the first wait targets far ahead
+    if (sleep_mode->low_latency_enabled && !low_latency_enabled)
+    {
+        std::scoped_lock lock(mutex);
+        frame_id = 1;
+
+        if (ctx)
+            ctx->Reset();
+    }
+
     low_latency_enabled = sleep_mode->low_latency_enabled;
     minimum_interval_us = sleep_mode->minimum_interval_us;
 };

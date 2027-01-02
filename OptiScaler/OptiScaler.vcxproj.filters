@@ -1076,6 +1076,36 @@
     <ClInclude Include="low_latency\input\input_common.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="optill\OptiLL.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="optill\OptiLLHooks.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="optill\WaitPeekDiscovery.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="optill\PeekSiteDiscovery.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="optill\CandidateQueue.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="optill\Calibration.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="optill\WakeGraph.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="optill\ThreadNames.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="low_latency\input\input_optill.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="optill\FrameMarkers.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="menu\input\input_system.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1971,6 +2001,24 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="low_latency\input\input_common.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="optill\OptiLL.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="optill\OptiLLHooks.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="optill\Calibration.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="low_latency\input\input_optill.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="optill\FrameMarkers.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="optill\ThreadNames.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="menu\input\input_system.cpp">

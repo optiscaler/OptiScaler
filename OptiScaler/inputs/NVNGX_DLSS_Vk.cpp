@@ -17,6 +17,7 @@
 #include <ankerl/unordered_dense.h>
 #include <imgui/ImGuiNotify.hpp>
 #include <misc/IdentifyGpu.h>
+#include <optill/OptiLL.h>
 
 VkInstance vkInstance;
 VkPhysicalDevice vkPD;
@@ -1110,6 +1111,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_EvaluateFeature(VkCommandBuffer 
     }
 
     state.currentFeature = deviceContext;
+    OptiLL::OnUpscale();
 
     UpscalerInputsVk::UpscaleStart(InCmdList, InParameters, deviceContext);
 

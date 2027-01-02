@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "input_system_internal.h"
+#include <optill/OptiLLHooks.h>
+#include <intrin.h>
 
 #include <include/imgui/imgui.h>
 #include <windowsx.h>
@@ -831,7 +833,8 @@ void ConsumeMessage(MSG* msg)
 
 BOOL WINAPI hkPeekMessageA(LPMSG msg, HWND hwnd, UINT messageFilterMin, UINT messageFilterMax, UINT removeMsg)
 {
-    const BOOL result = o_PeekMessageA(msg, hwnd, messageFilterMin, messageFilterMax, removeMsg);
+    const BOOL result = OptiLLHooks::Peek(o_PeekMessageA, false, _ReturnAddress(), msg, hwnd, messageFilterMin,
+                                          messageFilterMax, removeMsg);
 
     if (!result || msg == nullptr)
         return result;
@@ -850,7 +853,8 @@ BOOL WINAPI hkPeekMessageA(LPMSG msg, HWND hwnd, UINT messageFilterMin, UINT mes
 
 BOOL WINAPI hkPeekMessageW(LPMSG msg, HWND hwnd, UINT messageFilterMin, UINT messageFilterMax, UINT removeMsg)
 {
-    const BOOL result = o_PeekMessageW(msg, hwnd, messageFilterMin, messageFilterMax, removeMsg);
+    const BOOL result = OptiLLHooks::Peek(o_PeekMessageW, true, _ReturnAddress(), msg, hwnd, messageFilterMin,
+                                          messageFilterMax, removeMsg);
 
     if (!result || msg == nullptr)
         return result;
@@ -869,6 +873,7 @@ BOOL WINAPI hkPeekMessageW(LPMSG msg, HWND hwnd, UINT messageFilterMin, UINT mes
 
 BOOL WINAPI hkGetMessageA(LPMSG msg, HWND hwnd, UINT messageFilterMin, UINT messageFilterMax)
 {
+    OptiLLHooks::OnInputApi();
     const BOOL result = o_GetMessageA(msg, hwnd, messageFilterMin, messageFilterMax);
 
     // GetMessage returns:
@@ -888,6 +893,7 @@ BOOL WINAPI hkGetMessageA(LPMSG msg, HWND hwnd, UINT messageFilterMin, UINT mess
 
 BOOL WINAPI hkGetMessageW(LPMSG msg, HWND hwnd, UINT messageFilterMin, UINT messageFilterMax)
 {
+    OptiLLHooks::OnInputApi();
     const BOOL result = o_GetMessageW(msg, hwnd, messageFilterMin, messageFilterMax);
 
     if (result > 0 && msg != nullptr)
@@ -1059,6 +1065,7 @@ void WINAPI hkmouse_event(DWORD flags, DWORD dx, DWORD dy, DWORD data, ULONG_PTR
 
 SHORT WINAPI hkGetAsyncKeyState(int vk)
 {
+    OptiLLHooks::OnInputApi(OptiLLHooks::InputApi::AsyncKeyState, _ReturnAddress());
     if (ShouldBlockVirtualKey(vk))
     {
         {
@@ -1075,6 +1082,7 @@ SHORT WINAPI hkGetAsyncKeyState(int vk)
 
 SHORT WINAPI hkGetKeyState(int vk)
 {
+    OptiLLHooks::OnInputApi(OptiLLHooks::InputApi::KeyState, _ReturnAddress());
     if (ShouldBlockVirtualKey(vk))
     {
         {
@@ -1091,6 +1099,7 @@ SHORT WINAPI hkGetKeyState(int vk)
 
 BOOL WINAPI hkGetKeyboardState(PBYTE keyState)
 {
+    OptiLLHooks::OnInputApi(OptiLLHooks::InputApi::KeyboardState, _ReturnAddress());
     if (keyState == nullptr)
         return FALSE;
 

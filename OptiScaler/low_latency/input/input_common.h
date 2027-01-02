@@ -151,8 +151,11 @@ class InputCommon
     static InputResult get_frame_reports(const InputContext& inputContext, IUnknown* pDev, FrameReport* reports);
     static bool get_timing_data(TimingData& timingDataOut);
     static uint64_t get_last_present_start_frame_id() { return last_present_start_frame_id; };
-    static flag_set<LowLatencyInput> get_avaliable_inputs() { return avaliableInputs; };
+    // Inputs seen so far, plus OptiLL which needs no game integration
+    static flag_set<LowLatencyInput> get_avaliable_inputs();
     static LowLatencyMode active_output() { return activeOutput; }
+    // Force State keeps the output from sleeping
+    static bool force_disabled();
 
     // The active input's API, the swapchain's without one
     static API uses_api();
@@ -170,6 +173,9 @@ class InputCommon
 
     // Vulkan outputs work on the game's device, they go before it
     static void vk_device_destroyed(void* device);
+    // The Vulkan output doesn't sleep with the frame generation in use: AntiLag while it generates, Reflex when its
+    // swapchain isn't a driver one (FSR-FG)
+    static bool vk_output_stopped_by_fg();
     // A D3D device's last reference was released
     static void d3d_device_destroyed(IUnknown* device);
     static bool can_limit_fps() { return limits_fps; }

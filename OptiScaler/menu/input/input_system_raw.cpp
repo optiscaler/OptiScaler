@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "input_system_internal.h"
+#include <optill/OptiLLHooks.h>
+#include <intrin.h>
 
 #include <array>
 #include <vector>
@@ -802,6 +804,7 @@ void SanitizeRawKeyboardLocked(RAWINPUT& input)
 
 UINT WINAPI hkGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data, PUINT size, UINT headerSize)
 {
+    OptiLLHooks::OnInputApi(OptiLLHooks::InputApi::RawInputData, _ReturnAddress());
     const UINT result = o_GetRawInputData(rawInput, command, data, size, headerSize);
 
     if (result == static_cast<UINT>(-1))
@@ -843,6 +846,7 @@ UINT WINAPI hkGetRawInputData(HRAWINPUT rawInput, UINT command, LPVOID data, PUI
 
 UINT WINAPI hkGetRawInputBuffer(PRAWINPUT data, PUINT size, UINT headerSize)
 {
+    OptiLLHooks::OnInputApi(OptiLLHooks::InputApi::RawInputBuffer, _ReturnAddress());
     const UINT bufferSize = size != nullptr ? *size : 0;
     const UINT result = o_GetRawInputBuffer(data, size, headerSize);
 

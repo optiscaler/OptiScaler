@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "reprojectionSwapchain.h"
+#include <optill/OptiLL.h>
 
 #include <Util.h>
 #include <Config.h>
@@ -330,6 +331,8 @@ HRESULT STDMETHODCALLTYPE ReprojectionDXGISwapChain::Present(UINT SyncInterval, 
     if (_real == nullptr)
         return DXGI_ERROR_DEVICE_REMOVED;
 
+    OptiLL::PresentScope latencyPresent(Flags);
+
     HRESULT result;
 
     if ((Flags & DXGI_PRESENT_TEST) == 0)
@@ -428,6 +431,8 @@ HRESULT STDMETHODCALLTYPE ReprojectionDXGISwapChain::Present1(UINT SyncInterval,
 {
     if (_real1 == nullptr)
         return DXGI_ERROR_DEVICE_REMOVED;
+
+    OptiLL::PresentScope latencyPresent(Flags);
 
     HRESULT result;
 

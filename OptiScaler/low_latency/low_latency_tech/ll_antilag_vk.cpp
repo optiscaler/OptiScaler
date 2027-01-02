@@ -27,10 +27,7 @@ void AntiLagVk::update(VkAntiLagStageAMD stage, std::optional<uint64_t> frame_id
     antiLagData.sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD;
 
     // AntiLag Vulkan doesn't support FG. It's disabled while frames are generated.
-    auto& state = State::Instance();
-    auto fg = state.CurrentFG();
-    const bool generatingFrames = state.DlssgDetectedInterpolationCount() > 0 || (fg != nullptr && fg->IsGenerating());
-    antiLagData.mode = is_enabled() && !generatingFrames ? VK_ANTI_LAG_MODE_ON_AMD : VK_ANTI_LAG_MODE_OFF_AMD;
+    antiLagData.mode = is_enabled() && !generating_frames() ? VK_ANTI_LAG_MODE_ON_AMD : VK_ANTI_LAG_MODE_OFF_AMD;
     antiLagData.maxFPS = max_fps;
 
     // Without a frame id it's only the delay, as AntiLag 2's update
@@ -40,6 +37,13 @@ void AntiLagVk::update(VkAntiLagStageAMD stage, std::optional<uint64_t> frame_id
                          frame_id.value_or(0), is_enabled());
 
     VulkanHooks::o_vkAntiLagUpdateAMD(device, &antiLagData);
+}
+
+bool AntiLagVk::generating_frames()
+{
+    auto& state = State::Instance();
+    auto fg = state.CurrentFG();
+    return state.DlssgDetectedInterpolationCount() > 0 || (fg != nullptr && fg->IsGenerating());
 }
 
 void AntiLagVk::get_sleep_status(SleepParams* sleep_params)

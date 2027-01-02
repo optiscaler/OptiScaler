@@ -3,6 +3,7 @@
 
 #include <Util.h>
 #include <Config.h>
+#include <optill/OptiLL.h>
 
 #include <nvapi/fakenvapi.h>
 #include <hooks/Reflex_Hooks.h>
@@ -543,10 +544,13 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     Lfx2Device::Dx11PresentScope lfx2Present(willPresent && isCurrent ? pDevice : nullptr);
 
     // swapchain present
-    if (pPresentParameters == nullptr)
-        presentResult = pSwapChain->Present(SyncInterval, Flags);
-    else
-        presentResult = ((IDXGISwapChain1*) pSwapChain)->Present1(SyncInterval, Flags, pPresentParameters);
+    {
+        OptiLL::SwapchainPresentScope latencyPresent(OptiLL::PresentSource::Local, willPresent);
+        if (pPresentParameters == nullptr)
+            presentResult = pSwapChain->Present(SyncInterval, Flags);
+        else
+            presentResult = ((IDXGISwapChain1*) pSwapChain)->Present1(SyncInterval, Flags, pPresentParameters);
+    }
 
     DeferredRelease::Process();
 
@@ -908,6 +912,8 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::Present(UINT SyncInterval, UIN
     if (_real == nullptr)
         return DXGI_ERROR_DEVICE_REMOVED;
 
+    OptiLL::PresentScope latencyPresent(Flags);
+
 #ifdef USE_LOCAL_MUTEX
     OwnedLockGuard lock(_localMutex, 4);
 #endif
@@ -1175,6 +1181,8 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::Present1(UINT SyncInterval, UI
     if (_real1 == nullptr)
         return DXGI_ERROR_DEVICE_REMOVED;
 
+    OptiLL::PresentScope latencyPresent(Flags);
+
 #ifdef USE_LOCAL_MUTEX
     OwnedLockGuard lock(_localMutex, 5);
 #endif
@@ -1253,7 +1261,9 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::GetMaximumFrameLatency(UINT* p
 
 HANDLE STDMETHODCALLTYPE WrappedIDXGISwapChain4::GetFrameLatencyWaitableObject(void)
 {
-    return _real2->GetFrameLatencyWaitableObject();
+    auto handle = _real2->GetFrameLatencyWaitableObject();
+    OptiLL::SetFrameLatencyWaitable(handle);
+    return handle;
 }
 
 HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::SetMatrixTransform(const DXGI_MATRIX_3X2_F* pMatrix)

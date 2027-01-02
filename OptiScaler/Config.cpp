@@ -849,6 +849,18 @@ bool Config::Reload(std::filesystem::path iniPath)
                 FN_ForceReflex.set_volatile_value(ForceReflex::ForceDisable);
         }
 
+        // OptiLowLatency
+        {
+            if (auto v = readUInt("OptiLowLatency", "PresentLag"); v.has_value() && *v <= 4)
+                OptiLLPresentLag.set_from_config(v);
+            else
+                OptiLLPresentLag.reset();
+
+            OptiLLSleepHooks.set_from_config(readBool("OptiLowLatency", "SleepHooks"));
+            OptiLLSignalHooks.set_from_config(readBool("OptiLowLatency", "SignalHooks"));
+            OptiLLThreadNames.set_from_config(readBool("OptiLowLatency", "ThreadNames"));
+        }
+
         // Inputs
         {
             EnableDlssInputs.set_from_config(readBool("Inputs", "EnableDlssInputs"));
@@ -2162,6 +2174,18 @@ bool Config::SaveIni()
                      GetIntValue(Instance()->LowLatencyOutput.value_for_config()).c_str());
     }
 
+    // OptiLowLatency
+    {
+        ini.SetValue("OptiLowLatency", "PresentLag",
+                     GetIntValue(Instance()->OptiLLPresentLag.value_for_config()).c_str());
+        ini.SetValue("OptiLowLatency", "SleepHooks",
+                     GetBoolValue(Instance()->OptiLLSleepHooks.value_for_config()).c_str());
+        ini.SetValue("OptiLowLatency", "SignalHooks",
+                     GetBoolValue(Instance()->OptiLLSignalHooks.value_for_config()).c_str());
+        ini.SetValue("OptiLowLatency", "ThreadNames",
+                     GetBoolValue(Instance()->OptiLLThreadNames.value_for_config()).c_str());
+    }
+
     // inputs
     {
         ini.SetValue("Inputs", "EnableDlssInputs",
@@ -2271,6 +2295,24 @@ bool Config::SaveXeFG()
     LOG_INFO("Trying to save ini to: {0}", wstring_to_string(pathWStr));
 
     return ini.SaveFile(absoluteFileName.wstring().c_str()) >= 0;
+}
+
+// Saved without the user asking, so only these two change in the file: not the menu's unsaved changes, nor what was
+// edited in it while the game runs
+bool Config::SaveOptiLLBoundary(const std::string& boundary, const std::string& lag)
+{
+    std::lock_guard<std::recursive_mutex> lock(iniMutex);
+
+    CSimpleIniA file;
+    const bool loaded = file.LoadFile(absoluteFileName.wstring().c_str()) == SI_OK;
+
+    for (auto target : { &ini, &file })
+    {
+        target->SetValue("OptiLowLatency", "InputBoundary", boundary.c_str());
+        target->SetValue("OptiLowLatency", "InputBoundaryLag", lag.c_str());
+    }
+
+    return loaded && file.SaveFile(absoluteFileName.wstring().c_str()) >= 0;
 }
 
 std::optional<std::string> Config::GetRawValue(const char* section, const char* key)

@@ -24,6 +24,9 @@ class AntiLagVk : public LowLatencyTech
   public:
     AntiLagVk() : LowLatencyTech() {}
 
+    // It's off then, AntiLag Vulkan doesn't support FG
+    static bool generating_frames();
+
     // From LowLatencyTech
     bool init(IUnknown* pDevice) override;
     void deinit() override {}; // Not used by AntiLag VK

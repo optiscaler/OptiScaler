@@ -4,6 +4,8 @@
 #include <State.h>
 #include <detours/detours.h>
 #include <hooks/Vulkan_Hooks.h>
+#include <low_latency/input/input_common.h>
+#include <optill/FrameMarkers.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -428,10 +430,17 @@ void Lfx2Device::set_marker(uint64_t frame_id, uint32_t marker)
             pending_frames.pop_front();
     }
 
-    // The thread that submits the frame's work between its render submit markers shows which queue is the game's
+    // The thread that submits the frame's work between its render submit markers shows which queue is the game's. Not
+    // with OptiLL, its estimated start can come from the game thread, which only submits uploads.
     if (api == Api::Vulkan && (marker == MARKER_RENDERSUBMIT_START || marker == MARKER_RENDERSUBMIT_END))
-        vk_marker_thread.store(marker == MARKER_RENDERSUBMIT_START ? GetCurrentThreadId() : 0,
-                               std::memory_order_release);
+    {
+        LowLatencyInput input {};
+        LowLatencyMode output {};
+        InputCommon::get_currently_active(input, output);
+
+        auto shows = marker == MARKER_RENDERSUBMIT_START && input != LowLatencyInput::OptiLowLatency;
+        vk_marker_thread.store(shows ? GetCurrentThreadId() : 0, std::memory_order_release);
+    }
 
     // Markers are tracked with low latency off too, for the reports
     auto frame = reflex.set_marker(frame_id, marker);
@@ -811,6 +820,9 @@ void Lfx2Device::dx11_before_command(ID3D11DeviceContext* context)
 {
     if (context != dx11_immediate.load(std::memory_order_acquire))
         return;
+
+    // Can send the frame's render start, which dx11_command takes. Not under the lock, the marker takes it.
+    FrameMarkers::OnImmediateCommand();
 
     if (auto self = active_instance.load(); self != nullptr && self->api == Api::D3D11)
         self->dx11_command();

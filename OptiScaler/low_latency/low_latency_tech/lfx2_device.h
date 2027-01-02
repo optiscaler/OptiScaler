@@ -173,7 +173,7 @@ class Lfx2Device
     // Where presents split the work into frames: D3D11 and Vulkan
     lfx2::FramePtr open_frame; // The frame the work goes to, until the next present
     // Explicit frames past their render submit start with their frame ids, oldest first. With a mutex of their own,
-    // taken after lock: a D3D11 command's thread can hold the context's own lock
+    // taken after lock: OptiLL's render start comes from D3D11 commands, their thread can hold the context's own lock
     // and lock's owner wait for it.
     std::mutex pending_mutex;
     std::deque<std::pair<uint64_t, lfx2::FramePtr>> pending_frames;

@@ -3,6 +3,7 @@
 #include "ue_camera.h"
 
 #include <DirectXMath.h>
+#include <optill/OptiLL.h>
 
 using namespace DirectX;
 
@@ -46,6 +47,8 @@ void InputUeLowLatency::init()
 
 void InputUeLowLatency::tickStart(int64_t frameId, float DeltaSeconds, bool bIdleMode)
 {
+    OptiLL::OnEngineTick(true);
+
     if (!inited)
         InputUeLowLatency::init();
 
@@ -72,6 +75,8 @@ void InputUeLowLatency::tickStart(int64_t frameId, float DeltaSeconds, bool bIdl
 
 void InputUeLowLatency::tickEnd(int64_t frameId, float DeltaSeconds, bool bIdleMode)
 {
+    OptiLL::OnEngineTick(false);
+
     MarkerParams markerParams {};
     markerParams.frame_id = frameId;
     markerParams.marker_type = MarkerType::SIMULATION_END;
